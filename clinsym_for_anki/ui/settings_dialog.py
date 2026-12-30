@@ -53,6 +53,7 @@ from . import SERVICES, get_services
 from .theme import (
     clamp_dialog_to_screen,
     configure_combo_box,
+    configure_tab_widget,
     exec_dialog,
     get_scoped_dialog_stylesheet,
     get_status_hex,
@@ -62,6 +63,7 @@ from .theme import (
     load_clinsym_icon,
     normalize_ui_scale,
     qt_dialog_accepted,
+    qt_text,
     set_expanding_label,
     set_plain_text_format,
     wrap_in_scroll_area,
@@ -161,26 +163,27 @@ class SettingsDialog(QDialog):
         root.setSpacing(10)
 
         tabs = QTabWidget(self)
+        configure_tab_widget(tabs)
         root.addWidget(tabs, 1)
 
         tabs.addTab(
             wrap_in_scroll_area(self._build_ai_tab()),
-            tr(self.lang, it="Motore AI e Fonti", en="AI Engine & Sources", es="Motor IA y Fuentes", fr="Moteur IA et Sources", de="KI-Engine & Quellen"),
+            qt_text(tr(self.lang, it="Motore AI e Fonti", en="AI Engine & Sources", es="Motor IA y Fuentes", fr="Moteur IA et Sources", de="KI-Engine & Quellen")),
         )
         tabs.addTab(
             wrap_in_scroll_area(self._build_ui_tab()),
-            tr(self.lang, it="Lingua e Interfaccia", en="Language & Interface", es="Idioma e Interfaz", fr="Langue et Interface", de="Sprache & Oberfläche"),
+            qt_text(tr(self.lang, it="Lingua e Interfaccia", en="Language & Interface", es="Idioma e Interfaz", fr="Langue et Interface", de="Sprache & Oberfläche")),
         )
         tabs.addTab(
             wrap_in_scroll_area(self._build_cache_tab()),
-            tr(self.lang, it="Cache e Dati", en="Cache & Data", es="Caché y Datos", fr="Cache et Données", de="Cache & Daten"),
+            qt_text(tr(self.lang, it="Cache e Dati", en="Cache & Data", es="Caché y Datos", fr="Cache et Données", de="Cache & Daten")),
         )
 
         foot = QHBoxLayout()
-        btn_cancel = QPushButton(tr(self.lang, it="Annulla", en="Cancel", es="Cancelar", fr="Annuler", de="Abbrechen"))
+        btn_cancel = QPushButton(qt_text(tr(self.lang, it="Annulla", en="Cancel", es="Cancelar", fr="Annuler", de="Abbrechen")))
         btn_cancel.setMinimumHeight(self._ctrl_h)
         btn_cancel.clicked.connect(self.reject)
-        btn_save = QPushButton(tr(self.lang, it="Salva Impostazioni", en="Save Settings", es="Guardar Ajustes", fr="Enregistrer", de="Einstellungen speichern"))
+        btn_save = QPushButton(qt_text(tr(self.lang, it="Salva Impostazioni", en="Save Settings", es="Guardar Ajustes", fr="Enregistrer", de="Einstellungen speichern")))
         btn_save.setProperty("primary", "true")
         btn_save.setMinimumHeight(self._ctrl_h)
         btn_save.clicked.connect(self._on_save)
@@ -229,7 +232,14 @@ class SettingsDialog(QDialog):
         row_gm.setSpacing(8)
         self.inp_gemini_key = QLineEdit(str(self.settings.get("gemini_api_key", "")))
         self.inp_gemini_key.setPlaceholderText(
-            tr(self.lang, it="Inserisci la tua chiave API Google Gemini...", en="Enter your Google Gemini API key...")
+            tr(
+                self.lang,
+                it="Inserisci la tua chiave API Google Gemini...",
+                en="Enter your Google Gemini API key...",
+                es="Introduce tu clave API de Google Gemini...",
+                fr="Saisissez votre clé API Google Gemini...",
+                de="Google Gemini API-Schlüssel eingeben...",
+            )
         )
         self.inp_gemini_key.setMinimumHeight(self._ctrl_h)
         echo_mode = getattr(QLineEdit, "EchoMode", QLineEdit)
@@ -237,18 +247,27 @@ class SettingsDialog(QDialog):
         row_gm.addWidget(self.inp_gemini_key, 1)
 
         self._key_visible = False
-        self.btn_toggle_key = QPushButton(tr(self.lang, it="Mostra", en="Show", es="Mostrar", fr="Afficher", de="Anzeigen"))
+        self.btn_toggle_key = QPushButton(qt_text(tr(self.lang, it="Mostra", en="Show", es="Mostrar", fr="Afficher", de="Anzeigen")))
         self.btn_toggle_key.setMinimumHeight(self._ctrl_h)
         self.btn_toggle_key.clicked.connect(self._toggle_api_key_visibility)
         row_gm.addWidget(self.btn_toggle_key)
 
-        self.btn_gm_verify = QPushButton(tr(self.lang, it="Verifica", en="Verify", es="Verificar", fr="Vérifier", de="Prüfen"))
+        self.btn_gm_verify = QPushButton(qt_text(tr(self.lang, it="Verifica", en="Verify", es="Verificar", fr="Vérifier", de="Prüfen")))
         self.btn_gm_verify.setMinimumHeight(self._ctrl_h)
         self.btn_gm_verify.clicked.connect(self._run_verify)
         row_gm.addWidget(self.btn_gm_verify)
         gem_lay.addLayout(row_gm)
 
-        self.lbl_gm_status = QLabel(tr(self.lang, it="Verifica Google Gemini API in corso...", en="Checking Google Gemini API..."))
+        self.lbl_gm_status = QLabel(
+            tr(
+                self.lang,
+                it="Verifica Google Gemini API in corso...",
+                en="Checking Google Gemini API...",
+                es="Verificando API de Google Gemini...",
+                fr="Vérification de l'API Google Gemini...",
+                de="Google Gemini API wird geprüft...",
+            )
+        )
         set_plain_text_format(self.lbl_gm_status)
         set_expanding_label(self.lbl_gm_status)
         self.lbl_gm_status.setProperty("muted", "true")
@@ -266,36 +285,75 @@ class SettingsDialog(QDialog):
         if saved_m_init:
             self.cmb_model.addItem(format_model_display_name(saved_m_init), saved_m_init)
         self.cmb_model.currentIndexChanged.connect(self._update_thinking_controls)
-        self._add_grid_row(mod_grid, 0, tr(self.lang, it="Modello Gemini attivo:", en="Active Gemini model:"), self.cmb_model)
+        self._add_grid_row(
+            mod_grid,
+            0,
+            tr(self.lang, it="Modello Gemini attivo:", en="Active Gemini model:", es="Modelo Gemini activo:", fr="Modèle Gemini actif :", de="Aktives Gemini-Modell:"),
+            self.cmb_model,
+        )
 
         self.chk_think = QCheckBox(
-            tr(self.lang, it="Abilita ragionamento esteso (Thinking Mode)", en="Enable extended reasoning (Thinking Mode)")
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Abilita ragionamento esteso (Thinking Mode)",
+                    en="Enable extended reasoning (Thinking Mode)",
+                    es="Activar razonamiento extendido (Thinking Mode)",
+                    fr="Activer le raisonnement étendu (Thinking Mode)",
+                    de="Erweitertes Denken aktivieren (Thinking Mode)",
+                )
+            )
         )
         self.chk_think.setMinimumHeight(self._chk_h)
         self.chk_think.setChecked(bool(self.settings.get("thinking_mode", False)))
         self.chk_think.toggled.connect(self._update_thinking_controls)
-        self._add_grid_row(mod_grid, 1, tr(self.lang, it="Ragionamento esteso:", en="Extended reasoning:"), self.chk_think, min_h=self._chk_h)
+        self._add_grid_row(
+            mod_grid,
+            1,
+            tr(self.lang, it="Ragionamento esteso:", en="Extended reasoning:", es="Razonamiento extendido:", fr="Raisonnement étendu :", de="Erweitertes Denken:"),
+            self.chk_think,
+            min_h=self._chk_h,
+        )
 
         self.cmb_think_lvl = QComboBox()
         configure_combo_box(self.cmb_think_lvl, min_chars=18, min_height=self._ctrl_h)
         for lv in THINKING_LEVELS:
             self.cmb_think_lvl.addItem(_thinking_level_label(lv, self.lang), lv)
         self._select_combo(self.cmb_think_lvl, str(self.settings.get("thinking_level", "medium")))
-        self._add_grid_row(mod_grid, 2, tr(self.lang, it="Livello ragionamento:", en="Reasoning level:"), self.cmb_think_lvl)
+        self._add_grid_row(
+            mod_grid,
+            2,
+            tr(self.lang, it="Livello ragionamento:", en="Reasoning level:", es="Nivel de razonamiento:", fr="Niveau de raisonnement :", de="Denktiefe:"),
+            self.cmb_think_lvl,
+        )
 
         gem_lay.addLayout(mod_grid)
         lay.addWidget(g_gem)
 
         g_src = QGroupBox(
-            tr(self.lang, it="Ricerca Web Gemini e Linee Guida Cliniche", en="Gemini Web Search & Clinical Guidelines")
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Ricerca Web Gemini e Linee Guida Cliniche",
+                    en="Gemini Web Search & Clinical Guidelines",
+                    es="Búsqueda Web Gemini y Guías Clínicas",
+                    fr="Recherche Web Gemini et Recommandations Cliniques",
+                    de="Gemini-Websuche & Klinische Leitlinien",
+                )
+            )
         )
         g2 = self._new_grid(g_src)
 
         self.chk_web_search = QCheckBox(
-            tr(
-                self.lang,
-                it="Abilita ricerca web nativa Gemini (Google Search su linee guida e MSD)",
-                en="Enable Gemini native Google Search (clinical guidelines & MSD)",
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Abilita ricerca web nativa Gemini (Google Search su linee guida e MSD)",
+                    en="Enable Gemini native Google Search (clinical guidelines & MSD)",
+                    es="Activar búsqueda web nativa de Gemini (guías clínicas y MSD)",
+                    fr="Activer la recherche web native Gemini (recommandations et MSD)",
+                    de="Native Gemini-Google-Suche aktivieren (Leitlinien & MSD)",
+                )
             )
         )
         self.chk_web_search.setMinimumHeight(self._chk_h)
@@ -307,7 +365,12 @@ class SettingsDialog(QDialog):
         for pk in GUIDELINE_PROFILES:
             self.cmb_gl_profile.addItem(get_guideline_profile_label(pk, self.lang), pk)
         self._select_combo(self.cmb_gl_profile, str(self.settings.get("guideline_profile", "it_eu")))
-        self._add_grid_row(g2, 1, tr(self.lang, it="Profilo linee guida:", en="Guideline profile:"), self.cmb_gl_profile)
+        self._add_grid_row(
+            g2,
+            1,
+            tr(self.lang, it="Profilo linee guida:", en="Guideline profile:", es="Perfil de guías clínicas:", fr="Profil de recommandations :", de="Leitlinienprofil:"),
+            self.cmb_gl_profile,
+        )
 
         self.cmb_gl_conflict = QComboBox()
         configure_combo_box(self.cmb_gl_conflict, min_chars=26, min_height=self._ctrl_h)
@@ -330,12 +393,32 @@ class SettingsDialog(QDialog):
                 get_conflict_mode_tooltip(str(self.cmb_gl_conflict.currentData() or "local_priority"), self.lang)
             )
         )
-        self._add_grid_row(g2, 2, tr(self.lang, it="Gestione conflitti:", en="Conflict handling:"), self.cmb_gl_conflict)
+        self._add_grid_row(
+            g2,
+            2,
+            tr(self.lang, it="Gestione conflitti:", en="Conflict handling:", es="Gestión de conflictos:", fr="Gestion des divergences :", de="Konfliktbehandlung:"),
+            self.cmb_gl_conflict,
+        )
 
-        self.lbl_embed_info = QLabel(tr(self.lang, it="Verifica ricerca documenti (RAG)...", en="Checking document search (RAG)..."))
+        self.lbl_embed_info = QLabel(
+            tr(
+                self.lang,
+                it="Verifica ricerca documenti (RAG)...",
+                en="Checking document search (RAG)...",
+                es="Comprobando búsqueda de documentos (RAG)...",
+                fr="Vérification de la recherche documentaire (RAG)...",
+                de="Dokumentensuche (RAG) wird geprüft...",
+            )
+        )
         set_expanding_label(self.lbl_embed_info)
         self.lbl_embed_info.setProperty("muted", "true")
-        self._add_grid_row(g2, 3, tr(self.lang, it="Documenti locali (RAG):", en="Local documents (RAG):"), self.lbl_embed_info, min_h=self._chk_h)
+        self._add_grid_row(
+            g2,
+            3,
+            tr(self.lang, it="Documenti locali (RAG):", en="Local documents (RAG):", es="Documentos locales (RAG):", fr="Documents locaux (RAG) :", de="Lokale Dokumente (RAG):"),
+            self.lbl_embed_info,
+            min_h=self._chk_h,
+        )
 
         lay.addWidget(g_src)
         lay.addStretch(1)
@@ -350,7 +433,18 @@ class SettingsDialog(QDialog):
         lay.setSpacing(12)
         lay.setContentsMargins(8, 8, 8, 12)
 
-        g_lang = QGroupBox(tr(self.lang, it="Lingua dell'Add-on e dei Quesiti", en="Add-on & Question Languages"))
+        g_lang = QGroupBox(
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Lingua dell'Add-on e dei Quesiti",
+                    en="Add-on & Question Languages",
+                    es="Idioma del complemento y de las preguntas",
+                    fr="Langue de l'extension et des questions",
+                    de="Add-on- & Fragensprache",
+                )
+            )
+        )
         gl = self._new_grid(g_lang)
 
         self.cmb_ui_lang = QComboBox()
@@ -358,24 +452,44 @@ class SettingsDialog(QDialog):
         for code, cfg in SUPPORTED_LANGUAGES.items():
             self.cmb_ui_lang.addItem(cfg["label"], code)
         self._select_combo(self.cmb_ui_lang, self.lang)
-        self._add_grid_row(gl, 0, tr(self.lang, it="Lingua dell'add-on:", en="Add-on UI language:"), self.cmb_ui_lang)
+        self._add_grid_row(
+            gl,
+            0,
+            tr(self.lang, it="Lingua dell'add-on:", en="Add-on UI language:", es="Idioma del complemento:", fr="Langue de l'interface :", de="Add-on-Sprache:"),
+            self.cmb_ui_lang,
+        )
 
         self.cmb_q_lang = QComboBox()
         configure_combo_box(self.cmb_q_lang, min_chars=26, min_height=self._ctrl_h)
         self.cmb_q_lang.addItem(
-            tr(self.lang, it="Automatica (uguale alla lingua dell'add-on)", en="Automatic (same as add-on UI language)"),
+            tr(
+                self.lang,
+                it="Automatica (uguale alla lingua dell'add-on)",
+                en="Automatic (same as add-on UI language)",
+                es="Automático (igual que el idioma del complemento)",
+                fr="Automatique (identique à la langue de l'interface)",
+                de="Automatisch (wie Add-on-Sprache)",
+            ),
             "auto",
         )
         for code, cfg in SUPPORTED_LANGUAGES.items():
             self.cmb_q_lang.addItem(cfg["label"], code)
         self._select_combo(self.cmb_q_lang, normalize_question_lang(self.settings.get("question_language", "auto")))
-        self._add_grid_row(gl, 1, tr(self.lang, it="Lingua predefinita quesiti:", en="Default question language:"), self.cmb_q_lang)
+        self._add_grid_row(
+            gl,
+            1,
+            tr(self.lang, it="Lingua predefinita quesiti:", en="Default question language:", es="Idioma predeterminado de preguntas:", fr="Langue par défaut des questions :", de="Standard-Fragensprache:"),
+            self.cmb_q_lang,
+        )
 
         note_lang = QLabel(
             tr(
                 self.lang,
                 it="La lingua dei quesiti è modificabile anche in tempo reale nel pannello «Parametri della sessione» tra una domanda e l'altra.",
                 en="Question language can also be changed live anytime in the «Session parameters» panel between questions.",
+                es="El idioma de las preguntas también puede cambiarse en cualquier momento desde «Parámetros de la sesión» entre preguntas.",
+                fr="La langue des questions peut également être modifiée à tout moment dans « Paramètres de session » entre deux cas.",
+                de="Die Fragensprache lässt sich auch jederzeit zwischen zwei Fällen in den «Sitzungsparametern» ändern.",
             )
         )
         set_expanding_label(note_lang)
@@ -383,26 +497,59 @@ class SettingsDialog(QDialog):
         self._add_grid_row(gl, 2, "", note_lang, min_h=self._chk_h)
         lay.addWidget(g_lang)
 
-        g_theme = QGroupBox(tr(self.lang, it="Aspetto, Leggibilità e Integrazione Anki", en="Appearance, Readability & Anki"))
+        g_theme = QGroupBox(
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Aspetto, Leggibilità e Integrazione Anki",
+                    en="Appearance, Readability & Anki",
+                    es="Apariencia, legibilidad e integración con Anki",
+                    fr="Apparence, lisibilité et intégration Anki",
+                    de="Darstellung, Lesbarkeit & Anki",
+                )
+            )
+        )
         g1 = self._new_grid(g_theme)
 
         self.cmb_theme = QComboBox()
         configure_combo_box(self.cmb_theme, min_chars=28, min_height=self._ctrl_h)
-        self.cmb_theme.addItem(tr(self.lang, it="Automatico (sincronizzato con Anki)", en="Automatic (synced with Anki)"), "auto")
-        self.cmb_theme.addItem(tr(self.lang, it="Chiaro (Light)", en="Light"), "light")
-        self.cmb_theme.addItem(tr(self.lang, it="Scuro (Dark)", en="Dark"), "dark")
+        self.cmb_theme.addItem(
+            tr(self.lang, it="Automatico (sincronizzato con Anki)", en="Automatic (synced with Anki)", es="Automático (sincronizado con Anki)", fr="Automatique (synchronisé avec Anki)", de="Automatisch (mit Anki synchronisiert)"),
+            "auto",
+        )
+        self.cmb_theme.addItem(tr(self.lang, it="Chiaro (Light)", en="Light", es="Claro (Light)", fr="Clair (Light)", de="Hell (Light)"), "light")
+        self.cmb_theme.addItem(tr(self.lang, it="Scuro (Dark)", en="Dark", es="Oscuro (Dark)", fr="Sombre (Dark)", de="Dunkel (Dark)"), "dark")
         self._select_combo(self.cmb_theme, str(self.settings.get("theme_mode", "auto")))
-        self._add_grid_row(g1, 0, tr(self.lang, it="Tema finestre ClinSym:", en="ClinSym window theme:"), self.cmb_theme)
+        self._add_grid_row(
+            g1,
+            0,
+            tr(self.lang, it="Tema finestre ClinSym:", en="ClinSym window theme:", es="Tema de ventanas ClinSym:", fr="Thème des fenêtres ClinSym :", de="ClinSym-Fensterthema:"),
+            self.cmb_theme,
+        )
 
         self.cmb_ui_scale = QComboBox()
         configure_combo_box(self.cmb_ui_scale, min_chars=28, min_height=self._ctrl_h)
         for sk, slbl in get_ui_scale_labels(self.lang):
             self.cmb_ui_scale.addItem(slbl, sk)
         self._select_combo(self.cmb_ui_scale, self.ui_scale)
-        self._add_grid_row(g1, 1, tr(self.lang, it="Dimensione interfaccia e testi:", en="Interface & text size:"), self.cmb_ui_scale)
+        self._add_grid_row(
+            g1,
+            1,
+            tr(self.lang, it="Dimensione interfaccia e testi:", en="Interface & text size:", es="Tamaño de interfaz y texto:", fr="Taille de l'interface et du texte :", de="Oberflächen- & Textgröße:"),
+            self.cmb_ui_scale,
+        )
 
         self.chk_browser_btn = QCheckBox(
-            tr(self.lang, it="Mostra pulsante rapido «ClinSym» nella barra di Sfoglia", en="Show quick «ClinSym» button in Browse toolbar")
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Mostra pulsante rapido «ClinSym» nella barra di Sfoglia",
+                    en="Show quick «ClinSym» button in Browse toolbar",
+                    es="Mostrar botón rápido «ClinSym» en la barra de Explorar",
+                    fr="Afficher le bouton rapide « ClinSym » dans Parcourir",
+                    de="Schnellschaltfläche «ClinSym» in der Kartenverwaltung anzeigen",
+                )
+            )
         )
         self.chk_browser_btn.setMinimumHeight(self._chk_h)
         self.chk_browser_btn.setChecked(bool(self.settings.get("browser_toolbar_button", True)))
@@ -411,12 +558,33 @@ class SettingsDialog(QDialog):
         self.inp_shortcut = QLineEdit(str(self.settings.get("browser_shortcut", "Ctrl+Shift+K")))
         self.inp_shortcut.setMinimumHeight(self._ctrl_h)
         self.inp_shortcut.setToolTip(
-            tr(self.lang, it="Es. Ctrl+Shift+K (su macOS Ctrl corrisponde a Cmd). Riapri Sfoglia per applicare.", en="E.g. Ctrl+Shift+K (Cmd on macOS). Reopen Browse to apply.")
+            tr(
+                self.lang,
+                it="Es. Ctrl+Shift+K (su macOS Ctrl corrisponde a Cmd). Riapri Sfoglia per applicare.",
+                en="E.g. Ctrl+Shift+K (Cmd on macOS). Reopen Browse to apply.",
+                es="Ej.: Ctrl+Shift+K (Cmd en macOS). Vuelve a abrir Explorar para aplicar.",
+                fr="Ex. Ctrl+Shift+K (Cmd sur macOS). Rouvrez Parcourir pour appliquer.",
+                de="Z. B. Ctrl+Shift+K (Cmd unter macOS). Kartenverwaltung zum Anwenden neu öffnen.",
+            )
         )
-        self._add_grid_row(g1, 3, tr(self.lang, it="Scorciatoia in Sfoglia:", en="Browse shortcut:"), self.inp_shortcut)
+        self._add_grid_row(
+            g1,
+            3,
+            tr(self.lang, it="Scorciatoia in Sfoglia:", en="Browse shortcut:", es="Atajo en Explorar:", fr="Raccourci dans Parcourir :", de="Tastenkürzel in Verwaltung:"),
+            self.inp_shortcut,
+        )
 
         self.chk_media_def = QCheckBox(
-            tr(self.lang, it="Recupera immagini mediche Open Access", en="Fetch Open-Access medical images")
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Recupera immagini mediche Open Access",
+                    en="Fetch Open-Access medical images",
+                    es="Obtener imágenes médicas Open Access",
+                    fr="Récupérer des images médicales Open Access",
+                    de="Open-Access-Medizinbilder abrufen",
+                )
+            )
         )
         self.chk_media_def.setMinimumHeight(self._chk_h)
         self.chk_media_def.setChecked(bool(self.settings.get("open_access_media_enabled", True)))
@@ -436,64 +604,110 @@ class SettingsDialog(QDialog):
         lay.setContentsMargins(8, 8, 8, 12)
 
         g = QGroupBox(
-            tr(self.lang, it="Cache locali riutilizzabili in user_files/ (conservate agli aggiornamenti)", en="Reusable local caches in user_files/ (preserved across updates)")
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Cache locali riutilizzabili in user_files/ (conservate agli aggiornamenti)",
+                    en="Reusable local caches in user_files/ (preserved across updates)",
+                    es="Cachés locales reutilizables en user_files/ (conservadas al actualizar)",
+                    fr="Caches locaux réutilisables dans user_files/ (conservés lors des mises à jour)",
+                    de="Wiederverwendbare lokale Caches in user_files/ (bleiben bei Updates erhalten)",
+                )
+            )
         )
         self.cache_grid = self._new_grid(g)
 
         self.lbl_sess_sz = QLabel("")
-        btn_sess = QPushButton(tr(self.lang, it="Elimina Storico Sessioni", en="Clear Session History"))
+        btn_sess = QPushButton(
+            qt_text(
+                tr(self.lang, it="Elimina Storico Sessioni", en="Clear Session History", es="Borrar historial", fr="Effacer l'historique", de="Verlauf löschen")
+            )
+        )
         btn_sess.setProperty("danger", "true")
         btn_sess.setMinimumHeight(self._ctrl_h)
         btn_sess.clicked.connect(self._clear_sessions)
         self._add_cache_row(
             0,
-            tr(self.lang, it=f"Sessioni (ultime {MAX_STORED_SESSIONS}):", en=f"Sessions (last {MAX_STORED_SESSIONS}):"),
+            tr(
+                self.lang,
+                it=f"Sessioni (ultime {MAX_STORED_SESSIONS}):",
+                en=f"Sessions (last {MAX_STORED_SESSIONS}):",
+                es=f"Sesiones (últimas {MAX_STORED_SESSIONS}):",
+                fr=f"Sessions ({MAX_STORED_SESSIONS} dernières) :",
+                de=f"Sitzungen (letzte {MAX_STORED_SESSIONS}):",
+            ),
             self.lbl_sess_sz,
             btn_sess,
             tr(
                 self.lang,
                 it=f"Mantiene automaticamente solo le ultime {MAX_STORED_SESSIONS} sessioni salvate eliminando le più vecchie.",
                 en=f"Automatically keeps only the last {MAX_STORED_SESSIONS} sessions and prunes older snapshots.",
+                es=f"Conserva automáticamente solo las últimas {MAX_STORED_SESSIONS} sesiones y elimina las más antiguas.",
+                fr=f"Conserve automatiquement les {MAX_STORED_SESSIONS} dernières sessions et supprime les plus anciennes.",
+                de=f"Behält automatisch nur die letzten {MAX_STORED_SESSIONS} Sitzungen und entfernt ältere Einträge.",
             ),
         )
 
         self.lbl_med_sz = QLabel("")
-        btn_med = QPushButton(tr(self.lang, it="Svuota Immagini", en="Clear Images"))
+        btn_med = QPushButton(
+            qt_text(
+                tr(self.lang, it="Svuota Immagini", en="Clear Images", es="Vaciar imágenes", fr="Vider les images", de="Bilder leeren")
+            )
+        )
         btn_med.setMinimumHeight(self._ctrl_h)
         btn_med.clicked.connect(self._clear_media)
         self._add_cache_row(
             1,
-            tr(self.lang, it="Immagini Open Access:", en="Open-Access Images:"),
+            tr(self.lang, it="Immagini Open Access:", en="Open-Access Images:", es="Imágenes Open Access:", fr="Images Open Access :", de="Open-Access-Bilder:"),
             self.lbl_med_sz,
             btn_med,
             tr(
                 self.lang,
                 it="Immagini ECG/RX/TC/RM/EO indicizzate per pattern clinico riutilizzabile (max 80 immagini LRU).",
                 en="ECG/X-ray/CT/MRI/PE images keyed by reusable clinical pattern (max 80 LRU images).",
+                es="Imágenes de ECG/RX/TC/RM/EF indexadas por patrón clínico reutilizable (máx. 80 imágenes LRU).",
+                fr="Images ECG/RX/TDM/IRM/examen indexées par profil clinique réutilisable (max 80 images LRU).",
+                de="EKG-/Röntgen-/CT-/MRT-/Befundbilder nach klinischem Muster gecacht (max. 80 LRU-Bilder).",
             ),
         )
 
         self.lbl_rag_sz = QLabel("")
-        btn_rag = QPushButton(tr(self.lang, it="Svuota Cache RAG", en="Clear RAG Cache"))
+        btn_rag = QPushButton(
+            qt_text(
+                tr(self.lang, it="Svuota Cache RAG", en="Clear RAG Cache", es="Vaciar caché RAG", fr="Vider le cache RAG", de="RAG-Cache leeren")
+            )
+        )
         btn_rag.setProperty("danger", "true")
         btn_rag.setMinimumHeight(self._ctrl_h)
         btn_rag.clicked.connect(self._clear_rag)
         self._add_cache_row(
             2,
-            tr(self.lang, it="Documenti RAG:", en="RAG Documents:"),
+            tr(self.lang, it="Documenti RAG:", en="RAG Documents:", es="Documentos RAG:", fr="Documents RAG :", de="RAG-Dokumente:"),
             self.lbl_rag_sz,
             btn_rag,
             tr(
                 self.lang,
                 it="Testi e indici dei tuoi file PDF/DOCX/MD/TXT consultati durante la generazione dei quesiti.",
                 en="Parsed texts and indexes of your local PDF/DOCX/MD/TXT files queried during generation.",
+                es="Textos e índices de tus archivos PDF/DOCX/MD/TXT consultados durante la generación.",
+                fr="Textes et index de vos fichiers PDF/DOCX/MD/TXT consultés lors de la génération.",
+                de="Extrahierte Texte und Indizes deiner lokalen PDF-/DOCX-/MD-/TXT-Dateien für die Fallerstellung.",
             ),
         )
 
         lay.addWidget(g)
 
         g_about = QGroupBox(
-            tr(self.lang, it="Privacy, Disclaimer Medico e Supporto", en="Privacy, Medical Disclaimer & Support")
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Privacy, Disclaimer Medico e Supporto",
+                    en="Privacy, Medical Disclaimer & Support",
+                    es="Privacidad, aviso médico y apoyo",
+                    fr="Confidentialité, avertissement médical et soutien",
+                    de="Datenschutz, Medizinischer Hinweis & Unterstützung",
+                )
+            )
         )
         ab_lay = QVBoxLayout(g_about)
         ab_lay.setSpacing(8)
@@ -512,6 +726,21 @@ class SettingsDialog(QDialog):
                     "local RAG excerpts, and Tutor AI messages are sent directly from your computer to the Google Gemini API "
                     "using your personal key (plus anonymous Open-Access image queries to Wikimedia Commons / NIH Open-i)."
                 ),
+                es=(
+                    "Privacidad: ClinSym no utiliza servidores propios ni recopila telemetría. El texto de las tarjetas seleccionadas, "
+                    "los extractos de documentos RAG y los mensajes al Tutor IA se envían directamente desde tu equipo a la API de Google Gemini "
+                    "con tu clave personal (y consultas anónimas a Wikimedia Commons / NIH Open-i para imágenes Open Access)."
+                ),
+                fr=(
+                    "Confidentialité : ClinSym n'utilise aucun serveur propre et ne collecte aucune télémétrie. Le texte des cartes sélectionnées, "
+                    "les extraits RAG locaux et les messages au Tuteur IA sont envoyés directement à l'API Google Gemini avec votre clé personnelle "
+                    "(ainsi que des requêtes anonymes vers Wikimedia Commons / NIH Open-i pour l'imagerie Open Access)."
+                ),
+                de=(
+                    "Datenschutz: ClinSym betreibt keine eigenen Server und erfasst keine Telemetrie. Ausgewählte Karteikartentexte, "
+                    "lokale RAG-Auszüge und Tutor-Nachrichten werden direkt an die Google Gemini API mit deinem persönlichen Schlüssel gesendet "
+                    "(sowie anonyme Open-Access-Bildsuchen an Wikimedia Commons / NIH Open-i)."
+                ),
             )
         )
         set_expanding_label(lbl_priv)
@@ -529,6 +758,18 @@ class SettingsDialog(QDialog):
                     "Medical disclaimer & license: strictly for medical education and exam study. AI-generated content "
                     "is not medical advice, diagnosis, or clinical guidance. Released as open-source software under GNU AGPL-3.0."
                 ),
+                es=(
+                    "Aviso médico y licencia: estrictamente para formación médica y preparación de exámenes. El contenido generado por IA "
+                    "no constituye consejo médico, diagnóstico ni indicación clínica. Software libre bajo licencia GNU AGPL-3.0."
+                ),
+                fr=(
+                    "Avertissement médical et licence : strictement destiné à l'enseignement médical et aux révisions. Le contenu généré par IA "
+                    "ne constitue pas un avis médical ni un diagnostic. Logiciel open source sous licence GNU AGPL-3.0."
+                ),
+                de=(
+                    "Medizinischer Hinweis & Lizenz: ausschließlich für medizinische Ausbildung und Prüfungsvorbereitung. KI-generierte Inhalte "
+                    "stellen keine medizinische Beratung oder Diagnose dar. Open-Source-Software unter GNU AGPL-3.0."
+                ),
             )
         )
         set_expanding_label(lbl_disc)
@@ -538,19 +779,32 @@ class SettingsDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         btn_coffee = QPushButton(
-            tr(
-                self.lang,
-                it="Offrimi un caffè (Buy Me a Coffee)",
-                en="Buy Me a Coffee (Support ClinSym)",
-                es="Invítame a un café (Buy Me a Coffee)",
-                fr="M'offrir un café (Buy Me a Coffee)",
-                de="Spendier mir einen Kaffee (Buy Me a Coffee)",
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Offrimi un caffè (Buy Me a Coffee)",
+                    en="Buy Me a Coffee (Support ClinSym)",
+                    es="Invítame a un café (Buy Me a Coffee)",
+                    fr="M'offrir un café (Buy Me a Coffee)",
+                    de="Spendier mir einen Kaffee (Buy Me a Coffee)",
+                )
             )
         )
         btn_coffee.setProperty("support", "true")
         btn_coffee.setMinimumHeight(self._ctrl_h)
         btn_coffee.clicked.connect(lambda _c=False: openLink("https://buymeacoffee.com/filippocristallo"))
-        btn_gh = QPushButton(tr(self.lang, it="Codice sorgente e segnalazioni (GitHub)", en="Source code & issues (GitHub)"))
+        btn_gh = QPushButton(
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Codice sorgente e segnalazioni (GitHub)",
+                    en="Source code & issues (GitHub)",
+                    es="Código fuente e incidencias (GitHub)",
+                    fr="Code source et signalements (GitHub)",
+                    de="Quellcode & Probleme (GitHub)",
+                )
+            )
+        )
         btn_gh.setMinimumHeight(self._ctrl_h)
         btn_gh.clicked.connect(lambda _c=False: openLink("https://github.com/filcristallo/clinsymforanki"))
         btn_row.addWidget(btn_coffee)
@@ -591,16 +845,23 @@ class SettingsDialog(QDialog):
 
         self.lbl_sess_sz.setText(f"{sess_cnt}/{MAX_STORED_SESSIONS} — {sess_h}")
         self.lbl_med_sz.setText(
-            f"{med_st['cached_images']} {tr(self.lang, it='immagini', en='images')} "
-            f"({med_st.get('cached_patterns', 0)} {tr(self.lang, it='pattern riutilizzabili', en='reusable patterns')}) — {med_st['size_human']}"
+            f"{med_st['cached_images']} {tr(self.lang, it='immagini', en='images', es='imágenes', fr='images', de='Bilder')} "
+            f"({med_st.get('cached_patterns', 0)} {tr(self.lang, it='pattern riutilizzabili', en='reusable patterns', es='patrones reutilizables', fr='profils réutilisables', de='wiederverwendbare Muster')}) — {med_st['size_human']}"
         )
         self.lbl_rag_sz.setText(
-            f"{rag_docs} {tr(self.lang, it='file indicizzati', en='indexed files')} — {rag_h}"
+            f"{rag_docs} {tr(self.lang, it='file indicizzati', en='indexed files', es='archivos indexados', fr='fichiers indexés', de='indexierte Dateien')} — {rag_h}"
         )
 
     def _clear_rag(self) -> None:
         if not askUser(
-            tr(self.lang, it="Vuoi svuotare la cache dei documenti locali RAG?", en="Clear the local RAG documents cache?"),
+            tr(
+                self.lang,
+                it="Vuoi svuotare la cache dei documenti locali RAG?",
+                en="Clear the local RAG documents cache?",
+                es="¿Vaciar la caché de documentos locales RAG?",
+                fr="Vider le cache des documents locaux RAG ?",
+                de="Lokalen RAG-Dokumentencache leeren?",
+            ),
             parent=self,
             title="ClinSym",
         ):
@@ -612,25 +873,55 @@ class SettingsDialog(QDialog):
         save_settings(self.settings)
         SERVICES.notify_settings_changed()
         self._refresh_cache_labels()
-        tooltip(tr(self.lang, it="Cache RAG svuotata.", en="RAG cache cleared."), parent=self)
+        tooltip(
+            tr(self.lang, it="Cache RAG svuotata.", en="RAG cache cleared.", es="Caché RAG vaciada.", fr="Cache RAG vidé.", de="RAG-Cache geleert."),
+            parent=self,
+        )
 
     def _clear_media(self) -> None:
         svc = get_services()
         assert svc.media
         svc.media.clear_local_cache()
         self._refresh_cache_labels()
-        tooltip(tr(self.lang, it="Cache immagini Open Access svuotata.", en="Open-Access image cache cleared."), parent=self)
+        tooltip(
+            tr(
+                self.lang,
+                it="Cache immagini Open Access svuotata.",
+                en="Open-Access image cache cleared.",
+                es="Caché de imágenes Open Access vaciada.",
+                fr="Cache d'images Open Access vidé.",
+                de="Open-Access-Bildcache geleert.",
+            ),
+            parent=self,
+        )
 
     def _clear_sessions(self) -> None:
         if not askUser(
-            tr(self.lang, it="Vuoi eliminare definitivamente tutte le sessioni ClinSym salvate?", en="Permanently delete all saved ClinSym sessions?"),
+            tr(
+                self.lang,
+                it="Vuoi eliminare definitivamente tutte le sessioni ClinSym salvate?",
+                en="Permanently delete all saved ClinSym sessions?",
+                es="¿Eliminar definitivamente todas las sesiones guardadas de ClinSym?",
+                fr="Supprimer définitivement toutes les sessions ClinSym enregistrées ?",
+                de="Alle gespeicherten ClinSym-Sitzungen dauerhaft löschen?",
+            ),
             parent=self,
             title="ClinSym",
         ):
             return
         clear_all_sessions()
         self._refresh_cache_labels()
-        tooltip(tr(self.lang, it="Storico sessioni eliminato.", en="Session history cleared."), parent=self)
+        tooltip(
+            tr(
+                self.lang,
+                it="Storico sessioni eliminato.",
+                en="Session history cleared.",
+                es="Historial de sesiones eliminado.",
+                fr="Historique des sessions effacé.",
+                de="Sitzungsverlauf gelöscht.",
+            ),
+            parent=self,
+        )
 
     # ------------------------------------------------------------------
     # HELPERS & ISOLATED VERIFICATION
@@ -673,7 +964,16 @@ class SettingsDialog(QDialog):
         self._detach_verify_worker()
         self._verify_req_id += 1
         req_id = self._verify_req_id
-        self.lbl_gm_status.setText(tr(self.lang, it="Verifica Google Gemini API in corso...", en="Verifying Google Gemini API..."))
+        self.lbl_gm_status.setText(
+            tr(
+                self.lang,
+                it="Verifica Google Gemini API in corso...",
+                en="Verifying Google Gemini API...",
+                es="Verificando API de Google Gemini...",
+                fr="Vérification de l'API Google Gemini...",
+                de="Google Gemini API wird geprüft...",
+            )
+        )
         self.lbl_gm_status.setStyleSheet("")
 
         worker = _VerifyWorker(req_id, self._collect_ai_draft())
@@ -691,7 +991,14 @@ class SettingsDialog(QDialog):
         key_present = bool(self.inp_gemini_key.text().strip())
         if not key_present:
             self.lbl_gm_status.setText(
-                tr(self.lang, it="○ Inserisci la tua Google Gemini API Key per attivare ClinSym", en="○ Enter your Google Gemini API key to activate ClinSym")
+                tr(
+                    self.lang,
+                    it="○ Inserisci la tua Google Gemini API Key per attivare ClinSym",
+                    en="○ Enter your Google Gemini API key to activate ClinSym",
+                    es="○ Introduce tu clave API de Google Gemini para activar ClinSym",
+                    fr="○ Saisissez votre clé API Google Gemini pour activer ClinSym",
+                    de="○ Google Gemini API-Schlüssel eingeben, um ClinSym zu aktivieren",
+                )
             )
             self.lbl_gm_status.setStyleSheet("")
         elif st.get("gemini_online"):
@@ -701,11 +1008,21 @@ class SettingsDialog(QDialog):
                     self.lang,
                     it=f"● Google Gemini API online ({n_gm} modelli disponibili)",
                     en=f"● Google Gemini API online ({n_gm} models available)",
+                    es=f"● Google Gemini API en línea ({n_gm} modelos disponibles)",
+                    fr=f"● Google Gemini API en ligne ({n_gm} modèles disponibles)",
+                    de=f"● Google Gemini API online ({n_gm} Modelle verfügbar)",
                 )
             )
             self.lbl_gm_status.setStyleSheet(f"color: {ok_hex}; font-weight: 700;")
         else:
-            err_fallback = tr(self.lang, it="errore verifica", en="verification error")
+            err_fallback = tr(
+                self.lang,
+                it="errore verifica",
+                en="verification error",
+                es="error de verificación",
+                fr="erreur de vérification",
+                de="Prüfungsfehler",
+            )
             self.lbl_gm_status.setText(
                 f"● Google Gemini API — {str(st.get('gemini_error') or err_fallback)[:140]}"
             )
@@ -725,7 +1042,14 @@ class SettingsDialog(QDialog):
                 self.cmb_model.setCurrentIndex(0)
         else:
             self.cmb_model.addItem(
-                tr(self.lang, it="Nessun modello Gemini disponibile — inserisci API Key", en="No Gemini models available — enter API Key"),
+                tr(
+                    self.lang,
+                    it="Nessun modello Gemini disponibile — inserisci API Key",
+                    en="No Gemini models available — enter API Key",
+                    es="No hay modelos Gemini disponibles — introduce la clave API",
+                    fr="Aucun modèle Gemini disponible — saisissez la clé API",
+                    de="Keine Gemini-Modelle verfügbar — API-Schlüssel eingeben",
+                ),
                 "",
             )
         self.cmb_model.blockSignals(False)
@@ -736,6 +1060,9 @@ class SettingsDialog(QDialog):
                     self.lang,
                     it="✓ Ricerca ibrida attiva (Gemini Embeddings + SQLite FTS5 RRF)",
                     en="✓ Hybrid search active (Gemini Embeddings + SQLite FTS5 RRF)",
+                    es="✓ Búsqueda híbrida activa (Gemini Embeddings + SQLite FTS5 RRF)",
+                    fr="✓ Recherche hybride active (Gemini Embeddings + SQLite FTS5 RRF)",
+                    de="✓ Hybride Suche aktiv (Gemini Embeddings + SQLite FTS5 RRF)",
                 )
             )
         else:
@@ -744,6 +1071,9 @@ class SettingsDialog(QDialog):
                     self.lang,
                     it="Indice lessicale SQLite FTS5 attivo — inserisci API Key Gemini per la ricerca semantica",
                     en="SQLite FTS5 lexical index active — add Gemini API key for semantic search",
+                    es="Índice léxico SQLite FTS5 activo — añade la clave API Gemini para búsqueda semántica",
+                    fr="Index lexical SQLite FTS5 actif — ajoutez une clé API Gemini pour la recherche sémantique",
+                    de="Lexikalischer SQLite-FTS5-Index aktiv — Gemini-API-Schlüssel für semantische Suche hinzufügen",
                 )
             )
 
@@ -755,11 +1085,25 @@ class SettingsDialog(QDialog):
         self.chk_think.setEnabled(supported)
         if not supported:
             self.chk_think.setToolTip(
-                tr(self.lang, it="Il modello selezionato non supporta il Thinking Mode.", en="Selected model does not support Thinking Mode.")
+                tr(
+                    self.lang,
+                    it="Il modello selezionato non supporta il Thinking Mode.",
+                    en="Selected model does not support Thinking Mode.",
+                    es="El modelo seleccionado no admite Thinking Mode.",
+                    fr="Le modèle sélectionné ne prend pas en charge le Thinking Mode.",
+                    de="Das ausgewählte Modell unterstützt keinen Thinking Mode.",
+                )
             )
         else:
             self.chk_think.setToolTip(
-                tr(self.lang, it="Attiva il ragionamento esteso (Gemini 2.5+).", en="Enable extended reasoning (Gemini 2.5+).")
+                tr(
+                    self.lang,
+                    it="Attiva il ragionamento esteso (Gemini 2.5+).",
+                    en="Enable extended reasoning (Gemini 2.5+).",
+                    es="Activa el razonamiento extendido (Gemini 2.5+).",
+                    fr="Active le raisonnement étendu (Gemini 2.5+).",
+                    de="Aktiviert erweitertes Denken (Gemini 2.5+).",
+                )
             )
         self.cmb_think_lvl.setEnabled(supported and self.chk_think.isChecked())
 
@@ -784,7 +1128,17 @@ class SettingsDialog(QDialog):
 
         save_settings(updated)
         SERVICES.notify_settings_changed()
-        tooltip(tr(updated["ui_language"], it="Impostazioni ClinSym salvate.", en="ClinSym settings saved."), parent=self.parent())
+        tooltip(
+            tr(
+                updated["ui_language"],
+                it="Impostazioni ClinSym salvate.",
+                en="ClinSym settings saved.",
+                es="Ajustes de ClinSym guardados.",
+                fr="Paramètres ClinSym enregistrés.",
+                de="ClinSym-Einstellungen gespeichert.",
+            ),
+            parent=self.parent(),
+        )
         self.accept()
 
     def closeEvent(self, event: Any) -> None:

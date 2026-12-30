@@ -1914,6 +1914,60 @@ class TestClinSymForAnki(unittest.TestCase):
                 self.assertEqual(s_loc["ui_language"], exp_lang)
                 self.assertEqual(s_loc["guideline_profile"], exp_gl)
 
+    def test_full_5_language_i18n_and_qt_mnemonic_escaping(self):
+        import ast
+        from clinsym_for_anki.ui.theme import qt_text
+
+        self.assertEqual(qt_text("AI Engine & Sources"), "AI Engine && Sources")
+        self.assertEqual(qt_text("Gemini Web Search & Clinical Guidelines"), "Gemini Web Search && Clinical Guidelines")
+        self.assertEqual(qt_text("Plain text"), "Plain text")
+
+        # 1. Every tr(...) call in the entire add-on MUST provide all 5 supported languages
+        addon_root = ROOT / "clinsym_for_anki"
+        missing_calls: list[str] = []
+        for py_file in sorted(addon_root.rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                    if fname == "tr":
+                        kws = {kw.arg for kw in node.keywords if kw.arg}
+                        miss = [k for k in ("it", "en", "es", "fr", "de") if k not in kws]
+                        if miss:
+                            missing_calls.append(f"{py_file.relative_to(ROOT)}:{node.lineno} missing {miss}")
+        self.assertEqual(missing_calls, [], f"Incomplete translations found:\n" + "\n".join(missing_calls))
+
+        # 2. All Qt mnemonic-parsing widgets receiving tr(...) MUST wrap it with qt_text(...)
+        mnemonic_ctors = {"QGroupBox", "QCheckBox", "QPushButton", "QAction", "QRadioButton"}
+        mnemonic_methods = {"addTab", "addAction"}
+        unescaped_widgets: list[str] = []
+
+        def _contains_tr_without_qt_text(expr: ast.AST) -> bool:
+            if isinstance(expr, ast.Call):
+                f = expr.func
+                n = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+                if n == "qt_text":
+                    return False
+                if n == "tr":
+                    return True
+            return any(_contains_tr_without_qt_text(ch) for ch in ast.iter_child_nodes(expr))
+
+        for py_file in sorted((addon_root / "ui").rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                    if fname in mnemonic_ctors and node.args:
+                        if _contains_tr_without_qt_text(node.args[0]):
+                            unescaped_widgets.append(f"{py_file.relative_to(ROOT)}:{node.lineno} {fname}(...)")
+                    elif fname in mnemonic_methods:
+                        text_arg = node.args[1] if fname == "addTab" and len(node.args) >= 2 else (node.args[0] if node.args else None)
+                        if text_arg is not None and _contains_tr_without_qt_text(text_arg):
+                            unescaped_widgets.append(f"{py_file.relative_to(ROOT)}:{node.lineno} .{fname}(...)")
+        self.assertEqual(unescaped_widgets, [], f"Qt mnemonic widgets missing qt_text():\n" + "\n".join(unescaped_widgets))
+
 
 if __name__ == "__main__":
     unittest.main()

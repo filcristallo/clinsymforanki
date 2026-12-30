@@ -440,7 +440,14 @@ def _deterministic_ecg_plan(report: dict[str, Any], lang: str = "it") -> dict[st
         "wiki_hint": wiki_hint,
         "required_concepts": [list(g) for g in req],
         "forbidden_terms": forb,
-        "clinical_subject_neutral": tr(lang, it="Tracciato ECG a 12 derivazioni", en="12-lead ECG tracing"),
+        "clinical_subject_neutral": tr(
+            lang,
+            it="Tracciato ECG a 12 derivazioni",
+            en="12-lead ECG tracing",
+            es="Trazado ECG de 12 derivaciones",
+            fr="Tracé ECG 12 dérivations",
+            de="12-Kanal-EKG-Ableitung",
+        ),
     }
 
 
@@ -465,7 +472,14 @@ def _deterministic_imaging_plan(report: dict[str, Any], modality: str, lang: str
                 "wiki_hint": wiki_hint,
                 "required_concepts": [list(g) for g in req],
                 "forbidden_terms": forb,
-                "clinical_subject_neutral": tit or tr(lang, it="Immagine diagnostica", en="Diagnostic image"),
+                "clinical_subject_neutral": tit or tr(
+                    lang,
+                    it="Immagine diagnostica",
+                    en="Diagnostic image",
+                    es="Imagen diagnóstica",
+                    fr="Image diagnostique",
+                    de="Diagnostisches Bild",
+                ),
             }
     return None
 
@@ -1475,7 +1489,17 @@ class OpenAccessMediaProvider:
             "wiki_hint": wiki_hint,
             "required_concepts": req_concepts,
             "forbidden_terms": forb,
-            "clinical_subject_neutral": str(report.get("titolo_esame") or tr(lang, it="Immagine diagnostica", en="Diagnostic image")),
+            "clinical_subject_neutral": str(
+                report.get("titolo_esame")
+                or tr(
+                    lang,
+                    it="Immagine diagnostica",
+                    en="Diagnostic image",
+                    es="Imagen diagnóstica",
+                    fr="Image diagnostique",
+                    de="Diagnostisches Bild",
+                )
+            ),
         }
         return plan, modality, tuple(valid_views)
 
@@ -1586,14 +1610,31 @@ class OpenAccessMediaProvider:
                 "wiki_hint": str((det_plan or {}).get("wiki_hint") or ""),
                 "required_concepts": [[t[:6] for t in tokens[:4]]] if tokens else [],
                 "forbidden_terms": list(_MODALITY_FORBIDDEN_DEFAULTS["clinical_photo"]),
-                "clinical_subject_neutral": tr(lang, it="Reperto obiettivo clinico", en="Clinical physical exam finding"),
+                "clinical_subject_neutral": tr(
+                    lang,
+                    it="Reperto obiettivo clinico",
+                    en="Clinical physical exam finding",
+                    es="Hallazgo de exploración física",
+                    fr="Signe d'examen clinique",
+                    de="Klinischer Untersuchungsbefund",
+                ),
             }
         plan = ai_plan or det_plan
         if not plan:
             return []
         # Canonical reusable pattern key (independent of unique case prose!)
         ckey = self._cache_key("pat_eo", f"{plan['search_query_en']}::{plan.get('wiki_hint', '')}")
-        base_cap = str(plan.get("clinical_subject_neutral") or tr(lang, it="Reperto obiettivo", en="Physical exam finding"))
+        base_cap = str(
+            plan.get("clinical_subject_neutral")
+            or tr(
+                lang,
+                it="Reperto obiettivo",
+                en="Physical exam finding",
+                es="Hallazgo físico",
+                fr="Signe clinique",
+                de="Untersuchungsbefund",
+            )
+        )
 
         hit, cached = self._load_cached_pattern(ckey)
         if hit:

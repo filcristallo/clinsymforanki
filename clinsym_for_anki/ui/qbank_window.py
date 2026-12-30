@@ -183,6 +183,9 @@ class _SingleQuestionWorker(QThread):
                         ui_lang,
                         it="Chiave API Google Gemini mancante. Inserisci una chiave API valida in ClinSym → Impostazioni.",
                         en="Google Gemini API key missing. Add a valid API key in ClinSym → Settings.",
+                        es="Falta la clave API de Google Gemini. Añade una clave válida en ClinSym → Ajustes.",
+                        fr="Clé API Google Gemini manquante. Ajoutez une clé valide dans ClinSym → Paramètres.",
+                        de="Google Gemini API-Schlüssel fehlt. Hinterlege einen gültigen Schlüssel unter ClinSym → Einstellungen.",
                     )
                 )
                 return
@@ -204,6 +207,9 @@ class _SingleQuestionWorker(QThread):
                             ui_lang,
                             it="Google Gemini API non raggiungibile. Verifica la chiave API in ClinSym → Impostazioni.",
                             en="Google Gemini API is unreachable. Check your API key in ClinSym → Settings.",
+                            es="No se puede conectar con la API de Google Gemini. Revisa tu clave en ClinSym → Ajustes.",
+                            fr="L'API Google Gemini est inaccessible. Vérifiez votre clé dans ClinSym → Paramètres.",
+                            de="Google Gemini API nicht erreichbar. Prüfe deinen Schlüssel unter ClinSym → Einstellungen.",
                         )
                     )
                     return
@@ -215,16 +221,37 @@ class _SingleQuestionWorker(QThread):
                         ui_lang,
                         it="Nessun modello Gemini selezionato. Apri ClinSym → Impostazioni e seleziona un modello.",
                         en="No Gemini model selected. Open ClinSym → Settings and choose a model.",
+                        es="No hay ningún modelo Gemini seleccionado. Abre ClinSym → Ajustes y elige uno.",
+                        fr="Aucun modèle Gemini sélectionné. Ouvrez ClinSym → Paramètres pour en choisir un.",
+                        de="Kein Gemini-Modell ausgewählt. Öffne ClinSym → Einstellungen und wähle ein Modell.",
                     )
                 )
                 return
 
             cards = [ExtractedCard.from_dict(d) for d in (self.seed_cards or [])]
             if not cards:
-                self._emit_error(tr(ui_lang, it="Nessuna flashcard disponibile per la generazione.", en="No flashcards available."))
+                self._emit_error(
+                    tr(
+                        ui_lang,
+                        it="Nessuna flashcard disponibile per la generazione.",
+                        en="No flashcards available.",
+                        es="No hay tarjetas disponibles para la generación.",
+                        fr="Aucune flashcard disponible pour la génération.",
+                        de="Keine Karteikarten für die Erstellung verfügbar.",
+                    )
+                )
                 return
 
-            self._emit_status(tr(ui_lang, it="Avvio generazione quesito clinico...", en="Starting clinical question generation..."))
+            self._emit_status(
+                tr(
+                    ui_lang,
+                    it="Avvio generazione quesito clinico...",
+                    en="Starting clinical question generation...",
+                    es="Iniciando generación del caso clínico...",
+                    fr="Démarrage de la génération du cas clinique...",
+                    de="Erstellung des klinischen Falls wird gestartet...",
+                )
+            )
             q_data = generate_ssm_question_from_cards(
                 llm=llm,
                 model=model,
@@ -369,6 +396,9 @@ class _TutorChatWorker(QThread):
                     ui_lang,
                     it="Chiave API Google Gemini mancante. Configurala nelle Impostazioni.",
                     en="Google Gemini API key missing. Configure it in Settings.",
+                    es="Falta la clave API de Google Gemini. Configúrala en Ajustes.",
+                    fr="Clé API Google Gemini manquante. Configurez-la dans Paramètres.",
+                    de="Google Gemini API-Schlüssel fehlt. Bitte in den Einstellungen hinterlegen.",
                 )
             else:
                 llm = LLMClient()
@@ -385,6 +415,9 @@ class _TutorChatWorker(QThread):
                         ui_lang,
                         it="API Google Gemini non raggiungibile. Verifica la chiave API nelle Impostazioni.",
                         en="Google Gemini API is unreachable. Check your API key in Settings.",
+                        es="No se puede conectar con la API de Google Gemini. Revisa tu clave en Ajustes.",
+                        fr="L'API Google Gemini est inaccessible. Vérifiez votre clé dans Paramètres.",
+                        de="Google Gemini API nicht erreichbar. Prüfe deinen Schlüssel in den Einstellungen.",
                     )
                 else:
                     allow_web = bool(self.settings.get("gemini_web_search_enabled", True)) and str(
@@ -407,6 +440,9 @@ class _TutorChatWorker(QThread):
                 ui_lang,
                 it=f"Impossibile elaborare la risposta: {exc}",
                 en=f"Unable to generate reply: {exc}",
+                es=f"No se pudo generar la respuesta: {exc}",
+                fr=f"Impossible de générer la réponse : {exc}",
+                de=f"Antwort konnte nicht erstellt werden: {exc}",
             )
         finally:
             if llm is not None:
@@ -491,6 +527,9 @@ class ClinSymQBankWindow(QMainWindow):
                     ui_lang,
                     it="Avvio generazione quesito clinico...",
                     en="Starting clinical question generation...",
+                    es="Iniciando generación del caso clínico...",
+                    fr="Démarrage de la génération du cas clinique...",
+                    de="Erstellung des klinischen Falls wird gestartet...",
                 )
                 self._collapse_params = True
                 slot_to_start = first_slot.index
@@ -503,6 +542,9 @@ class ClinSymQBankWindow(QMainWindow):
                             ui_lang,
                             it="Ripresa generazione quesito clinico...",
                             en="Resuming clinical question generation...",
+                            es="Reanudando generación del caso clínico...",
+                            fr="Reprise de la génération du cas clinique...",
+                            de="Erstellung des klinischen Falls wird fortgesetzt...",
                         )
                         slot_to_start = s.index
                     else:
@@ -511,6 +553,9 @@ class ClinSymQBankWindow(QMainWindow):
                             ui_lang,
                             it="Generazione interrotta nella sessione precedente. Clicca Riprova.",
                             en="Generation was interrupted in the previous session. Click Retry.",
+                            es="La generación se interrumpió en la sesión anterior. Pulsa Reintentar.",
+                            fr="La génération a été interrompue lors de la session précédente. Cliquez sur Réessayer.",
+                            de="Die Erstellung wurde in der vorherigen Sitzung unterbrochen. Klicke auf Erneut versuchen.",
                         )
 
         if slot_to_start is not None:
@@ -805,6 +850,9 @@ class ClinSymQBankWindow(QMainWindow):
                 ui_lang,
                 it="La generazione ha superato il tempo massimo di attesa (115 s). Verifica la connessione o clicca «Riprova».",
                 en="Generation exceeded the maximum wait time (115 s). Check your connection or click «Retry».",
+                es="La generación superó el tiempo máximo de espera (115 s). Revisa tu conexión o pulsa «Reintentar».",
+                fr="La génération a dépassé le délai maximal (115 s). Vérifiez votre connexion ou cliquez sur « Réessayer ».",
+                de="Zeitüberschreitung bei der Erstellung (115 s). Prüfe deine Verbindung oder klicke auf «Erneut versuchen».",
             )
             self._safe_save_session()
             self._push_state_to_web()
@@ -828,6 +876,9 @@ class ClinSymQBankWindow(QMainWindow):
                 ui_lang,
                 it="Generazione interrotta in modo imprevisto. Clicca «Riprova».",
                 en="Generation terminated unexpectedly. Click «Retry».",
+                es="La generación se interrumpió inesperadamente. Pulsa «Reintentar».",
+                fr="La génération s'est interrompue de manière inattendue. Cliquez sur « Réessayer ».",
+                de="Die Erstellung wurde unerwartet beendet. Klicke auf «Erneut versuchen».",
             )
             self._safe_save_session()
             self._push_state_to_web()
@@ -851,6 +902,9 @@ class ClinSymQBankWindow(QMainWindow):
             ui_lang,
             it="Avvio generazione quesito clinico...",
             en="Starting clinical question generation...",
+            es="Iniciando generación del caso clínico...",
+            fr="Démarrage de la génération du cas clinique...",
+            de="Erstellung des klinischen Falls wird gestartet...",
         )
         self._gen_req_id += 1
         req_id = self._gen_req_id
@@ -922,6 +976,9 @@ class ClinSymQBankWindow(QMainWindow):
                     ui_lang,
                     it="Nessuna flashcard corrisponde al filtro selezionato. Modifica il filtro nei Parametri della sessione.",
                     en="No flashcards match the active filter. Adjust the filter in Session parameters.",
+                    es="Ninguna tarjeta coincide con el filtro activo. Modifica el filtro en Parámetros de la sesión.",
+                    fr="Aucune carte ne correspond au filtre actif. Modifiez-le dans Paramètres de session.",
+                    de="Keine Karteikarte entspricht dem aktiven Filter. Passe den Filter in den Sitzungsparametern an.",
                 ),
                 title="ClinSym",
                 parent=self,
@@ -949,7 +1006,7 @@ class ClinSymQBankWindow(QMainWindow):
         slot = self.session.get_slot(idx)
         if slot:
             slot.status = "ready"
-            slot.status_message = tr(ui_lang, it="Pronto", en="Ready")
+            slot.status_message = tr(ui_lang, it="Pronto", en="Ready", es="Listo", fr="Prêt", de="Bereit")
             slot.error_message = ""
             slot.question = q_data
             self._safe_save_session()
@@ -1015,6 +1072,9 @@ class ClinSymQBankWindow(QMainWindow):
             ui_lang,
             it="La richiesta al Tutor clinico ha superato il tempo massimo di attesa (60 s). Riprova.",
             en="Clinical Tutor request timed out (60 s). Please try again.",
+            es="La solicitud al Tutor clínico superó el tiempo máximo de espera (60 s). Inténtalo de nuevo.",
+            fr="La demande au Tuteur clinique a expiré (60 s). Veuillez réessayer.",
+            de="Zeitüberschreitung bei der Anfrage an den klinischen Tutor (60 s). Bitte erneut versuchen.",
         )
         self._on_tutor_reply(req_id, slot_key, user_msg, err_ans)
 
@@ -1032,6 +1092,9 @@ class ClinSymQBankWindow(QMainWindow):
             ui_lang,
             it="Risposta interrotta in modo imprevisto. Riprova a inviare la domanda.",
             en="Response interrupted unexpectedly. Please try sending your question again.",
+            es="Respuesta interrumpida inesperadamente. Intenta enviar la pregunta de nuevo.",
+            fr="Réponse interrompue de manière inattendue. Veuillez renvoyer votre question.",
+            de="Antwort unerwartet unterbrochen. Bitte sende deine Frage erneut.",
         )
         self._on_tutor_reply(req_id, slot_key, user_msg, err_ans)
 
@@ -1044,6 +1107,9 @@ class ClinSymQBankWindow(QMainWindow):
                     ui_lang,
                     it="Nessuna flashcard Anki collegata a questo quesito.",
                     en="No Anki flashcards are linked to this question.",
+                    es="No hay tarjetas de Anki vinculadas a esta pregunta.",
+                    fr="Aucune carte Anki n'est associée à cette question.",
+                    de="Mit dieser Frage sind keine Anki-Karten verknüpft.",
                 ),
                 title="ClinSym",
                 parent=self,
@@ -1065,6 +1131,9 @@ class ClinSymQBankWindow(QMainWindow):
                     ui_lang,
                     it=f"Impossibile aprire la finestra Sfoglia (Browse) di Anki: {exc}",
                     en=f"Unable to open Anki Browse window: {exc}",
+                    es=f"No se pudo abrir la ventana Explorar (Browse) de Anki: {exc}",
+                    fr=f"Impossible d'ouvrir la fenêtre Parcourir d'Anki : {exc}",
+                    de=f"Anki-Kartenverwaltung (Browse) konnte nicht geöffnet werden: {exc}",
                 ),
                 title="ClinSym",
                 parent=self,
@@ -1168,6 +1237,9 @@ class ClinSymQBankWindow(QMainWindow):
                     ui_lang,
                     it="Generazione annullata dall'utente.",
                     en="Generation cancelled by user.",
+                    es="Generación cancelada por el usuario.",
+                    fr="Génération annulée par l'utilisateur.",
+                    de="Erstellung vom Benutzer abgebrochen.",
                 )
                 self._safe_save_session()
             self._push_state_to_web()
@@ -1235,6 +1307,9 @@ class ClinSymQBankWindow(QMainWindow):
                         ui_lang,
                         it="Generazione interrotta.",
                         en="Generation cancelled.",
+                        es="Generación interrumpida.",
+                        fr="Génération interrompue.",
+                        de="Erstellung abgebrochen.",
                     )
             self.session.finish_session()
             self._force_summary = True
@@ -1335,6 +1410,9 @@ class ClinSymQBankWindow(QMainWindow):
                             ui_lang,
                             it=f"Impossibile avviare la richiesta al Tutor: {exc}",
                             en=f"Unable to start Tutor request: {exc}",
+                            es=f"No se pudo iniciar la solicitud al Tutor: {exc}",
+                            fr=f"Impossible de démarrer la demande au Tuteur : {exc}",
+                            de=f"Anfrage an den Tutor konnte nicht gestartet werden: {exc}",
                         ),
                     )
 

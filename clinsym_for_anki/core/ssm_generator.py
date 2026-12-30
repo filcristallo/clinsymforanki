@@ -776,6 +776,9 @@ def generate_ssm_question_from_cards(
                 ui_lang,
                 it="Ricerca Web Gemini (linee guida) e documenti locali RAG in parallelo...",
                 en="Running Gemini Web Search (guidelines) and local RAG search in parallel...",
+                es="Ejecutando búsqueda web Gemini (guías) y búsqueda local RAG en paralelo...",
+                fr="Recherche web Gemini (recommandations) et recherche RAG locale en parallèle...",
+                de="Gemini-Websuche (Leitlinien) und lokale RAG-Suche laufen parallel...",
             )
         )
         pool = ThreadPoolExecutor(max_workers=2)
@@ -816,6 +819,9 @@ def generate_ssm_question_from_cards(
                 ui_lang,
                 it=f"Analisi flashcard e Ricerca Web Gemini: «{short_t}»...",
                 en=f"Analyzing flashcards & Gemini Web Search: «{short_t}»...",
+                es=f"Analizando tarjetas y búsqueda web Gemini: «{short_t}»...",
+                fr=f"Analyse des cartes et recherche web Gemini : « {short_t} »...",
+                de=f"Kartenanalyse & Gemini-Websuche: «{short_t}»...",
             )
         )
         topic_info, web_brief, web_sources = analyze_and_search_clinical_context(
@@ -828,7 +834,16 @@ def generate_ssm_question_from_cards(
         )
         _check_stop()
     elif do_rag:
-        _emit(tr(ui_lang, it="Ricerca nei documenti clinici locali (RAG)...", en="Searching local RAG documents..."))
+        _emit(
+            tr(
+                ui_lang,
+                it="Ricerca nei documenti clinici locali (RAG)...",
+                en="Searching local RAG documents...",
+                es="Buscando en documentos clínicos locales (RAG)...",
+                fr="Recherche dans les documents cliniques locaux (RAG)...",
+                de="Durchsuche lokale klinische Dokumente (RAG)...",
+            )
+        )
         rag_chunks = _run_rag_lookup(initial_rag_query)
         _check_stop()
 
@@ -841,6 +856,9 @@ def generate_ssm_question_from_cards(
             ui_lang,
             it="Costruzione vignetta clinica e quesito a risposta multipla (A–E)...",
             en="Building clinical vignette and multiple-choice question (A–E)...",
+            es="Elaborando viñeta clínica y pregunta de opción múltiple (A–E)...",
+            fr="Construction de la vignette clinique et du QCM (A–E)...",
+            de="Erstelle klinische Fallvignette und Multiple-Choice-Frage (A–E)...",
         )
     )
     lang_directive = get_prompt_language_instruction(q_lang)
@@ -1059,6 +1077,9 @@ Generate a complete JSON object with EXACTLY these keys:
                 ui_lang,
                 it="Risposta del modello incompleta (vignetta o opzioni mancanti). Clicca «Riprova».",
                 en="Incomplete model response (missing clinical vignette or answer options). Click «Retry».",
+                es="Respuesta incompleta del modelo (falta la viñeta o las opciones). Pulsa «Reintentar».",
+                fr="Réponse incomplète du modèle (vignette ou options manquantes). Cliquez sur « Réessayer ».",
+                de="Unvollständige Modellantwort (Fallvignette oder Optionen fehlen). Klicke auf «Erneut versuchen».",
             )
         )
 
@@ -1100,11 +1121,31 @@ Generate a complete JSON object with EXACTLY these keys:
         cleaned_reports.append(
             {
                 "titolo_esame": _sanitize_spoiler(
-                    str(rep.get("titolo_esame") or tr(q_lang, it="Accertamento Diagnostico", en="Diagnostic Study")),
+                    str(
+                        rep.get("titolo_esame")
+                        or tr(
+                            q_lang,
+                            it="Accertamento Diagnostico",
+                            en="Diagnostic Study",
+                            es="Estudio Diagnóstico",
+                            fr="Examen Diagnostique",
+                            de="Diagnostische Untersuchung",
+                        )
+                    ),
                     spoiler_guard,
                     lang=q_lang,
                 ),
-                "unita_operativa": str(rep.get("unita_operativa") or tr(q_lang, it="Servizio di Diagnostica", en="Diagnostics Unit")),
+                "unita_operativa": str(
+                    rep.get("unita_operativa")
+                    or tr(
+                        q_lang,
+                        it="Servizio di Diagnostica",
+                        en="Diagnostics Unit",
+                        es="Servicio de Diagnóstico",
+                        fr="Service de Diagnostic",
+                        de="Diagnostikabteilung",
+                    )
+                ),
                 "categoria": str(rep.get("categoria") or "Laboratorio"),
                 "valori_tabella": [r for r in raw_vtbl if isinstance(r, dict)],
                 "referto_descrittivo": _sanitize_spoiler(str(rep.get("referto_descrittivo") or ""), spoiler_guard, lang=q_lang),
@@ -1125,6 +1166,9 @@ Generate a complete JSON object with EXACTLY these keys:
                 ui_lang,
                 it="Ricerca e verifica visiva immagini mediche Open Access...",
                 en="Fetching & visually verifying Open-Access medical images...",
+                es="Buscando y verificando visualmente imágenes médicas Open Access...",
+                fr="Recherche et vérification visuelle d'images médicales Open Access...",
+                de="Suche & visuelle Prüfung von Open-Access-Medizinbildern...",
             )
         )
         media_deadline = min(time.monotonic() + 20.0, total_budget_deadline)
@@ -1186,7 +1230,7 @@ Generate a complete JSON object with EXACTLY these keys:
         sources_meta.append(
             {
                 "source_type": "web_search",
-                "title": w_title or w_domain or tr(ui_lang, it="Fonte Google Web Search", en="Google Web Search source"),
+                "title": w_title or w_domain or tr(ui_lang, it="Fonte Google Web Search", en="Google Web Search source", es="Fuente de Google Web Search", fr="Source Google Web Search", de="Google-Websuche-Quelle"),
                 "url": u,
                 "domain": w_domain,
                 "explanation": tr(
@@ -1213,6 +1257,9 @@ Generate a complete JSON object with EXACTLY these keys:
                     ui_lang,
                     it=f"Estratto dal documento locale {ch.source_file} (pag. {ch.page_start}).",
                     en=f"Excerpt from local document {ch.source_file} (p. {ch.page_start}).",
+                    es=f"Extracto del documento local {ch.source_file} (pág. {ch.page_start}).",
+                    fr=f"Extrait du document local {ch.source_file} (p. {ch.page_start}).",
+                    de=f"Auszug aus dem lokalen Dokument {ch.source_file} (S. {ch.page_start}).",
                 ),
                 "excerpt": _truncate_sentence_safe(ch.text, 1400),
             }
@@ -1246,7 +1293,17 @@ Generate a complete JSON object with EXACTLY these keys:
         "question_index": int(question_index),
         "question_language": q_lang,
         "titolo_catalogo": _sanitize_spoiler(
-            str(raw.get("titolo_catalogo") or tr(q_lang, it=f"Caso Clinico #{question_index + 1}", en=f"Clinical Case #{question_index + 1}")),
+            str(
+                raw.get("titolo_catalogo")
+                or tr(
+                    q_lang,
+                    it=f"Caso Clinico #{question_index + 1}",
+                    en=f"Clinical Case #{question_index + 1}",
+                    es=f"Caso Clínico #{question_index + 1}",
+                    fr=f"Cas Clinique #{question_index + 1}",
+                    de=f"Klinischer Fall #{question_index + 1}",
+                )
+            ),
             spoiler_guard,
             lang=q_lang,
         ),
@@ -1389,8 +1446,9 @@ def answer_ssm_tutor_chat(
             for r in refs[:6]:
                 if not isinstance(r, dict):
                     continue
-                raw_lbl = " ".join(str(r.get("title") or r.get("domain") or tr(lang, it="Fonte clinica", en="Clinical reference")).split())
-                t_lbl = _truncate_sentence_safe(re.sub(r"[\[\]]+", "", raw_lbl).strip(), 160) or tr(lang, it="Fonte clinica", en="Clinical reference")
+                def_ref = tr(lang, it="Fonte clinica", en="Clinical reference", es="Fuente clínica", fr="Source clinique", de="Klinische Quelle")
+                raw_lbl = " ".join(str(r.get("title") or r.get("domain") or def_ref).split())
+                t_lbl = _truncate_sentence_safe(re.sub(r"[\[\]]+", "", raw_lbl).strip(), 160) or def_ref
                 ref_key = f"{t_lbl.lower()}|{str(r.get('domain') or '').lower()}"
                 if ref_key in seen_ref_keys:
                     continue

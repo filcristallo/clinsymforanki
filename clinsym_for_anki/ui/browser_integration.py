@@ -35,6 +35,7 @@ from .theme import (
     is_dark_mode,
     load_clinsym_icon,
     load_clinsym_mono_icon,
+    qt_text,
 )
 
 
@@ -82,6 +83,9 @@ def _trigger_from_browser(browser: Any, auto_generate_first: bool = False) -> No
                 ui_lang,
                 it="Nessuna flashcard selezionata nella finestra Sfoglia (Browse).\n\nSeleziona una o più carte nella lista (o premi Cmd+A / Ctrl+A) e poi clicca su «ClinSym».",
                 en="No flashcards selected in the Browse window.\n\nSelect one or more cards (or press Cmd+A / Ctrl+A) and click «ClinSym».",
+                es="No hay tarjetas seleccionadas en Explorar (Browse).\n\nSelecciona una o más tarjetas (o pulsa Cmd+A / Ctrl+A) y haz clic en «ClinSym».",
+                fr="Aucune carte sélectionnée dans la fenêtre Parcourir.\n\nSélectionnez une ou plusieurs cartes (ou Cmd+A / Ctrl+A) puis cliquez sur « ClinSym ».",
+                de="Keine Karteikarten in der Kartenverwaltung (Browse) ausgewählt.\n\nWähle eine oder mehrere Karten (oder Cmd+A / Ctrl+A) und klicke auf «ClinSym».",
             ),
             title="ClinSym",
             parent=browser,
@@ -120,6 +124,9 @@ def _inject_browser_toolbar_button(browser: Any) -> None:
                 ui_lang,
                 it=f"Avvia ClinSym sulle flashcard selezionate per generare quesiti clinici interattivi ({shortcut_disp})",
                 en=f"Launch ClinSym on selected flashcards to generate interactive clinical MCQs ({shortcut_disp})",
+                es=f"Inicia ClinSym con las tarjetas seleccionadas para generar casos clínicos interactivos ({shortcut_disp})",
+                fr=f"Lancer ClinSym sur les cartes sélectionnées pour générer des cas cliniques interactifs ({shortcut_disp})",
+                de=f"ClinSym mit den ausgewählten Karten starten, um interaktive klinische Fälle zu erstellen ({shortcut_disp})",
             )
         )
         icon = load_clinsym_mono_icon()
@@ -162,27 +169,87 @@ def on_browser_menus_did_init(browser: Any) -> None:
         menubar = browser.form.menubar
         cs_menu = QMenu("ClinSym", browser)
 
-        act_session = QAction(tr(ui_lang, it="Avvia ClinSym sulle carte selezionate...", en="Launch ClinSym on selected cards..."), browser)
+        act_session = QAction(
+            qt_text(
+                tr(
+                    ui_lang,
+                    it="Avvia ClinSym sulle carte selezionate...",
+                    en="Launch ClinSym on selected cards...",
+                    es="Iniciar ClinSym con las tarjetas seleccionadas...",
+                    fr="Lancer ClinSym sur les cartes sélectionnées...",
+                    de="ClinSym für ausgewählte Karten starten...",
+                )
+            ),
+            browser,
+        )
         if shortcut_str:
             act_session.setShortcut(QKeySequence(shortcut_str))
         act_session.triggered.connect(lambda _chk=False, ref=b_ref: _trigger_from_browser(ref(), auto_generate_first=False))
         cs_menu.addAction(act_session)
 
-        act_quick = QAction(tr(ui_lang, it="Genera subito un quesito ClinSym", en="Generate a ClinSym question now"), browser)
+        act_quick = QAction(
+            qt_text(
+                tr(
+                    ui_lang,
+                    it="Genera subito un quesito ClinSym",
+                    en="Generate a ClinSym question now",
+                    es="Generar una pregunta ClinSym ahora",
+                    fr="Générer une question ClinSym maintenant",
+                    de="Jetzt eine ClinSym-Frage erstellen",
+                )
+            ),
+            browser,
+        )
         act_quick.triggered.connect(lambda _chk=False, ref=b_ref: _trigger_from_browser(ref(), auto_generate_first=True))
         cs_menu.addAction(act_quick)
 
         cs_menu.addSeparator()
 
-        act_hist = QAction(tr(ui_lang, it="Sessioni e storico ClinSym...", en="ClinSym Sessions & History..."), browser)
+        act_hist = QAction(
+            qt_text(
+                tr(
+                    ui_lang,
+                    it="Sessioni e storico ClinSym...",
+                    en="ClinSym Sessions & History...",
+                    es="Sesiones e historial de ClinSym...",
+                    fr="Sessions et historique ClinSym...",
+                    de="ClinSym-Sitzungen & Verlauf...",
+                )
+            ),
+            browser,
+        )
         act_hist.triggered.connect(lambda _chk=False, ref=b_ref: open_history_dialog(parent=ref()))
         cs_menu.addAction(act_hist)
 
-        act_src = QAction(tr(ui_lang, it="Fonti Cliniche Locali (RAG)...", en="Local Clinical Documents (RAG)..."), browser)
+        act_src = QAction(
+            qt_text(
+                tr(
+                    ui_lang,
+                    it="Fonti Cliniche Locali (RAG)...",
+                    en="Local Clinical Documents (RAG)...",
+                    es="Documentos clínicos locales (RAG)...",
+                    fr="Documents cliniques locaux (RAG)...",
+                    de="Lokale klinische Dokumente (RAG)...",
+                )
+            ),
+            browser,
+        )
         act_src.triggered.connect(lambda _chk=False, ref=b_ref: open_sources_dialog(parent=ref()))
         cs_menu.addAction(act_src)
 
-        act_cfg = QAction(tr(ui_lang, it="Impostazioni ClinSym...", en="ClinSym Settings..."), browser)
+        act_cfg = QAction(
+            qt_text(
+                tr(
+                    ui_lang,
+                    it="Impostazioni ClinSym...",
+                    en="ClinSym Settings...",
+                    es="Ajustes de ClinSym...",
+                    fr="Paramètres ClinSym...",
+                    de="ClinSym-Einstellungen...",
+                )
+            ),
+            browser,
+        )
         act_cfg.triggered.connect(lambda _chk=False, ref=b_ref: open_settings_dialog(parent=ref()))
         cs_menu.addAction(act_cfg)
 
@@ -219,7 +286,16 @@ def on_browser_will_show_context_menu(browser: Any, menu: QMenu) -> None:
         b_ref = weakref.ref(browser)
         menu.addSeparator()
         act_create = menu.addAction(
-            tr(ui_lang, it=f"ClinSym: Avvia sulle carte selezionate ({count})...", en=f"ClinSym: Launch on selected cards ({count})...")
+            qt_text(
+                tr(
+                    ui_lang,
+                    it=f"ClinSym: Avvia sulle carte selezionate ({count})...",
+                    en=f"ClinSym: Launch on selected cards ({count})...",
+                    es=f"ClinSym: Iniciar en las tarjetas seleccionadas ({count})...",
+                    fr=f"ClinSym : Lancer sur les cartes sélectionnées ({count})...",
+                    de=f"ClinSym: Für ausgewählte Karten starten ({count})...",
+                )
+            )
         )
         icon = load_clinsym_icon()
         if icon is not None:
@@ -227,7 +303,16 @@ def on_browser_will_show_context_menu(browser: Any, menu: QMenu) -> None:
         act_create.triggered.connect(lambda _chk=False, ref=b_ref: _trigger_from_browser(ref(), auto_generate_first=False))
 
         act_quick = menu.addAction(
-            tr(ui_lang, it="ClinSym: Genera subito un quesito", en="ClinSym: Generate a question now")
+            qt_text(
+                tr(
+                    ui_lang,
+                    it="ClinSym: Genera subito un quesito",
+                    en="ClinSym: Generate a question now",
+                    es="ClinSym: Generar una pregunta ahora",
+                    fr="ClinSym : Générer une question maintenant",
+                    de="ClinSym: Jetzt eine Frage erstellen",
+                )
+            )
         )
         act_quick.triggered.connect(lambda _chk=False, ref=b_ref: _trigger_from_browser(ref(), auto_generate_first=True))
     except Exception:
@@ -251,7 +336,7 @@ def _resolve_sidebar_search(item: Any) -> tuple[str, str]:
         from aqt.browser import SidebarItemType  # type: ignore
 
         ui_lang = normalize_lang(load_settings().get("ui_language", "it"))
-        cur_deck_lbl = tr(ui_lang, it="Mazzo corrente", en="Current deck")
+        cur_deck_lbl = tr(ui_lang, it="Mazzo corrente", en="Current deck", es="Mazo actual", fr="Paquet actuel", de="Aktueller Stapel")
         if item_type == SidebarItemType.DECK_CURRENT:
             return "deck:current", cur_deck_lbl
         if item_type == SidebarItemType.DECK:
@@ -272,7 +357,7 @@ def _resolve_sidebar_search(item: Any) -> tuple[str, str]:
     ui_lang = normalize_lang(load_settings().get("ui_language", "it"))
     type_name = str(getattr(item_type, "name", item_type) or "").upper()
     if type_name in ("DECK_CURRENT", "SIDEBARITEMTYPE.DECK_CURRENT"):
-        return "deck:current", tr(ui_lang, it="Mazzo corrente", en="Current deck")
+        return "deck:current", tr(ui_lang, it="Mazzo corrente", en="Current deck", es="Mazo actual", fr="Paquet actuel", de="Aktueller Stapel")
     if type_name in ("DECK", "SIDEBARITEMTYPE.DECK") and full_name:
         esc_name = full_name.replace("\\", "\\\\").replace('"', '\\"')
         return f'deck:"{esc_name}"', full_name.split("::")[-1]
@@ -303,13 +388,31 @@ def on_browser_sidebar_context_menu(sidebar: Any, menu: QMenu, item: Any, _index
                 launch_session_from_cards(cards, default_title=title_hint, parent=parent_w)
             except Exception as exc:
                 showWarning(
-                    tr(ui_lang, it=f"Impossibile leggere le flashcard selezionate:\n{exc}", en=f"Unable to read selected flashcards:\n{exc}"),
+                    tr(
+                        ui_lang,
+                        it=f"Impossibile leggere le flashcard selezionate:\n{exc}",
+                        en=f"Unable to read selected flashcards:\n{exc}",
+                        es=f"No se pudieron leer las tarjetas seleccionadas:\n{exc}",
+                        fr=f"Impossible de lire les cartes sélectionnées :\n{exc}",
+                        de=f"Ausgewählte Karteikarten konnten nicht gelesen werden:\n{exc}",
+                    ),
                     title="ClinSym",
                     parent=parent_w,
                 )
 
         menu.addSeparator()
-        act = menu.addAction(tr(ui_lang, it=f"ClinSym: Avvia da «{title_hint}»...", en=f"ClinSym: Launch from «{title_hint}»..."))
+        act = menu.addAction(
+            qt_text(
+                tr(
+                    ui_lang,
+                    it=f"ClinSym: Avvia da «{title_hint}»...",
+                    en=f"ClinSym: Launch from «{title_hint}»...",
+                    es=f"ClinSym: Iniciar desde «{title_hint}»...",
+                    fr=f"ClinSym : Lancer depuis « {title_hint} »...",
+                    de=f"ClinSym: Aus «{title_hint}» starten...",
+                )
+            )
+        )
         icon = load_clinsym_icon()
         if icon is not None:
             act.setIcon(icon)
@@ -329,6 +432,9 @@ def refresh_browser_buttons() -> None:
         ui_lang,
         it=f"Avvia ClinSym sulle flashcard selezionate per generare quesiti clinici interattivi ({shortcut_disp})",
         en=f"Launch ClinSym on selected flashcards to generate interactive clinical MCQs ({shortcut_disp})",
+        es=f"Inicia ClinSym con las tarjetas seleccionadas para generar casos clínicos interactivos ({shortcut_disp})",
+        fr=f"Lancer ClinSym sur les cartes sélectionnées pour générer des cas cliniques interactifs ({shortcut_disp})",
+        de=f"ClinSym mit den ausgewählten Karten starten, um interaktive klinische Fälle zu erstellen ({shortcut_disp})",
     )
     pill_qss = get_browser_pill_stylesheet(dark)
     alive: list[Any] = []
@@ -350,11 +456,11 @@ def refresh_browser_buttons() -> None:
         if all(a is not None for a in acts):
             try:
                 a_sess, a_quick, a_hist, a_src, a_cfg = acts
-                a_sess.setText(tr(ui_lang, it="Avvia ClinSym sulle carte selezionate...", en="Launch ClinSym on selected cards..."))
-                a_quick.setText(tr(ui_lang, it="Genera subito un quesito ClinSym", en="Generate a ClinSym question now"))
-                a_hist.setText(tr(ui_lang, it="Sessioni e storico ClinSym...", en="ClinSym Sessions & History..."))
-                a_src.setText(tr(ui_lang, it="Fonti Cliniche Locali (RAG)...", en="Local Clinical Documents (RAG)..."))
-                a_cfg.setText(tr(ui_lang, it="Impostazioni ClinSym...", en="ClinSym Settings..."))
+                a_sess.setText(qt_text(tr(ui_lang, it="Avvia ClinSym sulle carte selezionate...", en="Launch ClinSym on selected cards...", es="Iniciar ClinSym con las tarjetas seleccionadas...", fr="Lancer ClinSym sur les cartes sélectionnées...", de="ClinSym für ausgewählte Karten starten...")))
+                a_quick.setText(qt_text(tr(ui_lang, it="Genera subito un quesito ClinSym", en="Generate a ClinSym question now", es="Generar una pregunta ClinSym ahora", fr="Générer une question ClinSym maintenant", de="Jetzt eine ClinSym-Frage erstellen")))
+                a_hist.setText(qt_text(tr(ui_lang, it="Sessioni e storico ClinSym...", en="ClinSym Sessions & History...", es="Sesiones e historial de ClinSym...", fr="Sessions et historique ClinSym...", de="ClinSym-Sitzungen & Verlauf...")))
+                a_src.setText(qt_text(tr(ui_lang, it="Fonti Cliniche Locali (RAG)...", en="Local Clinical Documents (RAG)...", es="Documentos clínicos locales (RAG)...", fr="Documents cliniques locaux (RAG)...", de="Lokale klinische Dokumente (RAG)...")))
+                a_cfg.setText(qt_text(tr(ui_lang, it="Impostazioni ClinSym...", en="ClinSym Settings...", es="Ajustes de ClinSym...", fr="Paramètres ClinSym...", de="ClinSym-Einstellungen...")))
                 alive_menus.append(refs)
             except Exception:
                 pass
@@ -395,34 +501,36 @@ def setup_tools_menu() -> None:
         if icon is not None:
             cs_sub.setIcon(icon)
 
-        act_browse = QAction(tr(ui_lang, it="Apri Sfoglia (Browse) per avviare ClinSym", en="Open Browse to launch ClinSym"), mw)
+        act_browse = QAction(qt_text(tr(ui_lang, it="Apri Sfoglia (Browse) per avviare ClinSym", en="Open Browse to launch ClinSym", es="Abrir Explorar (Browse) para iniciar ClinSym", fr="Ouvrir Parcourir pour lancer ClinSym", de="Kartenverwaltung (Browse) für ClinSym öffnen")), mw)
         act_browse.triggered.connect(lambda _c=False: _open_browser_hint())
         cs_sub.addAction(act_browse)
 
-        act_hist = QAction(tr(ui_lang, it="Sessioni e storico ClinSym...", en="ClinSym Sessions & History..."), mw)
+        act_hist = QAction(qt_text(tr(ui_lang, it="Sessioni e storico ClinSym...", en="ClinSym Sessions & History...", es="Sesiones e historial de ClinSym...", fr="Sessions et historique ClinSym...", de="ClinSym-Sitzungen & Verlauf...")), mw)
         act_hist.triggered.connect(lambda _c=False: open_history_dialog(parent=mw))
         cs_sub.addAction(act_hist)
 
-        act_src = QAction(tr(ui_lang, it="Fonti Cliniche Locali (RAG)...", en="Local Clinical Documents (RAG)..."), mw)
+        act_src = QAction(qt_text(tr(ui_lang, it="Fonti Cliniche Locali (RAG)...", en="Local Clinical Documents (RAG)...", es="Documentos clínicos locales (RAG)...", fr="Documents cliniques locaux (RAG)...", de="Lokale klinische Dokumente (RAG)...")), mw)
         act_src.triggered.connect(lambda _c=False: open_sources_dialog(parent=mw))
         cs_sub.addAction(act_src)
 
         cs_sub.addSeparator()
 
-        act_cfg = QAction(tr(ui_lang, it="Impostazioni ClinSym...", en="ClinSym Settings..."), mw)
+        act_cfg = QAction(qt_text(tr(ui_lang, it="Impostazioni ClinSym...", en="ClinSym Settings...", es="Ajustes de ClinSym...", fr="Paramètres ClinSym...", de="ClinSym-Einstellungen...")), mw)
         act_cfg.triggered.connect(lambda _c=False: open_settings_dialog(parent=mw))
         cs_sub.addAction(act_cfg)
 
         cs_sub.addSeparator()
 
         act_sup = QAction(
-            tr(
-                ui_lang,
-                it="Sostieni ClinSym (Buy Me a Coffee)...",
-                en="Support ClinSym (Buy Me a Coffee)...",
-                es="Apoya ClinSym (Buy Me a Coffee)...",
-                fr="Soutenir ClinSym (Buy Me a Coffee)...",
-                de="ClinSym unterstützen (Buy Me a Coffee)...",
+            qt_text(
+                tr(
+                    ui_lang,
+                    it="Sostieni ClinSym (Buy Me a Coffee)...",
+                    en="Support ClinSym (Buy Me a Coffee)...",
+                    es="Apoya ClinSym (Buy Me a Coffee)...",
+                    fr="Soutenir ClinSym (Buy Me a Coffee)...",
+                    de="ClinSym unterstützen (Buy Me a Coffee)...",
+                )
             ),
             mw,
         )
@@ -447,18 +555,20 @@ def refresh_tools_menu_language() -> None:
             return
         ui_lang = normalize_lang(load_settings().get("ui_language", "it"))
         act_browse, act_hist, act_src, act_cfg, act_sup = acts
-        act_browse.setText(tr(ui_lang, it="Apri Sfoglia (Browse) per avviare ClinSym", en="Open Browse to launch ClinSym"))
-        act_hist.setText(tr(ui_lang, it="Sessioni e storico ClinSym...", en="ClinSym Sessions & History..."))
-        act_src.setText(tr(ui_lang, it="Fonti Cliniche Locali (RAG)...", en="Local Clinical Documents (RAG)..."))
-        act_cfg.setText(tr(ui_lang, it="Impostazioni ClinSym...", en="ClinSym Settings..."))
+        act_browse.setText(qt_text(tr(ui_lang, it="Apri Sfoglia (Browse) per avviare ClinSym", en="Open Browse to launch ClinSym", es="Abrir Explorar (Browse) para iniciar ClinSym", fr="Ouvrir Parcourir pour lancer ClinSym", de="Kartenverwaltung (Browse) für ClinSym öffnen")))
+        act_hist.setText(qt_text(tr(ui_lang, it="Sessioni e storico ClinSym...", en="ClinSym Sessions & History...", es="Sesiones e historial de ClinSym...", fr="Sessions et historique ClinSym...", de="ClinSym-Sitzungen & Verlauf...")))
+        act_src.setText(qt_text(tr(ui_lang, it="Fonti Cliniche Locali (RAG)...", en="Local Clinical Documents (RAG)...", es="Documentos clínicos locales (RAG)...", fr="Documents cliniques locaux (RAG)...", de="Lokale klinische Dokumente (RAG)...")))
+        act_cfg.setText(qt_text(tr(ui_lang, it="Impostazioni ClinSym...", en="ClinSym Settings...", es="Ajustes de ClinSym...", fr="Paramètres ClinSym...", de="ClinSym-Einstellungen...")))
         act_sup.setText(
-            tr(
-                ui_lang,
-                it="Sostieni ClinSym (Buy Me a Coffee)...",
-                en="Support ClinSym (Buy Me a Coffee)...",
-                es="Apoya ClinSym (Buy Me a Coffee)...",
-                fr="Soutenir ClinSym (Buy Me a Coffee)...",
-                de="ClinSym unterstützen (Buy Me a Coffee)...",
+            qt_text(
+                tr(
+                    ui_lang,
+                    it="Sostieni ClinSym (Buy Me a Coffee)...",
+                    en="Support ClinSym (Buy Me a Coffee)...",
+                    es="Apoya ClinSym (Buy Me a Coffee)...",
+                    fr="Soutenir ClinSym (Buy Me a Coffee)...",
+                    de="ClinSym unterstützen (Buy Me a Coffee)...",
+                )
             )
         )
     except Exception:

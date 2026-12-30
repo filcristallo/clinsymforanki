@@ -46,6 +46,7 @@ from .theme import (
     is_dark_mode,
     load_clinsym_icon,
     normalize_ui_scale,
+    qt_text,
     set_expanding_label,
     set_plain_text_format,
 )
@@ -90,6 +91,9 @@ class _IndexWorker(QThread):
                             self.lang,
                             it=f"Il file «{p.name}» supera la dimensione massima supportata ({max_mb} MB).",
                             en=f"File «{p.name}» exceeds the maximum supported size ({max_mb} MB).",
+                            es=f"El archivo «{p.name}» supera el tamaño máximo admitido ({max_mb} MB).",
+                            fr=f"Le fichier « {p.name} » dépasse la taille maximale prise en charge ({max_mb} Mo).",
+                            de=f"Die Datei «{p.name}» überschreitet die maximal unterstützte Größe ({max_mb} MB).",
                         )
                     )
                 raw = p.read_bytes()
@@ -128,7 +132,16 @@ class SourcesDialog(QDialog):
         self._has_docs = False
         self._closing = False
 
-        self.setWindowTitle(tr(self.lang, it="ClinSym — Fonti Locali (RAG)", en="ClinSym — Local Sources (RAG)"))
+        self.setWindowTitle(
+            tr(
+                self.lang,
+                it="ClinSym — Fonti Locali (RAG)",
+                en="ClinSym — Local Sources (RAG)",
+                es="ClinSym — Fuentes Locales (RAG)",
+                fr="ClinSym — Sources Locales (RAG)",
+                de="ClinSym — Lokale Quellen (RAG)",
+            )
+        )
         icon = load_clinsym_icon()
         if icon is not None:
             self.setWindowIcon(icon)
@@ -138,7 +151,16 @@ class SourcesDialog(QDialog):
 
         root = QVBoxLayout(self)
 
-        title = QLabel(tr(self.lang, it="Libreria Documenti Clinici Locali (PDF, DOCX, MD, TXT)", en="Local Clinical Documents Library (PDF, DOCX, MD, TXT)"))
+        title = QLabel(
+            tr(
+                self.lang,
+                it="Libreria Documenti Clinici Locali (PDF, DOCX, MD, TXT)",
+                en="Local Clinical Documents Library (PDF, DOCX, MD, TXT)",
+                es="Biblioteca de Documentos Clínicos Locales (PDF, DOCX, MD, TXT)",
+                fr="Bibliothèque de Documents Cliniques Locaux (PDF, DOCX, MD, TXT)",
+                de="Lokale klinische Dokumentenbibliothek (PDF, DOCX, MD, TXT)",
+            )
+        )
         title.setStyleSheet(f"font-size: {max(14, int(round(15 * self._sf)))}px; font-weight: 800;")
         set_expanding_label(title)
         root.addWidget(title)
@@ -148,6 +170,9 @@ class SourcesDialog(QDialog):
                 self.lang,
                 it="Carica sbobine, dispense, libri o linee guida locali. I documenti selezionati verranno consultati automaticamente insieme alle tue flashcard Anki durante la generazione dei quesiti.",
                 en="Upload local notes, textbooks, or guidelines. Checked documents are queried alongside your Anki flashcards when generating clinical questions.",
+                es="Sube apuntes, libros o guías clínicas locales. Los documentos activados se consultan junto con tus tarjetas Anki al generar preguntas.",
+                fr="Importez vos cours, manuels ou recommandations locales. Les documents cochés sont consultés avec vos cartes Anki lors de la génération.",
+                de="Lade eigene Skripte, Lehrbücher oder Leitlinien hoch. Aktivierte Dokumente werden zusammen mit deinen Anki-Karten abgefragt.",
             )
         )
         set_expanding_label(desc)
@@ -155,16 +180,27 @@ class SourcesDialog(QDialog):
         root.addWidget(desc)
 
         top_bar = QHBoxLayout()
-        self.btn_upload = QPushButton(tr(self.lang, it="Carica documenti (PDF, DOCX, MD, TXT)", en="Upload documents (PDF, DOCX, MD, TXT)"))
+        self.btn_upload = QPushButton(
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Carica documenti (PDF, DOCX, MD, TXT)",
+                    en="Upload documents (PDF, DOCX, MD, TXT)",
+                    es="Subir documentos (PDF, DOCX, MD, TXT)",
+                    fr="Importer des documents (PDF, DOCX, MD, TXT)",
+                    de="Dokumente hochladen (PDF, DOCX, MD, TXT)",
+                )
+            )
+        )
         self.btn_upload.setProperty("primary", "true")
         self.btn_upload.setMinimumHeight(self._ctrl_h)
         self.btn_upload.clicked.connect(self._on_upload)
         top_bar.addWidget(self.btn_upload)
 
-        self.btn_all = QPushButton(tr(self.lang, it="Attiva tutti", en="Enable all"))
+        self.btn_all = QPushButton(qt_text(tr(self.lang, it="Attiva tutti", en="Enable all", es="Activar todos", fr="Tout activer", de="Alle aktivieren")))
         self.btn_all.setMinimumHeight(self._ctrl_h)
         self.btn_all.clicked.connect(lambda: self._toggle_all(True))
-        self.btn_none = QPushButton(tr(self.lang, it="Disattiva tutti", en="Disable all"))
+        self.btn_none = QPushButton(qt_text(tr(self.lang, it="Disattiva tutti", en="Disable all", es="Desactivar todos", fr="Tout désactiver", de="Alle deaktivieren")))
         self.btn_none.setMinimumHeight(self._ctrl_h)
         self.btn_none.clicked.connect(lambda: self._toggle_all(False))
         top_bar.addStretch(1)
@@ -183,7 +219,7 @@ class SourcesDialog(QDialog):
         root.addWidget(self.progress_bar)
         root.addWidget(self.lbl_prog)
 
-        g_list = QGroupBox(tr(self.lang, it="Documenti indicizzati", en="Indexed documents"))
+        g_list = QGroupBox(qt_text(tr(self.lang, it="Documenti indicizzati", en="Indexed documents", es="Documentos indexados", fr="Documents indexés", de="Indexierte Dokumente")))
         gl_lay = QVBoxLayout(g_list)
         self.list_docs = QListWidget()
         configure_list_widget(self.list_docs)
@@ -191,7 +227,7 @@ class SourcesDialog(QDialog):
         root.addWidget(g_list, 1)
 
         foot = QHBoxLayout()
-        self.btn_close = QPushButton(tr(self.lang, it="Chiudi", en="Close"))
+        self.btn_close = QPushButton(qt_text(tr(self.lang, it="Chiudi", en="Close", es="Cerrar", fr="Fermer", de="Schließen")))
         self.btn_close.setMinimumHeight(self._ctrl_h)
         self.btn_close.clicked.connect(self.accept)
         foot.addStretch(1)
@@ -237,6 +273,9 @@ class SourcesDialog(QDialog):
                     self.lang,
                     it="Nessun documento caricato. Usa «Carica documenti» per importare sbobine, dispense, libri o linee guida (PDF, DOCX, MD, TXT).",
                     en="No documents uploaded yet. Use «Upload documents» to import local notes, textbooks, or guidelines (PDF, DOCX, MD, TXT).",
+                    es="Aún no hay documentos cargados. Usa «Subir documentos» para importar apuntes, libros o guías (PDF, DOCX, MD, TXT).",
+                    fr="Aucun document importé. Utilisez « Importer des documents » pour ajouter cours, manuels ou guides (PDF, DOCX, MD, TXT).",
+                    de="Noch keine Dokumente hochgeladen. Nutze «Dokumente hochladen» für Skripte, Bücher oder Leitlinien (PDF, DOCX, MD, TXT).",
                 )
             )
             try:
@@ -270,16 +309,16 @@ class SourcesDialog(QDialog):
             num_chunks = int(d.get("num_chunks", 1) or 1)
             is_vec = int(d.get("embed_dim", 0) or 0) > 0
             emb_tag = (
-                tr(self.lang, it="Ricerca semantica (Gemini)", en="Semantic search (Gemini)")
+                tr(self.lang, it="Ricerca semantica (Gemini)", en="Semantic search (Gemini)", es="Búsqueda semántica (Gemini)", fr="Recherche sémantique (Gemini)", de="Semantische Suche (Gemini)")
                 if is_vec
-                else tr(self.lang, it="Parole chiave (offline)", en="Keyword search (offline)")
+                else tr(self.lang, it="Parole chiave (offline)", en="Keyword search (offline)", es="Palabras clave (sin conexión)", fr="Mots-clés (hors ligne)", de="Stichwortsuche (offline)")
             )
             fname_safe = html.escape(str(d.get("filename") or "Document"))
             sz_safe = html.escape(str(d.get("cache_size_human") or ""))
             sub_px = max(11, int(round(11.5 * self._sf)))
-            pg_w = tr(self.lang, it="pag.", en="p.")
-            sec_w = tr(self.lang, it="sezioni", en="sections")
-            cap_w = tr(self.lang, it="capitoli", en="chapters")
+            pg_w = tr(self.lang, it="pag.", en="p.", es="pág.", fr="p.", de="S.")
+            sec_w = tr(self.lang, it="sezioni", en="sections", es="secciones", fr="sections", de="Abschnitte")
+            cap_w = tr(self.lang, it="capitoli", en="chapters", es="capítulos", fr="chapitres", de="Kapitel")
             lbl = QLabel(
                 f"<b>{fname_safe}</b><br>"
                 f"<span style='font-size:{sub_px}px;color:{muted_hex};'>{tot_pages} {pg_w} • "
@@ -291,18 +330,32 @@ class SourcesDialog(QDialog):
                     self.lang,
                     it="Parole chiave (BM25): indice testuale locale pronto anche offline.\nRicerca semantica (Gemini): attiva configurando la tua chiave API Gemini in Impostazioni.",
                     en="Keyword search (BM25): instant local offline index.\nSemantic search (Gemini): enabled automatically when a Gemini API key is configured in Settings.",
+                    es="Palabras clave (BM25): índice textual local disponible sin conexión.\nBúsqueda semántica (Gemini): se activa automáticamente con tu clave API en Ajustes.",
+                    fr="Mots-clés (BM25) : index textuel local disponible hors ligne.\nRecherche sémantique (Gemini) : activée automatiquement avec une clé API dans Paramètres.",
+                    de="Stichwortsuche (BM25): lokaler Offline-Textindex.\nSemantische Suche (Gemini): automatisch aktiv mit hinterlegtem Gemini-API-Schlüssel.",
                 )
             )
             row_l.addWidget(lbl, 1)
 
             btn_h = self._ctrl_h
             if ch_cnt > 0:
-                btn_ch = QPushButton(tr(self.lang, it=f"Capitoli ({ch_cnt})", en=f"Chapters ({ch_cnt})"))
+                btn_ch = QPushButton(
+                    qt_text(
+                        tr(
+                            self.lang,
+                            it=f"Capitoli ({ch_cnt})",
+                            en=f"Chapters ({ch_cnt})",
+                            es=f"Capítulos ({ch_cnt})",
+                            fr=f"Chapitres ({ch_cnt})",
+                            de=f"Kapitel ({ch_cnt})",
+                        )
+                    )
+                )
                 btn_ch.setMinimumHeight(btn_h)
                 btn_ch.clicked.connect(lambda _c=False, doc=d: self._show_chapters(doc))
                 row_l.addWidget(btn_ch)
 
-            btn_del = QPushButton(tr(self.lang, it="Elimina", en="Delete"))
+            btn_del = QPushButton(qt_text(tr(self.lang, it="Elimina", en="Delete", es="Eliminar", fr="Supprimer", de="Löschen")))
             btn_del.setMinimumHeight(btn_h)
             btn_del.setProperty("danger", "true")
             btn_del.clicked.connect(lambda _c=False, h=dh, fn=str(d.get("filename") or ""): self._delete_doc(h, fn))
@@ -341,11 +394,19 @@ class SourcesDialog(QDialog):
         self._reload_list()
 
     def _show_chapters(self, doc: dict[str, Any]) -> None:
-        pg_w = tr(self.lang, it="Pag.", en="p.")
+        pg_w = tr(self.lang, it="Pag.", en="p.", es="Pág.", fr="p.", de="S.")
         lines = [f"{pg_w} {c['page']} — {c['title']}" for c in (doc.get("chapters") or [])[:40]]
+        doc_name = str(doc.get("filename") or tr(self.lang, it="Documento", en="Document", es="Documento", fr="Document", de="Dokument"))
         showInfo(
-            "\n".join(lines) or tr(self.lang, it="Nessun capitolo rilevato.", en="No chapters detected."),
-            title=tr(self.lang, it=f"ClinSym — Capitoli di {doc.get('filename', 'Documento')}", en=f"ClinSym — Chapters of {doc.get('filename', 'Document')}"),
+            "\n".join(lines) or tr(self.lang, it="Nessun capitolo rilevato.", en="No chapters detected.", es="No se detectaron capítulos.", fr="Aucun chapitre détecté.", de="Keine Kapitel erkannt."),
+            title=tr(
+                self.lang,
+                it=f"ClinSym — Capitoli di {doc_name}",
+                en=f"ClinSym — Chapters of {doc_name}",
+                es=f"ClinSym — Capítulos de {doc_name}",
+                fr=f"ClinSym — Chapitres de {doc_name}",
+                de=f"ClinSym — Kapitel von {doc_name}",
+            ),
             parent=self,
         )
 
@@ -353,7 +414,14 @@ class SourcesDialog(QDialog):
         if self._indexing:
             return
         if not askUser(
-            tr(self.lang, it=f"Vuoi rimuovere il documento «{filename}» dalla libreria locale?", en=f"Remove «{filename}» from the local library?"),
+            tr(
+                self.lang,
+                it=f"Vuoi rimuovere il documento «{filename}» dalla libreria locale?",
+                en=f"Remove «{filename}» from the local library?",
+                es=f"¿Eliminar el documento «{filename}» de la biblioteca local?",
+                fr=f"Supprimer le document « {filename} » de la bibliothèque locale ?",
+                de=f"Das Dokument «{filename}» aus der lokalen Bibliothek entfernen?",
+            ),
             parent=self,
             title="ClinSym",
         ):
@@ -366,23 +434,56 @@ class SourcesDialog(QDialog):
         save_settings(self.settings)
         SERVICES.notify_settings_changed()
         self._reload_list()
-        tooltip(tr(self.lang, it=f"Documento rimosso: {filename}", en=f"Document removed: {filename}"), parent=self)
+        tooltip(
+            tr(
+                self.lang,
+                it=f"Documento rimosso: {filename}",
+                en=f"Document removed: {filename}",
+                es=f"Documento eliminado: {filename}",
+                fr=f"Document supprimé : {filename}",
+                de=f"Dokument entfernt: {filename}",
+            ),
+            parent=self,
+        )
 
     def _on_upload(self) -> None:
         if self._indexing:
             return
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            tr(self.lang, it="Seleziona documenti clinici (PDF, DOCX, MD, TXT)", en="Select clinical documents (PDF, DOCX, MD, TXT)"),
+            tr(
+                self.lang,
+                it="Seleziona documenti clinici (PDF, DOCX, MD, TXT)",
+                en="Select clinical documents (PDF, DOCX, MD, TXT)",
+                es="Selecciona documentos clínicos (PDF, DOCX, MD, TXT)",
+                fr="Sélectionnez des documents cliniques (PDF, DOCX, MD, TXT)",
+                de="Klinische Dokumente auswählen (PDF, DOCX, MD, TXT)",
+            ),
             "",
-            tr(self.lang, it="Documenti Clinici (*.pdf *.docx *.md *.txt);;Tutti i file (*.*)", en="Clinical Documents (*.pdf *.docx *.md *.txt);;All files (*.*)"),
+            tr(
+                self.lang,
+                it="Documenti Clinici (*.pdf *.docx *.md *.txt);;Tutti i file (*.*)",
+                en="Clinical Documents (*.pdf *.docx *.md *.txt);;All files (*.*)",
+                es="Documentos clínicos (*.pdf *.docx *.md *.txt);;Todos los archivos (*.*)",
+                fr="Documents cliniques (*.pdf *.docx *.md *.txt);;Tous les fichiers (*.*)",
+                de="Klinische Dokumente (*.pdf *.docx *.md *.txt);;Alle Dateien (*.*)",
+            ),
         )
         if not paths:
             return
         svc = get_services()
         assert svc.rag
         self.progress_bar.setValue(0)
-        self.lbl_prog.setText(tr(self.lang, it="Avvio indicizzazione...", en="Starting indexing..."))
+        self.lbl_prog.setText(
+            tr(
+                self.lang,
+                it="Avvio indicizzazione...",
+                en="Starting indexing...",
+                es="Iniciando indexación...",
+                fr="Démarrage de l'indexation...",
+                de="Indexierung wird gestartet...",
+            )
+        )
         self._set_indexing_state(True)
 
         worker = _IndexWorker(list(paths), rag=svc.rag, settings=self.settings, lang=self.lang)
@@ -414,9 +515,23 @@ class SourcesDialog(QDialog):
         SERVICES.notify_settings_changed()
         n = len(new_hashes)
         msg = (
-            tr(self.lang, it="1 documento indicizzato con successo!", en="1 document indexed successfully!")
+            tr(
+                self.lang,
+                it="1 documento indicizzato con successo!",
+                en="1 document indexed successfully!",
+                es="¡1 documento indexado correctamente!",
+                fr="1 document indexé avec succès !",
+                de="1 Dokument erfolgreich indexiert!",
+            )
             if n == 1
-            else tr(self.lang, it=f"{n} documenti indicizzati con successo!", en=f"{n} documents indexed successfully!")
+            else tr(
+                self.lang,
+                it=f"{n} documenti indicizzati con successo!",
+                en=f"{n} documents indexed successfully!",
+                es=f"¡{n} documentos indexados correctamente!",
+                fr=f"{n} documents indexés avec succès !",
+                de=f"{n} Dokumente erfolgreich indexiert!",
+            )
         )
         tooltip(msg, parent=self)
 
@@ -425,7 +540,18 @@ class SourcesDialog(QDialog):
         if self._closing:
             return
         self._set_indexing_state(False)
-        showWarning(tr(self.lang, it=f"Errore durante l'indicizzazione:\n{err}", en=f"Indexing error:\n{err}"), title="ClinSym", parent=self)
+        showWarning(
+            tr(
+                self.lang,
+                it=f"Errore durante l'indicizzazione:\n{err}",
+                en=f"Indexing error:\n{err}",
+                es=f"Error durante la indexación:\n{err}",
+                fr=f"Erreur lors de l'indexation :\n{err}",
+                de=f"Fehler bei der Indexierung:\n{err}",
+            ),
+            title="ClinSym",
+            parent=self,
+        )
 
     def _detach_worker(self) -> None:
         if self._worker is not None:

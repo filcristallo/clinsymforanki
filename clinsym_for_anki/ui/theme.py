@@ -32,11 +32,39 @@ UI_SCALE_FACTORS: dict[str, float] = {
 
 def get_ui_scale_labels(lang: str = "it") -> tuple[tuple[str, str], ...]:
     return (
-        ("compact", tr(lang, it="Compatta (90%) — massima densità", en="Compact (90%) — high density", es="Compacta (90%)", fr="Compacte (90 %)", de="Kompakt (90 %)")),
-        ("normal", tr(lang, it="Standard (100% — predefinita)", en="Standard (100% — default)", es="Estándar (100%)", fr="Standard (100 %)", de="Standard (100 %)")),
-        ("large", tr(lang, it="Grande (115% — testi più grandi e comodi)", en="Large (115% — larger, comfortable text)", es="Grande (115%)", fr="Grande (115 %)", de="Groß (115 %)")),
-        ("xlarge", tr(lang, it="Molto grande (130% — massima leggibilità)", en="Extra Large (130% — maximum readability)", es="Muy grande (130%)", fr="Très grande (130 %)", de="Sehr groß (130 %)")),
+        ("compact", tr(lang, it="Compatta (90%) — massima densità", en="Compact (90%) — high density", es="Compacta (90%) — máxima densidad", fr="Compacte (90 %) — densité maximale", de="Kompakt (90 %) — hohe Dichte")),
+        ("normal", tr(lang, it="Standard (100% — predefinita)", en="Standard (100% — default)", es="Estándar (100% — predeterminada)", fr="Standard (100 % — par défaut)", de="Standard (100 % — Standard)")),
+        ("large", tr(lang, it="Grande (115% — testi più grandi e comodi)", en="Large (115% — larger, comfortable text)", es="Grande (115% — texto más amplio)", fr="Grande (115 % — texte plus grand)", de="Groß (115 % — größere Schrift)")),
+        ("xlarge", tr(lang, it="Molto grande (130% — massima leggibilità)", en="Extra Large (130% — maximum readability)", es="Muy grande (130% — máxima legibilidad)", fr="Très grande (130 % — lisibilité maximale)", de="Sehr groß (130 % — maximale Lesbarkeit)")),
     )
+
+
+def qt_text(text: str) -> str:
+    """Escape literal `&` as `&&` so Qt mnemonic widgets (tabs, group boxes, checkboxes, buttons, actions) render `&` instead of swallowing it."""
+    return str(text or "").replace("&", "&&")
+
+
+def configure_tab_widget(tabs: Any) -> None:
+    """Prevent macOS/Qt6 from eliding (`...`) or shrinking tab labels in QTabWidget."""
+    try:
+        from aqt.qt import Qt  # type: ignore
+
+        if hasattr(tabs, "setUsesScrollButtons"):
+            tabs.setUsesScrollButtons(False)
+        em = getattr(Qt, "TextElideMode", Qt)
+        elide_none = getattr(em, "ElideNone", None)
+        if elide_none is not None and hasattr(tabs, "setElideMode"):
+            tabs.setElideMode(elide_none)
+        tb = tabs.tabBar() if hasattr(tabs, "tabBar") else None
+        if tb is not None:
+            if hasattr(tb, "setUsesScrollButtons"):
+                tb.setUsesScrollButtons(False)
+            if hasattr(tb, "setExpanding"):
+                tb.setExpanding(False)
+            if elide_none is not None and hasattr(tb, "setElideMode"):
+                tb.setElideMode(elide_none)
+    except Exception:
+        pass
 
 
 def normalize_ui_scale(scale: Any) -> str:

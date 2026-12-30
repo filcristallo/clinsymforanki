@@ -38,6 +38,7 @@ from .theme import (
     is_dark_mode,
     load_clinsym_icon,
     normalize_ui_scale,
+    qt_text,
     set_expanding_label,
 )
 
@@ -52,7 +53,16 @@ class HistoryDialog(QDialog):
         self._sf = get_ui_scale_factor(self.settings)
         self._ctrl_h = max(32, int(round(34 * self._sf)))
 
-        self.setWindowTitle(tr(self.lang, it="ClinSym — Sessioni e storico", en="ClinSym — Session History"))
+        self.setWindowTitle(
+            tr(
+                self.lang,
+                it="ClinSym — Sessioni e storico",
+                en="ClinSym — Session History",
+                es="ClinSym — Historial de sesiones",
+                fr="ClinSym — Historique des sessions",
+                de="ClinSym — Sitzungsverlauf",
+            )
+        )
         icon = load_clinsym_icon()
         if icon is not None:
             self.setWindowIcon(icon)
@@ -66,6 +76,9 @@ class HistoryDialog(QDialog):
                 self.lang,
                 it=f"Sessioni ClinSym salvate (ultime {MAX_STORED_SESSIONS})",
                 en=f"Saved ClinSym Sessions (last {MAX_STORED_SESSIONS})",
+                es=f"Sesiones guardadas de ClinSym (últimas {MAX_STORED_SESSIONS})",
+                fr=f"Sessions ClinSym enregistrées ({MAX_STORED_SESSIONS} dernières)",
+                de=f"Gespeicherte ClinSym-Sitzungen (letzte {MAX_STORED_SESSIONS})",
             )
         )
         hdr.setStyleSheet(f"font-size: {max(14, int(round(15 * self._sf)))}px; font-weight: 800;")
@@ -82,7 +95,7 @@ class HistoryDialog(QDialog):
         root.addWidget(self.list_w, 1)
 
         foot = QHBoxLayout()
-        btn_close = QPushButton(tr(self.lang, it="Chiudi", en="Close"))
+        btn_close = QPushButton(qt_text(tr(self.lang, it="Chiudi", en="Close", es="Cerrar", fr="Fermer", de="Schließen")))
         btn_close.setMinimumHeight(self._ctrl_h)
         btn_close.clicked.connect(self.accept)
         foot.addStretch(1)
@@ -107,16 +120,16 @@ class HistoryDialog(QDialog):
         avg_acc_str = f"{(100.0 * tot_corr / tot_ans):.1f}%" if tot_ans > 0 else "—"
         n_sess = len(entries)
         sess_lbl = (
-            tr(self.lang, it="sessione salvata", en="saved session")
+            tr(self.lang, it="sessione salvata", en="saved session", es="sesión guardada", fr="session enregistrée", de="gespeicherte Sitzung")
             if n_sess == 1
-            else tr(self.lang, it="sessioni salvate", en="saved sessions")
+            else tr(self.lang, it="sessioni salvate", en="saved sessions", es="sesiones guardadas", fr="sessions enregistrées", de="gespeicherte Sitzungen")
         )
         q_lbl = (
-            tr(self.lang, it="quesito risposto", en="answered question")
+            tr(self.lang, it="quesito risposto", en="answered question", es="pregunta respondida", fr="question répondue", de="beantwortete Frage")
             if tot_ans == 1
-            else tr(self.lang, it="quesiti risposti", en="answered questions")
+            else tr(self.lang, it="quesiti risposti", en="answered questions", es="preguntas respondidas", fr="questions répondues", de="beantwortete Fragen")
         )
-        acc_lbl = tr(self.lang, it="Accuratezza media", en="Average accuracy")
+        acc_lbl = tr(self.lang, it="Accuratezza media", en="Average accuracy", es="Precisión media", fr="Précision moyenne", de="Durchschn. Genauigkeit")
         self.lbl_stats.setText(f"{n_sess} {sess_lbl} • {tot_ans} {q_lbl} • {acc_lbl}: {avg_acc_str}")
 
         if not entries:
@@ -125,6 +138,9 @@ class HistoryDialog(QDialog):
                     self.lang,
                     it="Nessuna sessione salvata. Seleziona delle flashcard in Sfoglia (Browse) per iniziare.",
                     en="No saved sessions yet. Select flashcards in Anki Browse to start a session.",
+                    es="Aún no hay sesiones guardadas. Selecciona tarjetas en Explorar (Browse) para comenzar.",
+                    fr="Aucune session enregistrée. Sélectionnez des cartes dans Parcourir pour commencer.",
+                    de="Noch keine gespeicherten Sitzungen. Wähle Karten in der Kartenverwaltung (Browse), um zu starten.",
                 )
             )
             try:
@@ -158,11 +174,18 @@ class HistoryDialog(QDialog):
                 diff = html.escape(localize_difficulty(e.get("difficulty") or "Intermedio", self.lang))
                 title_safe = html.escape(str(e.get("title") or "ClinSym"))
                 if completed:
-                    status_tag = tr(self.lang, it="Completata", en="Completed")
+                    status_tag = tr(self.lang, it="Completata", en="Completed", es="Completada", fr="Terminée", de="Abgeschlossen")
                 elif tot > 0:
-                    status_tag = tr(self.lang, it=f"In corso ({done_cnt}/{tot})", en=f"In progress ({done_cnt}/{tot})")
+                    status_tag = tr(
+                        self.lang,
+                        it=f"In corso ({done_cnt}/{tot})",
+                        en=f"In progress ({done_cnt}/{tot})",
+                        es=f"En curso ({done_cnt}/{tot})",
+                        fr=f"En cours ({done_cnt}/{tot})",
+                        de=f"Laufend ({done_cnt}/{tot})",
+                    )
                 else:
-                    status_tag = tr(self.lang, it="Pronta", en="Ready")
+                    status_tag = tr(self.lang, it="Pronta", en="Ready", es="Lista", fr="Prête", de="Bereit")
 
                 item = QListWidgetItem()
                 row_w = QWidget(vp)
@@ -171,10 +194,10 @@ class HistoryDialog(QDialog):
                 row_l.setSpacing(8)
 
                 sub_px = max(11, int(round(11.5 * self._sf)))
-                corr_w = tr(self.lang, it="Corrette", en="Correct")
-                wrong_w = tr(self.lang, it="Errate", en="Wrong")
-                acc_w = tr(self.lang, it="Accuratezza", en="Accuracy")
-                rev_w = tr(self.lang, it="Consultate", en="Viewed")
+                corr_w = tr(self.lang, it="Corrette", en="Correct", es="Correctas", fr="Correctes", de="Richtig")
+                wrong_w = tr(self.lang, it="Errate", en="Wrong", es="Incorrectas", fr="Incorrectes", de="Falsch")
+                acc_w = tr(self.lang, it="Accuratezza", en="Accuracy", es="Precisión", fr="Précision", de="Genauigkeit")
+                rev_w = tr(self.lang, it="Consultate", en="Viewed", es="Consultadas", fr="Consultées", de="Angesehen")
                 rev_part = f" • {rev_w}: {rev}" if rev > 0 else ""
                 lbl = QLabel(
                     f"<b>{title_safe}</b> — <span style='color:{muted_hex};'>{status_tag}</span><br>"
@@ -186,16 +209,18 @@ class HistoryDialog(QDialog):
 
                 btn_h = self._ctrl_h
                 btn_open = QPushButton(
-                    tr(self.lang, it="Rivedi", en="Review")
-                    if completed
-                    else tr(self.lang, it="Riprendi", en="Resume")
+                    qt_text(
+                        tr(self.lang, it="Rivedi", en="Review", es="Revisar", fr="Revoir", de="Ansehen")
+                        if completed
+                        else tr(self.lang, it="Riprendi", en="Resume", es="Reanudar", fr="Reprendre", de="Fortsetzen")
+                    )
                 )
                 btn_open.setMinimumHeight(btn_h)
                 btn_open.setProperty("primary", "true" if not completed else "false")
                 btn_open.clicked.connect(lambda _c=False, s_id=sid: self._open_session(s_id))
                 row_l.addWidget(btn_open)
 
-                btn_del = QPushButton(tr(self.lang, it="Elimina", en="Delete"))
+                btn_del = QPushButton(qt_text(tr(self.lang, it="Elimina", en="Delete", es="Eliminar", fr="Supprimer", de="Löschen")))
                 btn_del.setMinimumHeight(btn_h)
                 btn_del.setProperty("danger", "true")
                 btn_del.clicked.connect(lambda _c=False, s_id=sid, ttl=str(e.get("title") or "ClinSym"): self._delete_session(s_id, ttl))
@@ -225,7 +250,18 @@ class HistoryDialog(QDialog):
 
         sess = QBankSession.load(session_id)
         if sess is None:
-            showWarning(tr(self.lang, it="Impossibile caricare questa sessione.", en="Unable to load this session."), title="ClinSym", parent=self)
+            showWarning(
+                tr(
+                    self.lang,
+                    it="Impossibile caricare questa sessione.",
+                    en="Unable to load this session.",
+                    es="No se pudo cargar esta sesión.",
+                    fr="Impossible de charger cette session.",
+                    de="Diese Sitzung konnte nicht geladen werden.",
+                ),
+                title="ClinSym",
+                parent=self,
+            )
             return
         self.accept()
         win = ClinSymQBankWindow(sess)
@@ -235,14 +271,24 @@ class HistoryDialog(QDialog):
 
     def _delete_session(self, session_id: str, title: str) -> None:
         if not askUser(
-            tr(self.lang, it=f"Vuoi eliminare definitivamente la sessione «{title}»?", en=f"Permanently delete session «{title}»?"),
+            tr(
+                self.lang,
+                it=f"Vuoi eliminare definitivamente la sessione «{title}»?",
+                en=f"Permanently delete session «{title}»?",
+                es=f"¿Eliminar definitivamente la sesión «{title}»?",
+                fr=f"Supprimer définitivement la session « {title} » ?",
+                de=f"Die Sitzung «{title}» dauerhaft löschen?",
+            ),
             parent=self,
             title="ClinSym",
         ):
             return
         delete_session_snapshot(session_id)
         self._reload()
-        tooltip(tr(self.lang, it="Sessione eliminata.", en="Session deleted."), parent=self)
+        tooltip(
+            tr(self.lang, it="Sessione eliminata.", en="Session deleted.", es="Sesión eliminada.", fr="Session supprimée.", de="Sitzung gelöscht."),
+            parent=self,
+        )
 
 
 def open_history_dialog(parent: Any = None) -> None:
