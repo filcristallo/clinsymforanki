@@ -36,7 +36,7 @@
 
 ### Option 1 — AnkiWeb (Recommended)
 1. In Anki Desktop, open **Tools → Add-ons → Get Add-ons...**
-2. Enter the ClinSym for Anki code from AnkiWeb and click **OK**.
+2. Enter the ClinSym for Anki code from [AnkiWeb](https://ankiweb.net/shared/info/665532096) and click **OK**.
 3. Restart Anki.
 
 ### Option 2 — Manual Install (`.ankiaddon`)
