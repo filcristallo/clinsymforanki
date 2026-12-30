@@ -42,7 +42,7 @@ _DOC_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "ui_language": "it",
+    "ui_language": "auto",
     "question_language": "auto",
     "theme_mode": "auto",
     "ui_scale": "normal",
@@ -51,7 +51,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "gemini_web_search_enabled": True,
     "thinking_mode": False,
     "thinking_level": "medium",
-    "guideline_profile": "it_eu",
+    "guideline_profile": "auto",
     "guideline_conflict_mode": "local_priority",
     "default_source_mode": "hybrid",
     "default_difficulty": "Intermedio",
@@ -147,6 +147,26 @@ def _get_anki_addon_manager() -> tuple[Any, str] | tuple[None, str]:
     return None, ""
 
 
+def detect_default_anki_language() -> str:
+    """Detect Anki's current UI language on first launch; fallback to English (`en`) internationally."""
+    raw = ""
+    try:
+        import anki.lang as _anki_lang  # type: ignore
+
+        raw = str(getattr(_anki_lang, "current_lang", "") or "").strip()
+    except Exception:
+        raw = ""
+    if raw:
+        prefix = raw.replace("-", "_").split("_")[0].strip().lower()
+        if prefix in ("it", "en", "es", "fr", "de"):
+            return prefix
+    return "en"
+
+
+def _default_guideline_profile_for_lang(lang: str) -> str:
+    return "it_eu" if lang == "it" else "intl_who"
+
+
 def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
     src = dict(raw or {})
     out = dict(DEFAULT_SETTINGS)
@@ -162,7 +182,11 @@ def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
         if k in DEFAULT_SETTINGS:
             out[k] = v
 
-    out["ui_language"] = normalize_lang(out.get("ui_language", "it"))
+    raw_ui_lang = str(out.get("ui_language") or "").strip().lower()
+    if not raw_ui_lang or raw_ui_lang == "auto":
+        out["ui_language"] = detect_default_anki_language()
+    else:
+        out["ui_language"] = normalize_lang(raw_ui_lang)
     out["question_language"] = normalize_question_lang(out.get("question_language", "auto"))
 
     if out["theme_mode"] not in ("auto", "light", "dark"):
@@ -172,7 +196,7 @@ def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
     if out["thinking_level"] not in ("low", "medium", "high"):
         out["thinking_level"] = "medium"
     if out["guideline_profile"] not in ("it_eu", "us_msd", "uk_nice", "intl_who"):
-        out["guideline_profile"] = "it_eu"
+        out["guideline_profile"] = _default_guideline_profile_for_lang(out["ui_language"])
     if out["guideline_conflict_mode"] not in ("local_priority", "active_comparison"):
         out["guideline_conflict_mode"] = "local_priority"
     if out["default_source_mode"] not in ("hybrid", "cards_only", "cards_rag"):

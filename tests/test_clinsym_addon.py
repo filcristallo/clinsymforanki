@@ -719,8 +719,9 @@ class TestClinSymForAnki(unittest.TestCase):
         manifest = json.loads((ROOT / "clinsym_for_anki" / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["name"], "ClinSym for Anki")
         cfg = json.loads((ROOT / "clinsym_for_anki" / "config.json").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["ui_language"], "it")
+        self.assertEqual(cfg["ui_language"], "auto")
         self.assertEqual(cfg["question_language"], "auto")
+        self.assertEqual(cfg["guideline_profile"], "auto")
         self.assertTrue(cfg["exclude_suspended"])
         self.assertTrue(cfg["gemini_web_search_enabled"])
         self.assertNotIn("ollama_enabled", cfg)
@@ -1885,6 +1886,33 @@ class TestClinSymForAnki(unittest.TestCase):
         self.assertIn("https://github.com/filcristallo/clinsymforanki", readme)
         self.assertIn("https://buymeacoffee.com/filippocristallo", readme)
         self.assertIn("AGPL-3.0", readme)
+
+        # 5. First-launch Anki language auto-detection + English international fallback
+        import types as _types
+        from clinsym_for_anki.core.storage import _sanitize_settings, detect_default_anki_language
+
+        # Without Anki installed, default falls back cleanly to English + intl_who
+        s_def = _sanitize_settings({"ui_language": "auto", "guideline_profile": "auto"})
+        self.assertEqual(s_def["ui_language"], "en")
+        self.assertEqual(s_def["guideline_profile"], "intl_who")
+
+        for anki_locale, exp_lang, exp_gl in (
+            ("it_IT", "it", "it_eu"),
+            ("es-ES", "es", "intl_who"),
+            ("fr", "fr", "intl_who"),
+            ("de_DE", "de", "intl_who"),
+            ("ja_JP", "en", "intl_who"),
+            ("en_US", "en", "intl_who"),
+        ):
+            fake_anki = _types.ModuleType("anki")
+            fake_anki_lang = _types.ModuleType("anki.lang")
+            fake_anki_lang.current_lang = anki_locale
+            fake_anki.lang = fake_anki_lang
+            with patch.dict(sys.modules, {"anki": fake_anki, "anki.lang": fake_anki_lang}):
+                self.assertEqual(detect_default_anki_language(), exp_lang)
+                s_loc = _sanitize_settings({"ui_language": "auto", "guideline_profile": "auto"})
+                self.assertEqual(s_loc["ui_language"], exp_lang)
+                self.assertEqual(s_loc["guideline_profile"], exp_gl)
 
 
 if __name__ == "__main__":

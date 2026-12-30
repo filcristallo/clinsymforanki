@@ -1,5 +1,5 @@
 {
-  "ui_language": "it",
+  "ui_language": "auto",
   "question_language": "auto",
   "theme_mode": "auto",
   "ui_scale": "normal",
@@ -8,7 +8,7 @@
   "gemini_web_search_enabled": true,
   "thinking_mode": false,
   "thinking_level": "medium",
-  "guideline_profile": "it_eu",
+  "guideline_profile": "auto",
   "guideline_conflict_mode": "local_priority",
   "default_source_mode": "hybrid",
   "default_difficulty": "Intermedio",

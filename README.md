@@ -8,10 +8,6 @@
 
 **ClinSym for Anki** is a free, open-source add-on for **Anki Desktop** (macOS, Windows, Linux — PyQt6 & PyQt5) that turns your selected medical flashcards into an **interactive clinical Qbank** with realistic patient vignettes, vital signs, procedural patient illustrations, lab/ABG panels, Open-Access medical imaging, grounded guideline references, and an in-case AI Tutor.
 
----
-
-## Screenshots
-
 <p align="center">
   <img src="docs/screenshots/clinical_vignette.png" alt="ClinSym for Anki — Clinical vignette with multiparameter vitals monitor, procedural patient SVG, history and physical exam" width="100%" />
 </p>
@@ -104,3 +100,32 @@ ClinSym for Anki is 100% free and open source with no paywalls. If it saves you 
 ## License
 
 Released under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. See [LICENSE](LICENSE) for details.
+
+---
+
+## Screenshots
+
+### Arterial Blood Gas (ABG) Chart & Structured Lab Report
+<p align="center">
+  <img src="docs/screenshots/abg_workup.png" alt="ClinSym for Anki — Arterial Blood Gas (ABG) visual range chart and structured lab report" width="100%" />
+</p>
+
+### Interactive Clinical Question (A–E)
+<p align="center">
+  <img src="docs/screenshots/clinical_question.png" alt="ClinSym for Anki — Interactive multiple-choice clinical question with strike-out, clinical hint, keyboard shortcuts, and direct show solution" width="100%" />
+</p>
+
+### Clinical Discussion & Source Flashcards
+<p align="center">
+  <img src="docs/screenshots/clinical_discussion.png" alt="ClinSym for Anki — Key takeaway, diagnostic and therapeutic synthesis, and direct links to source Anki flashcards" width="100%" />
+</p>
+
+### Grounded Clinical References
+<p align="center">
+  <img src="docs/screenshots/clinical_references.png" alt="ClinSym for Anki — Real clickable clinical guideline references verified via Google Web Search" width="100%" />
+</p>
+
+### In-Case Clinical AI Tutor
+<p align="center">
+  <img src="docs/screenshots/clinical_tutor.png" alt="ClinSym for Anki — In-case Clinical AI Tutor discussion with structured nested Markdown" width="100%" />
+</p>

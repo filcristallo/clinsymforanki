@@ -4,7 +4,7 @@ Puoi modificare tutte le impostazioni graficamente da **Strumenti → ClinSym �
 
 ## Parametri principali
 
-- `ui_language`: Lingua dell'interfaccia dell'add-on (`"it"`, `"en"`, `"es"`, `"fr"`, `"de"`). Predefinito: `"it"`.
+- `ui_language`: Lingua dell'interfaccia dell'add-on (`"auto"`, `"en"`, `"it"`, `"es"`, `"fr"`, `"de"`). Predefinito: `"auto"` (rileva automaticamente la lingua di Anki tra quelle supportate, altrimenti `"en"`).
 - `question_language`: Lingua dei quesiti clinici e del Tutor AI (`"auto"` usa la lingua dell'add-on, oppure `"it"`, `"en"`, `"es"`, `"fr"`, `"de"`). Modificabile anche live nei *Parametri della sessione*.
 - `theme_mode`: Tema delle finestre ClinSym (`"auto"` si sincronizza con Anki, `"light"`, `"dark"`).
 - `ui_scale`: Dimensione predefinita di testi e controlli interfaccia (`"compact"` 90%, `"normal"` 100%, `"large"` 115%, `"xlarge"` 130%).
@@ -12,7 +12,7 @@ Puoi modificare tutte le impostazioni graficamente da **Strumenti → ClinSym �
 - `selected_model`: Modello Google Gemini attivo (es. `"gemini::gemini-2.5-flash"`).
 - `gemini_web_search_enabled`: Abilita la ricerca web nativa (Google Search Grounding) dei modelli Gemini per verificare linee guida e fonti mediche ufficiali senza scraping.
 - `thinking_mode` / `thinking_level`: Attiva il ragionamento esteso (`low`, `medium`, `high`) sui modelli Gemini compatibili.
-- `guideline_profile`: Profilo linee guida cliniche (`"it_eu"`, `"us_msd"`, `"uk_nice"`, `"intl_who"`).
+- `guideline_profile`: Profilo linee guida cliniche (`"auto"`, `"it_eu"`, `"us_msd"`, `"uk_nice"`, `"intl_who"`). Predefinito: `"auto"` (`"it_eu"` se italiano, altrimenti `"intl_who"`).
 - `guideline_conflict_mode`: Gestione conflitti tra linee guida regionali e altre fonti (`"local_priority"`, `"active_comparison"`).
 - `default_source_mode`: Modalità fonti predefinita (`"hybrid"`, `"cards_only"`, `"cards_rag"`).
 - `default_difficulty`: Complessità predefinita (`"Principiante"`, `"Intermedio"`, `"Esperto"`).
