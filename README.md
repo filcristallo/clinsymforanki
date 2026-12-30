@@ -10,6 +10,18 @@
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/clinical_vignette.png" alt="ClinSym for Anki — Clinical vignette with multiparameter vitals monitor, procedural patient SVG, history and physical exam" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/abg_workup.png" alt="ClinSym for Anki — Arterial Blood Gas (ABG) visual range profile and structured lab report" width="100%" />
+</p>
+
+---
+
 ## Key Features
 
 - **On-Demand Vignettes from Your Own Flashcards**: Select any cards in the Anki **Browse** window (including across multiple decks) or right-click a deck or tag in the Browser sidebar. ClinSym generates **clinical multiple-choice questions (`A–E`) one at a time**, allowing you to change filters, difficulty, question type, or language between questions.
