@@ -717,29 +717,39 @@ class SettingsDialog(QDialog):
             tr(
                 self.lang,
                 it=(
-                    "Privacy: ClinSym non usa server propri e non raccoglie telemetria. Il testo delle flashcard selezionate, "
-                    "gli estratti dei documenti RAG e le domande al Tutor AI vengono inviati direttamente dal tuo computer alle "
-                    "API Google Gemini usando la tua chiave personale (e query anonime a Wikimedia Commons / NIH Open-i per immagini Open Access)."
+                    "Privacy: ClinSym non usa server propri e non raccoglie telemetria. Con una chiave API configurata, "
+                    "l'indicizzazione dei documenti RAG locali invia il testo integrale estratto a Google Gemini Embeddings; "
+                    "durante lo studio, le flashcard selezionate, gli estratti RAG e i messaggi al Tutor AI sono inviati direttamente "
+                    "alle API Google Gemini con la tua chiave personale (verifica i termini Google tra piano gratuito e a pagamento e "
+                    "non caricare mai dati identificativi di pazienti reali / PHI/PII; query anonime verso Wikimedia Commons, Wikipedia e NIH Open-i per immagini Open Access)."
                 ),
                 en=(
-                    "Privacy: ClinSym runs no developer servers and collects zero telemetry. Selected flashcard text, "
-                    "local RAG excerpts, and Tutor AI messages are sent directly from your computer to the Google Gemini API "
-                    "using your personal key (plus anonymous Open-Access image queries to Wikimedia Commons / NIH Open-i)."
+                    "Privacy: ClinSym runs no developer servers and collects zero telemetry. With an API key configured, "
+                    "indexing local RAG documents sends their full extracted text to Google Gemini Embeddings; "
+                    "during study, selected flashcard text, retrieved RAG excerpts, and Tutor AI messages are sent directly "
+                    "to the Google Gemini API using your personal key (note Google's free-tier vs. paid API terms and "
+                    "never upload real patient-identifying data / PHI/PII; anonymous Open-Access image queries go to Wikimedia Commons, Wikipedia, and NIH Open-i)."
                 ),
                 es=(
-                    "Privacidad: ClinSym no utiliza servidores propios ni recopila telemetría. El texto de las tarjetas seleccionadas, "
-                    "los extractos de documentos RAG y los mensajes al Tutor IA se envían directamente desde tu equipo a la API de Google Gemini "
-                    "con tu clave personal (y consultas anónimas a Wikimedia Commons / NIH Open-i para imágenes Open Access)."
+                    "Privacidad: ClinSym no utiliza servidores propios ni recopila telemetría. Con una clave API configurada, "
+                    "la indexación de documentos RAG locales envía el texto íntegro extraído a Google Gemini Embeddings; "
+                    "durante el estudio, las tarjetas seleccionadas, los extractos RAG y los mensajes al Tutor IA se envían directamente "
+                    "a la API de Google Gemini con tu clave personal (revisa las condiciones de Google entre nivel gratuito y de pago y "
+                    "no subas nunca datos identificativos de pacientes reales / PHI/PII; consultas anónimas a Wikimedia Commons, Wikipedia y NIH Open-i para imágenes Open Access)."
                 ),
                 fr=(
-                    "Confidentialité : ClinSym n'utilise aucun serveur propre et ne collecte aucune télémétrie. Le texte des cartes sélectionnées, "
-                    "les extraits RAG locaux et les messages au Tuteur IA sont envoyés directement à l'API Google Gemini avec votre clé personnelle "
-                    "(ainsi que des requêtes anonymes vers Wikimedia Commons / NIH Open-i pour l'imagerie Open Access)."
+                    "Confidentialité : ClinSym n'utilise aucun serveur propre et ne collecte aucune télémétrie. Avec une clé API configurée, "
+                    "l'indexation des documents RAG locaux envoie leur texte intégral extrait à Google Gemini Embeddings ; "
+                    "pendant l'étude, les cartes sélectionnées, les extraits RAG et les messages au Tuteur IA sont envoyés directement "
+                    "à l'API Google Gemini avec votre clé personnelle (vérifiez les conditions Google entre offre gratuite et payante et "
+                    "ne téléversez jamais de données identifiant des patients réels / PHI/PII ; requêtes anonymes vers Wikimedia Commons, Wikipedia et NIH Open-i pour l'imagerie Open Access)."
                 ),
                 de=(
-                    "Datenschutz: ClinSym betreibt keine eigenen Server und erfasst keine Telemetrie. Ausgewählte Karteikartentexte, "
-                    "lokale RAG-Auszüge und Tutor-Nachrichten werden direkt an die Google Gemini API mit deinem persönlichen Schlüssel gesendet "
-                    "(sowie anonyme Open-Access-Bildsuchen an Wikimedia Commons / NIH Open-i)."
+                    "Datenschutz: ClinSym betreibt keine eigenen Server und erfasst keine Telemetrie. Mit konfiguriertem API-Schlüssel "
+                    "sendet die Indexierung lokaler RAG-Dokumente deren vollständigen extrahierten Text an Google Gemini Embeddings; "
+                    "beim Lernen werden ausgewählte Karteikarten, RAG-Auszüge und Tutor-Nachrichten direkt an die Google Gemini API "
+                    "mit deinem persönlichen Schlüssel gesendet (beachte Googles Bedingungen für kostenlose vs. kostenpflichtige Tarife und "
+                    "lade niemals identifizierbare echte Patientendaten / PHI/PII hoch; anonyme Bildsuchen gehen an Wikimedia Commons, Wikipedia und NIH Open-i)."
                 ),
             )
         )

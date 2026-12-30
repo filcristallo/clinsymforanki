@@ -753,6 +753,40 @@ if (submitCalls !== 1 || selectedCalls.join(",") !== "B,A") {
         proc = subprocess.run(["node", "-e", js_harness], capture_output=True, text=True, timeout=5.0)
         self.assertEqual(proc.returncode, 0, f"AUD-014 failed: {proc.stderr}")
 
+    def test_aud004_privacy_disclosure_full_rag_and_no_phi_notice(self):
+        # 1. README.md must explicitly disclose full-text RAG transmission to Gemini Embeddings,
+        #    free vs paid API key terms, and warning against real patient-identifying data (PHI/PII).
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme_low = readme.lower()
+        self.assertIn("gemini-embedding-001", readme_low)
+        self.assertIn("full extracted text", readme_low)
+        self.assertIn("free", readme_low)
+        self.assertIn("paid", readme_low)
+        self.assertIn("phi/pii", readme_low)
+
+        # 2. settings_dialog.py privacy label (all 5 languages) discloses full-text Gemini Embeddings,
+        #    free/paid API terms, PHI/PII warning, and Wikipedia alongside Wikimedia Commons / NIH Open-i.
+        settings_src = (ROOT / "clinsym_for_anki" / "ui" / "settings_dialog.py").read_text(encoding="utf-8")
+        priv_start = settings_src.index("lbl_priv = QLabel(")
+        priv_end = settings_src.index("set_expanding_label(lbl_priv)", priv_start)
+        priv_block = settings_src[priv_start:priv_end]
+        for lang_kw in ("it=", "en=", "es=", "fr=", "de="):
+            self.assertIn(lang_kw, priv_block)
+        self.assertEqual(priv_block.lower().count("gemini embeddings"), 5)
+        self.assertEqual(priv_block.count("PHI/PII"), 5)
+        self.assertEqual(priv_block.count("Wikipedia"), 5)
+
+        # 3. sources_dialog.py description (all 5 languages) discloses full-text Gemini Embeddings
+        #    and warns against uploading real patient-identifying data (PHI/PII).
+        sources_src = (ROOT / "clinsym_for_anki" / "ui" / "sources_dialog.py").read_text(encoding="utf-8")
+        desc_start = sources_src.index("desc = QLabel(")
+        desc_end = sources_src.index("set_expanding_label(desc)", desc_start)
+        desc_block = sources_src[desc_start:desc_end]
+        for lang_kw in ("it=", "en=", "es=", "fr=", "de="):
+            self.assertIn(lang_kw, desc_block)
+        self.assertEqual(desc_block.lower().count("gemini embeddings"), 5)
+        self.assertEqual(desc_block.count("PHI/PII"), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

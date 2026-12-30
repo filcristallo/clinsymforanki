@@ -185,11 +185,26 @@ class SourcesDialog(QDialog):
         desc = QLabel(
             tr(
                 self.lang,
-                it="Carica sbobine, dispense, libri o linee guida locali. I documenti selezionati verranno consultati automaticamente insieme alle tue flashcard Anki durante la generazione dei quesiti.",
-                en="Upload local notes, textbooks, or guidelines. Checked documents are queried alongside your Anki flashcards when generating clinical questions.",
-                es="Sube apuntes, libros o guías clínicas locales. Los documentos activados se consultan junto con tus tarjetas Anki al generar preguntas.",
-                fr="Importez vos cours, manuels ou recommandations locales. Les documents cochés sont consultés avec vos cartes Anki lors de la génération.",
-                de="Lade eigene Skripte, Lehrbücher oder Leitlinien hoch. Aktivierte Dokumente werden zusammen mit deinen Anki-Karten abgefragt.",
+                it=(
+                    "Carica sbobine, dispense, libri o linee guida locali. I documenti selezionati verranno consultati automaticamente insieme alle tue flashcard Anki durante la generazione dei quesiti. "
+                    "Con chiave Gemini attiva, il testo integrale estratto viene inviato a Google Gemini Embeddings per l'indicizzazione semantica: non caricare documenti contenenti dati identificativi di pazienti reali (PHI/PII)."
+                ),
+                en=(
+                    "Upload local notes, textbooks, or guidelines. Checked documents are queried alongside your Anki flashcards when generating clinical questions. "
+                    "With a Gemini API key configured, the full extracted text is sent to Google Gemini Embeddings for semantic indexing: never upload documents containing real patient-identifying data (PHI/PII)."
+                ),
+                es=(
+                    "Sube apuntes, libros o guías clínicas locales. Los documentos activados se consultan junto con tus tarjetas Anki al generar preguntas. "
+                    "Con una clave de Gemini configurada, el texto íntegro extraído se envía a Google Gemini Embeddings para la indexación semántica: no subas documentos con datos identificativos de pacientes reales (PHI/PII)."
+                ),
+                fr=(
+                    "Importez vos cours, manuels ou recommandations locales. Les documents cochés sont consultés avec vos cartes Anki lors de la génération. "
+                    "Avec une clé API Gemini configurée, le texte intégral extrait est envoyé à Google Gemini Embeddings pour l'indexation sémantique : ne téléversez jamais de documents contenant des données identifiant des patients réels (PHI/PII)."
+                ),
+                de=(
+                    "Lade eigene Skripte, Lehrbücher oder Leitlinien hoch. Aktivierte Dokumente werden zusammen mit deinen Anki-Karten abgefragt. "
+                    "Mit konfiguriertem Gemini-API-Schlüssel wird der vollständige extrahierte Text zur semantischen Indexierung an Google Gemini Embeddings gesendet: lade niemals Dokumente mit identifizierbaren echten Patientendaten (PHI/PII) hoch."
+                ),
             )
         )
         set_expanding_label(desc)

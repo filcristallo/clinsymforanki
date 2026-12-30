@@ -57,7 +57,9 @@
 
 - ClinSym for Anki runs **no developer servers** and collects **zero analytics or telemetry**.
 - Your Google Gemini API key is stored **locally only** in `user_files/settings.json` (private `0600` permissions on POSIX systems, excluded from `meta.json` and preserved across AnkiWeb updates).
-- When generating questions or chatting with the AI Tutor, the text of your selected flashcards, relevant excerpts from your enabled local RAG documents, and your chat messages are sent directly from your computer to the **Google Gemini API** (`generativelanguage.googleapis.com`) under Google's API terms.
+- **Local RAG document indexing**: when a Google Gemini API key is configured, uploading or indexing a local RAG document (`PDF`, `DOCX`, `MD`, `TXT`) immediately sends the **full extracted text** of that document (and retroactively upgrades previously offline-indexed documents when re-indexed with a key configured) directly from your computer to the **Google Gemini Embeddings API** (`gemini-embedding-001` on `generativelanguage.googleapis.com`) to compute semantic search vectors.
+- **Question generation & AI Tutor**: when generating questions or chatting with the AI Tutor, the text of your selected flashcards, relevant excerpts retrieved from your enabled local RAG documents, and your chat messages are sent directly from your computer to the **Google Gemini API** (`generativelanguage.googleapis.com`) under Google's API terms.
+- **Google AI Studio free vs. paid API keys & patient privacy**: under Google's Gemini API terms, requests made with a **free-tier** API key may be used by Google to improve its products, whereas **paid (billing-enabled)** API keys follow Google's paid data-handling terms. **Never upload documents or select flashcards containing real patient-identifying data (PHI/PII).**
 - When Open-Access clinical imaging is enabled, anonymous clinical search queries (containing no personal data or raw flashcard text) are sent to **Wikimedia Commons**, **Wikipedia**, and **NIH/NLM Open-i**.
 
 ---
