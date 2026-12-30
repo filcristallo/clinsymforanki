@@ -30,9 +30,9 @@ from aqt.qt import (  # type: ignore
 )
 from aqt.utils import askUser, showInfo, showWarning, tooltip  # type: ignore
 
-from ..core.document_parser import MAX_DOCUMENT_BYTES
+from ..core.document_parser import MAX_DOCUMENT_BYTES, ParsingCancelledError
 from ..core.i18n import normalize_lang, tr
-from ..core.llm_client import LLMClient
+from ..core.llm_client import LLMClient, LLMRequestCancelledError
 from ..core.rag_engine import LocalRAGEngine
 from ..core.storage import load_settings, save_settings
 from . import SERVICES, get_services
@@ -73,7 +73,11 @@ class _IndexWorker(QThread):
         try:
             probe = LLMClient()
             probe.configure_from_settings(self.settings)
+            if self._stop_event.is_set():
+                return
             st = probe.check_status(timeout=2.5)
+            if self._stop_event.is_set():
+                return
             embed_model = str(st.get("embed_model_name") or "bm25_only") if st.get("has_semantic_embed") else "bm25_only"
             indexed_hashes: list[str] = []
             total = max(len(self.file_paths), 1)
@@ -103,10 +107,18 @@ class _IndexWorker(QThread):
                         overall = int(((idx + frac) / total) * 100)
                         self.progress.emit(min(100, max(0, overall)), msg)
 
-                meta = self.rag.index_file(p.name, raw, embed_model=embed_model, status_callback=_cb)
+                meta = self.rag.index_file(
+                    p.name,
+                    raw,
+                    embed_model=embed_model,
+                    status_callback=_cb,
+                    stop_event=self._stop_event,
+                )
                 indexed_hashes.append(str(meta["doc_hash"]))
             if not self._stop_event.is_set():
                 self.finished_ok.emit(indexed_hashes)
+        except (ParsingCancelledError, LLMRequestCancelledError):
+            return
         except Exception as exc:
             if not self._stop_event.is_set():
                 self.failed.emit(str(exc))
@@ -114,6 +126,11 @@ class _IndexWorker(QThread):
             if probe is not None:
                 try:
                     probe.close()
+                except Exception:
+                    pass
+            if hasattr(self.rag, "llm") and hasattr(self.rag.llm, "_session"):
+                try:
+                    self.rag.llm._session.close_current_thread_session()
                 except Exception:
                     pass
 

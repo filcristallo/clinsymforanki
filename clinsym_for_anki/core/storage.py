@@ -167,12 +167,24 @@ def _default_guideline_profile_for_lang(lang: str) -> str:
     return "it_eu" if lang == "it" else "intl_who"
 
 
+def _migrate_legacy_keys(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Migrate legacy config keys (`language` -> `ui_language`) on a single layer before dict merge."""
+    d = dict(cfg)
+    if "ui_language" not in d and "language" in d and str(d.get("language") or "").strip():
+        d["ui_language"] = d["language"]
+    return d
+
+
 def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
     src = dict(raw or {})
     out = dict(DEFAULT_SETTINGS)
 
     # Seamless legacy migration (`language` -> `ui_language`, `unsuspended` -> `all` + `exclude_suspended=True`)
-    if "ui_language" not in src and "language" in src:
+    raw_legacy_lang = str(src.get("language") or "").strip().lower()
+    raw_ui_before = str(src.get("ui_language") or "").strip().lower()
+    if raw_legacy_lang and raw_legacy_lang != "auto" and raw_ui_before in ("", "auto"):
+        src["ui_language"] = raw_legacy_lang
+    elif "ui_language" not in src and "language" in src:
         src["ui_language"] = src["language"]
     if str(src.get("default_card_filter") or "").strip().lower() == "unsuspended":
         src["default_card_filter"] = "all"
@@ -262,7 +274,7 @@ def load_settings() -> dict[str, Any]:
             try:
                 anki_cfg = am.getConfig(pkg)
                 if isinstance(anki_cfg, dict):
-                    merged.update(anki_cfg)
+                    merged.update(_migrate_legacy_keys(anki_cfg))
             except Exception:
                 pass
 
@@ -270,7 +282,7 @@ def load_settings() -> dict[str, Any]:
             try:
                 uf_cfg = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 if isinstance(uf_cfg, dict):
-                    merged.update(uf_cfg)
+                    merged.update(_migrate_legacy_keys(uf_cfg))
             except Exception:
                 pass
 
@@ -362,18 +374,27 @@ def session_snapshot_exists(session_id: str) -> bool:
         return (SESSIONS_DIR / f"{safe_id}.json").is_file()
 
 
+def session_pool_exists(session_id: str) -> bool:
+    with _IO_LOCK:
+        safe_id = _sanitize_session_id(session_id)
+        if not safe_id:
+            return False
+        return (SESSIONS_DIR / f"{safe_id}.pool").is_file()
+
+
 def _prune_session_files(keep_ids: set[str]) -> None:
-    """Delete any session JSON file on disk not in `keep_ids`, enforcing the last-10-sessions bound."""
+    """Delete any session JSON/pool file on disk not in `keep_ids`, enforcing the last-10-sessions bound."""
     clean_keep = {_sanitize_session_id(k) for k in keep_ids if _sanitize_session_id(k)}
     try:
         if not SESSIONS_DIR.is_dir():
             return
-        for fp in SESSIONS_DIR.glob("*.json"):
-            if fp.stem not in clean_keep:
-                try:
-                    fp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        for pattern in ("*.json", "*.pool"):
+            for fp in SESSIONS_DIR.glob(pattern):
+                if fp.stem not in clean_keep:
+                    try:
+                        fp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
     except Exception:
         pass
 
@@ -443,15 +464,30 @@ def _rebuild_history_from_disk() -> list[dict[str, Any]]:
     return kept
 
 
-def save_session_snapshot(session_id: str, data: dict[str, Any]) -> None:
+def save_session_snapshot(session_id: str, data: dict[str, Any], *, write_pool: bool = True) -> None:
     with _IO_LOCK:
         ensure_user_dirs()
         safe_id = _sanitize_session_id(session_id)
         if not safe_id:
             return
         path = SESSIONS_DIR / f"{safe_id}.json"
-        atomic_write_text(path, json.dumps(_json_safe(data), ensure_ascii=False, indent=2, allow_nan=False))
-        _update_history_index(safe_id, data)
+        pool_path = SESSIONS_DIR / f"{safe_id}.pool"
+        payload = dict(data)
+        pool_cards = payload.pop("pool_cards", None)
+        if isinstance(pool_cards, list) and pool_cards:
+            payload["pool_external"] = True
+            if write_pool or not pool_path.is_file():
+                atomic_write_text(
+                    pool_path,
+                    json.dumps(_json_safe(pool_cards), ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+                )
+        elif payload.get("pool_external") and pool_path.is_file():
+            payload["pool_external"] = True
+        atomic_write_text(
+            path,
+            json.dumps(_json_safe(payload), ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+        )
+        _update_history_index(safe_id, payload)
 
 
 def load_session_snapshot(session_id: str) -> dict[str, Any] | None:
@@ -465,7 +501,17 @@ def load_session_snapshot(session_id: str) -> dict[str, Any] | None:
             return None
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            return raw if isinstance(raw, dict) else None
+            if not isinstance(raw, dict):
+                return None
+            pool_path = SESSIONS_DIR / f"{safe_id}.pool"
+            if (raw.get("pool_external") or "pool_cards" not in raw) and pool_path.is_file():
+                try:
+                    pool_raw = json.loads(pool_path.read_text(encoding="utf-8"))
+                    if isinstance(pool_raw, list):
+                        raw["pool_cards"] = pool_raw
+                except Exception:
+                    pass
+            return raw
         except Exception:
             return None
 
@@ -487,19 +533,19 @@ def _load_session_history_unlocked(*, prune_orphans: bool = False) -> list[dict[
                 continue
             sid = _sanitize_session_id(str(x.get("session_id") or ""))
             snap_file = (SESSIONS_DIR / f"{sid}.json") if sid else None
-            if not sid or sid in seen or snap_file is None or not snap_file.is_file():
+            if not sid or sid in seen or snap_file is None:
                 dirty = True
                 continue
             try:
-                parsed_snap = json.loads(snap_file.read_text(encoding="utf-8"))
-                if not isinstance(parsed_snap, dict):
-                    raise ValueError("Invalid snapshot root")
-            except Exception:
+                st = snap_file.stat()
+            except FileNotFoundError:
                 dirty = True
-                try:
-                    snap_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                continue
+            except OSError:
+                # Transient OS/antivirus lock or permission error: NEVER unlink or drop the session entry
+                st = None
+            if st is not None and st.st_size <= 0:
+                dirty = True
                 continue
             seen.add(sid)
             if sid != x.get("session_id"):
@@ -526,9 +572,10 @@ def delete_session_snapshot(session_id: str) -> None:
         safe_id = _sanitize_session_id(session_id)
         if not safe_id:
             return
-        path = SESSIONS_DIR / f"{safe_id}.json"
-        if path.exists():
-            path.unlink(missing_ok=True)
+        for ext in (".json", ".pool"):
+            path = SESSIONS_DIR / f"{safe_id}{ext}"
+            if path.exists():
+                path.unlink(missing_ok=True)
         hist = _load_session_history_unlocked(prune_orphans=False)
         hist = [h for h in hist if _sanitize_session_id(str(h.get("session_id") or "")) != safe_id]
         kept = hist[:MAX_STORED_SESSIONS]

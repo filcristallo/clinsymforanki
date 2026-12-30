@@ -21,6 +21,7 @@ from .storage import (
     delete_session_snapshot,
     load_session_snapshot,
     save_session_snapshot,
+    session_pool_exists,
     session_snapshot_exists,
 )
 
@@ -107,6 +108,7 @@ class QBankSession:
         self.created_at = float(created_at or time.time())
         self.current_index = int(current_index)
         self.completed = bool(completed)
+        self._pool_persisted_id: str | None = None
 
     @classmethod
     def create_from_cards(
@@ -426,11 +428,10 @@ class QBankSession:
             "missed_questions": missed_questions,
         }
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self, *, include_pool: bool = True) -> dict[str, Any]:
+        out: dict[str, Any] = {
             "session_id": self.session_id,
             "title": self.title,
-            "pool_cards": self.pool_cards,
             "quiz_params": self.quiz_params,
             "used_nids": self.used_nids,
             "source_cards_count": len(self.pool_cards),
@@ -441,13 +442,27 @@ class QBankSession:
             "summary_meta": self.compute_summary(),
             "items": [asdict(s) for s in self.slots],
         }
+        if include_pool:
+            out["pool_cards"] = self.pool_cards
+        elif self.pool_cards:
+            out["pool_external"] = True
+        return out
 
     def save(self, *, only_if_persisted_or_nonempty: bool = False, raise_on_io_error: bool = False) -> None:
         if only_if_persisted_or_nonempty:
             if not self.slots or not session_snapshot_exists(self.session_id):
                 return
+        need_pool = bool(self.pool_cards) and (
+            self._pool_persisted_id != self.session_id or not session_pool_exists(self.session_id)
+        )
         try:
-            save_session_snapshot(self.session_id, self.to_dict())
+            save_session_snapshot(
+                self.session_id,
+                self.to_dict(include_pool=need_pool),
+                write_pool=need_pool,
+            )
+            if self.pool_cards:
+                self._pool_persisted_id = self.session_id
         except OSError:
             if raise_on_io_error:
                 raise
@@ -570,7 +585,7 @@ class QBankSession:
 
             raw_sid = "".join(c for c in str(raw.get("session_id") or "") if c.isalnum() or c in ("_", "-"))[:64]
             safe_sid = raw_sid or "".join(c for c in str(session_id or "") if c.isalnum() or c in ("_", "-"))[:64]
-            return cls(
+            loaded = cls(
                 session_id=safe_sid or "clinsym_session",
                 title=str(raw.get("title") or "Sessione ClinSym"),
                 pool_cards=pool_cards,
@@ -581,5 +596,8 @@ class QBankSession:
                 current_index=cur_idx,
                 completed=bool(raw.get("completed", False)),
             )
+            if pool_cards and session_pool_exists(loaded.session_id):
+                loaded._pool_persisted_id = loaded.session_id
+            return loaded
         except Exception:
             return None

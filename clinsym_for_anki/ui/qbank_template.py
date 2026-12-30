@@ -1560,7 +1560,7 @@ QBANK_SCRIPT_JS = r"""
   }
 
   /* ---- Full XSS-Safe Inline & Block Markdown + LaTeX Renderer ---- */
-  function renderInlineMarkdown(raw) {
+  function renderInlineMarkdown(raw, opts) {
     var src = String(raw || "").replace(/\u0000/g, "");
     if (!src) return "";
     var slots = [];
@@ -1591,14 +1591,24 @@ QBANK_SCRIPT_JS = r"""
       return s;
     }
 
-    // 3. Protect safe Markdown links [label](https?://...) — strictly exclude \u0000 in URL to prevent stash expansion inside data-url!
+    // 3. Protect safe Markdown links [label](https://...) — strictly require https://, enforce allowLinks/allowedUrls, and exclude \u0000 in URL!
+    var allowLinks = !(opts && opts.allowLinks === false);
+    var allowedUrls = (opts && Array.isArray(opts.allowedUrls)) ? opts.allowedUrls : null;
     reassembled = reassembled.replace(/\[([^\]]{2,180})\]\((https?:\/\/[^\s\)\"<>'\u0000]+)\)/g, function(_m, lbl, rawUrl) {
       var url = rawUrl.replace(/[.,;:]+$/, "");
       var trail = rawUrl.slice(url.length);
-      if (!/^https?:\/\//i.test(url)) return _m;
+      var cleanLabel = applyEmphasis(esc(lbl));
+      if (!allowLinks || !/^https:\/\//i.test(url)) return stash(cleanLabel) + trail;
+      if (allowedUrls !== null && allowedUrls.indexOf(url) === -1) return stash(cleanLabel) + trail;
+      var hostM = url.match(/^https:\/\/([^\/:?#]+)/i);
+      var linkHost = hostM ? hostM[1].replace(/^www\./i, "") : "";
+      var hostSuffix = (linkHost && lbl.toLowerCase().indexOf(linkHost.toLowerCase()) === -1)
+        ? (' <span class="source-domain">(' + esc(linkHost) + ')</span>')
+        : '';
       return stash(
         '<a class="source-title-link" href="javascript:void(0)" data-url="' + esc(url)
-        + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + applyEmphasis(esc(lbl)) + ' ' + ico("ext") + '</a>'
+        + '" title="' + esc(url)
+        + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + cleanLabel + hostSuffix + ' ' + ico("ext") + '</a>'
       ) + trail;
     });
 
@@ -1617,7 +1627,7 @@ QBANK_SCRIPT_JS = r"""
     return safe;
   }
 
-  function renderMarkdown(raw) {
+  function renderMarkdown(raw, opts) {
     var src = String(raw || "").replace(/\u0000/g, "").replace(/\r\n?/g, "\n").trim();
     if (!src) return "";
     var blocks = [];
@@ -1670,7 +1680,7 @@ QBANK_SCRIPT_JS = r"""
       var hM = trm.match(/^(#{1,4})\s+(.+)$/);
       if (hM) {
         var lvl = hM[1].length;
-        htmlOut.push('<div class="md-h md-h' + lvl + '">' + renderInlineMarkdown(hM[2]) + '</div>');
+        htmlOut.push('<div class="md-h md-h' + lvl + '">' + renderInlineMarkdown(hM[2], opts) + '</div>');
         idx++;
         continue;
       }
@@ -1694,10 +1704,10 @@ QBANK_SCRIPT_JS = r"""
           idx++;
         }
         var tHtml = '<div class="table-scroll"><table class="md-table"><thead><tr>'
-          + hdrCells.map(function(c) { return '<th>' + renderInlineMarkdown(c) + '</th>'; }).join("")
+          + hdrCells.map(function(c) { return '<th>' + renderInlineMarkdown(c, opts) + '</th>'; }).join("")
           + '</tr></thead><tbody>'
           + bodyRows.map(function(r) {
-              return '<tr>' + r.map(function(c) { return '<td>' + renderInlineMarkdown(c) + '</td>'; }).join("") + '</tr>';
+              return '<tr>' + r.map(function(c) { return '<td>' + renderInlineMarkdown(c, opts) + '</td>'; }).join("") + '</tr>';
             }).join("")
           + '</tbody></table></div>';
         htmlOut.push(tHtml);
@@ -1710,16 +1720,16 @@ QBANK_SCRIPT_JS = r"""
           qLines.push(lines[idx].trim().replace(/^>\s?/, ""));
           idx++;
         }
-        htmlOut.push('<blockquote class="md-quote">' + qLines.map(renderInlineMarkdown).join("<br>") + '</blockquote>');
+        htmlOut.push('<blockquote class="md-quote">' + qLines.map(function(ql) { return renderInlineMarkdown(ql, opts); }).join("<br>") + '</blockquote>');
         continue;
       }
 
-      var listMatch0 = ln.match(/^([ \t]*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+      var listMatch0 = ln.match(/^([^\S\n]*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
       if (listMatch0) {
         var listBuf = [];
         var stack = [];
         function parseListLine(rawLn) {
-          var mm = rawLn.match(/^([ \t]*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+          var mm = rawLn.match(/^([^\S\n]*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
           if (!mm) return null;
           return {
             indent: mm[1].replace(/\t/g, "    ").length,
@@ -1775,7 +1785,7 @@ QBANK_SCRIPT_JS = r"""
           }
           var curTop = stack[stack.length - 1];
           if (curTop.hasOpenLi) listBuf.push('</li>');
-          listBuf.push('<li>' + renderInlineMarkdown(item.text));
+          listBuf.push('<li>' + renderInlineMarkdown(item.text, opts));
           curTop.hasOpenLi = true;
           idx++;
         }
@@ -1794,7 +1804,10 @@ QBANK_SCRIPT_JS = r"""
         idx++;
       }
       if (pLines.length) {
-        htmlOut.push('<p class="md-p">' + pLines.map(renderInlineMarkdown).join("<br>") + '</p>');
+        htmlOut.push('<p class="md-p">' + pLines.map(function(pl) { return renderInlineMarkdown(pl, opts); }).join("<br>") + '</p>');
+      } else {
+        htmlOut.push('<p class="md-p">' + renderInlineMarkdown(trm, opts) + '</p>');
+        idx++;
       }
     }
     return '<div class="md-body">' + htmlOut.join("") + '</div>';
@@ -2138,7 +2151,7 @@ QBANK_SCRIPT_JS = r"""
             } else if (fl === "L" || fl === "BASSO" || fl === "↓" || fl === "LOW") {
               rCls = "lab-row-low"; bHtml = '<span class="badge badge-low-solid">' + esc(T("flag_low", "↓ BASSO")) + '</span>';
             }
-            return '<tr class="' + rCls + '"><td>' + renderInlineMarkdown(r.parametro) + '</td><td class="lab-val">' + renderInlineMarkdown(r.valore) + '</td><td class="nowrap">' + renderInlineMarkdown(r.unita || "") + '</td><td class="nowrap" style="font-family:var(--font-mono);color:var(--text-muted);">' + renderInlineMarkdown(r.range_rif || "—") + '</td><td class="nowrap">' + bHtml + '</td></tr>';
+            return '<tr class="' + rCls + '"><td>' + renderInlineMarkdown(r.parametro, { allowLinks: false }) + '</td><td class="lab-val">' + renderInlineMarkdown(r.valore, { allowLinks: false }) + '</td><td class="nowrap">' + renderInlineMarkdown(r.unita || "", { allowLinks: false }) + '</td><td class="nowrap" style="font-family:var(--font-mono);color:var(--text-muted);">' + renderInlineMarkdown(r.range_rif || "—", { allowLinks: false }) + '</td><td class="nowrap">' + bHtml + '</td></tr>';
           }).join("") + '</tbody></table></div>';
       }
       var egaUri = safeDataUri(rep._ega_svg_uri);
@@ -2190,7 +2203,7 @@ QBANK_SCRIPT_JS = r"""
           }).join("")
           + '</div>';
       }
-      var descHtml = rep.referto_descrittivo ? ('<div class="report-desc"><strong>' + esc(T("report_lbl", "Referto:")) + '</strong> ' + renderInlineMarkdown(rep.referto_descrittivo) + '</div>') : "";
+      var descHtml = rep.referto_descrittivo ? ('<div class="report-desc"><strong>' + esc(T("report_lbl", "Referto:")) + '</strong> ' + renderInlineMarkdown(rep.referto_descrittivo, { allowLinks: false }) + '</div>') : "";
       return '<div class="report-box">'
         + '<div class="report-head"><div><div class="report-uo">' + esc(rep.unita_operativa || T("diag_uo_fallback", "Diagnostica")) + ' • REF. #' + String(idx + 1).padStart(3, "0") + '</div>'
         + '<div class="report-name">' + esc(rep.titolo_esame || T("exam_fallback", "Esame")) + '</div></div>'
@@ -2252,7 +2265,7 @@ QBANK_SCRIPT_JS = r"""
         + missed.map(function(m) {
           return '<div class="anki-card-box" style="cursor:pointer;" onclick="ClinSymApp.goToQuestion(' + Number(m.index || 0) + ')">'
             + '<div><div style="font-weight:700;">#' + (Number(m.index || 0) + 1) + ' • ' + esc(m.title) + '</div>'
-            + '<div style="font-size:0.78rem;color:var(--text-muted);">' + esc(m.specialty) + ' • <b style="color:var(--crit);">' + esc(m.selected) + '</b> → <b style="color:var(--ok);">' + esc(m.correct) + ') ' + renderInlineMarkdown(m.correct_text) + '</b></div></div>'
+            + '<div style="font-size:0.78rem;color:var(--text-muted);">' + esc(m.specialty) + ' • <b style="color:var(--crit);">' + esc(m.selected) + '</b> → <b style="color:var(--ok);">' + esc(m.correct) + ') ' + renderInlineMarkdown(m.correct_text, { allowLinks: false }) + '</b></div></div>'
             + '<button type="button" class="pill-btn">' + esc(T("btn_review", "Rivedi")) + ' ' + ico("right") + '</button></div>';
         }).join("") + '</div>';
     } else if (ansQ > 0) {
@@ -2301,20 +2314,27 @@ QBANK_SCRIPT_JS = r"""
     var perla = q.perla_clinica || q.perla_ssm || "";
     var chatPending = isChatPendingForSlot(slot.index);
 
+    var srcs = Array.isArray(q.sources) ? q.sources.filter(function(s) { return s && typeof s === "object"; }) : [];
+    var verifiedUrls = srcs
+      .filter(function(s) { return s.source_type !== "local_rag" && /^https:\/\//i.test(String(s.url || "").trim()); })
+      .map(function(s) { return String(s.url).trim(); });
+    var debriefLinkOpts = { allowedUrls: verifiedUrls };
+    var noLinksOpts = { allowLinks: false };
+
     var resBanner = revealedDirect
       ? ('<div class="result-banner info"><div style="display:flex;align-items:center;gap:8px;">' + ico("eye") + '<span>' + esc(T("res_direct", "Soluzione consultata — Risposta corretta:")) + ' '
-         + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text) + '</span></div></div>')
+         + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text, noLinksOpts) + '</span></div></div>')
       : ('<div class="result-banner ' + (isOk ? 'ok' : 'wrong') + '">'
          + '<div style="display:flex;align-items:center;gap:8px;">' + (isOk ? ico("check") : ico("x")) + '<span>' + (isOk
-             ? (esc(T("res_ok", "Risposta corretta")) + ' (' + esc(sel) + ') — ' + renderInlineMarkdown(q.correct_text))
-             : (esc(T("res_wrong", "Risposta errata")) + ' (' + esc(sel) + ') ' + esc(T("res_corr_is", "— Risposta corretta:")) + ' ' + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text)))
+             ? (esc(T("res_ok", "Risposta corretta")) + ' (' + esc(sel) + ') — ' + renderInlineMarkdown(q.correct_text, noLinksOpts))
+             : (esc(T("res_wrong", "Risposta errata")) + ' (' + esc(sel) + ') ' + esc(T("res_corr_is", "— Risposta corretta:")) + ' ' + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text, noLinksOpts)))
          + '</span></div></div>');
 
     var pearlHtml = (perla || q.sintesi_diagnostico_terapeutica || q.collegamento_flashcard)
       ? '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_pearl", "Discussione clinica")) + '</div></div>'
-        + (perla ? '<div class="pearl-box"><strong>' + esc(T("pearl_lbl", "Punto chiave:")) + '</strong> ' + renderInlineMarkdown(perla) + '</div>' : '')
-        + (q.sintesi_diagnostico_terapeutica ? '<div style="margin-top:10px;font-size:0.86rem;"><strong>' + esc(T("synth_lbl", "Inquadramento diagnostico-terapeutico")) + '</strong><div style="margin-top:4px;">' + renderMarkdown(q.sintesi_diagnostico_terapeutica) + '</div></div>' : '')
-        + (q.collegamento_flashcard ? '<div style="margin-top:10px;padding:9px 12px;border-radius:8px;background:var(--accent-bg);font-size:0.84rem;"><strong>' + esc(T("card_link_lbl", "Riferimento alla flashcard:")) + '</strong> ' + renderInlineMarkdown(q.collegamento_flashcard) + '</div>' : '')
+        + (perla ? '<div class="pearl-box"><strong>' + esc(T("pearl_lbl", "Punto chiave:")) + '</strong> ' + renderInlineMarkdown(perla, debriefLinkOpts) + '</div>' : '')
+        + (q.sintesi_diagnostico_terapeutica ? '<div style="margin-top:10px;font-size:0.86rem;"><strong>' + esc(T("synth_lbl", "Inquadramento diagnostico-terapeutico")) + '</strong><div style="margin-top:4px;">' + renderMarkdown(q.sintesi_diagnostico_terapeutica, debriefLinkOpts) + '</div></div>' : '')
+        + (q.collegamento_flashcard ? '<div style="margin-top:10px;padding:9px 12px;border-radius:8px;background:var(--accent-bg);font-size:0.84rem;"><strong>' + esc(T("card_link_lbl", "Riferimento alla flashcard:")) + '</strong> ' + renderInlineMarkdown(q.collegamento_flashcard, debriefLinkOpts) + '</div>' : '')
         + '</div>'
       : '';
 
@@ -2331,34 +2351,34 @@ QBANK_SCRIPT_JS = r"""
         }).join("") + '</div>'
       : '';
 
-    var srcs = Array.isArray(q.sources) ? q.sources.filter(function(s) { return s && typeof s === "object"; }) : [];
     var webBrief = String(q.sintesi_evidenze_web || "").trim();
     var srcHtml = "";
     if (srcs.length || q.spiegazione_fonti_integrata || webBrief) {
       var normHost = function(v) { return String(v || "").toLowerCase().replace(/^www\./, "").replace(/\/+$/, "").trim(); };
       srcHtml = '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_sources", "Fonti cliniche di riferimento")) + '</div></div>'
-        + (q.spiegazione_fonti_integrata ? '<div style="font-size:0.84rem;margin-bottom:8px;color:var(--text);">' + renderMarkdown(q.spiegazione_fonti_integrata) + '</div>' : '')
-        + (webBrief ? '<details data-detail-key="web_brief" style="margin-bottom:10px;"><summary>' + esc(T("show_web_brief", "Mostra sintesi delle evidenze")) + '</summary><div class="excerpt-md">' + renderMarkdown(webBrief) + '</div></details>' : '')
+        + (q.spiegazione_fonti_integrata ? '<div style="font-size:0.84rem;margin-bottom:8px;color:var(--text);">' + renderMarkdown(q.spiegazione_fonti_integrata, debriefLinkOpts) + '</div>' : '')
+        + (webBrief ? '<details data-detail-key="web_brief" style="margin-bottom:10px;"><summary>' + esc(T("show_web_brief", "Mostra sintesi delle evidenze")) + '</summary><div class="excerpt-md">' + renderMarkdown(webBrief, debriefLinkOpts) + '</div></details>' : '')
         + srcs.map(function(s, sIdx) {
           var badge = s.source_type === "local_rag"
             ? '<span class="badge badge-ok-solid">' + esc(s.source_file || "RAG") + ' (' + esc(T("page_short", "Pag.")) + ' ' + esc(s.page_start || 1) + ')</span>'
             : '<span class="badge badge-accent-solid">Google Web Search</span>';
-          var hasUrl = Boolean(s.url && /^https?:\/\//i.test(String(s.url)));
+          var hasUrl = Boolean(s.url && /^https:\/\//i.test(String(s.url)));
           var rawTitle = String(s.title || s.domain || s.url || "").trim();
           var rawDomain = String(s.domain || "").trim();
           var showDomain = Boolean(rawDomain && normHost(rawTitle) !== normHost(rawDomain) && normHost(rawTitle).indexOf(normHost(rawDomain)) === -1);
           var domainTag = showDomain ? ('<span class="source-domain">' + esc(rawDomain) + '</span>') : '';
           var titleNode = hasUrl
-            ? ('<a class="source-title-link" href="javascript:void(0)" data-url="' + esc(s.url) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(rawTitle) + '</a>')
+            ? ('<a class="source-title-link" href="javascript:void(0)" data-url="' + esc(s.url) + '" title="' + esc(s.url) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(rawTitle) + '</a>')
             : ('<strong>' + esc(rawTitle) + '</strong>');
           var linkBtn = hasUrl
-            ? ('<button type="button" class="pill-btn" data-url="' + esc(s.url) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + ico("ext") + ' ' + esc(T("btn_open_src", "Apri fonte")) + '</button>')
+            ? ('<button type="button" class="pill-btn" data-url="' + esc(s.url) + '" title="' + esc(s.url) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + ico("ext") + ' ' + esc(T("btn_open_src", "Apri fonte")) + '</button>')
             : '';
           var rowExcerpt = String(s.excerpt || "").trim();
+          var rowLinkOpts = s.source_type === "local_rag" ? noLinksOpts : debriefLinkOpts;
           return '<div class="source-item"><div class="source-top"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;flex:1;">' + badge + domainTag + '</div>' + linkBtn + '</div>'
             + '<div class="source-title-row">' + titleNode + '</div>'
-            + (s.explanation ? '<div style="font-size:0.80rem;color:var(--text-muted);margin-top:3px;">' + renderInlineMarkdown(s.explanation) + '</div>' : '')
-            + (rowExcerpt ? '<details data-detail-key="src_' + sIdx + '"><summary>' + esc(T("show_excerpt", "Mostra estratto")) + '</summary><div class="excerpt-md">' + renderMarkdown(rowExcerpt) + '</div></details>' : '')
+            + (s.explanation ? '<div style="font-size:0.80rem;color:var(--text-muted);margin-top:3px;">' + renderInlineMarkdown(s.explanation, rowLinkOpts) + '</div>' : '')
+            + (rowExcerpt ? '<details data-detail-key="src_' + sIdx + '"><summary>' + esc(T("show_excerpt", "Mostra estratto")) + '</summary><div class="excerpt-md">' + renderMarkdown(rowExcerpt, rowLinkOpts) + '</div></details>' : '')
             + '</div>';
         }).join("") + '</div>';
     }
@@ -2556,7 +2576,12 @@ QBANK_SCRIPT_JS = r"""
     var vit = (q.parametri_vitali && typeof q.parametri_vitali === "object") ? q.parametri_vitali : {};
     var vign = (q.vignetta_clinica && typeof q.vignetta_clinica === "object") ? q.vignetta_clinica : {};
     var revealed = Boolean(slot.submitted);
-    var stabCls = q._stability_tone === "red" ? "badge-red" : (q._stability_tone === "orange" ? "badge-orange" : "badge-green");
+    var stabCls = q._stability_tone === "red" ? "badge-red" : ((q._stability_tone === "amber" || q._stability_tone === "orange") ? "badge-orange" : "badge-green");
+    var qNoLinks = { allowLinks: false };
+    var qVerifiedUrls = (Array.isArray(q.sources) ? q.sources : [])
+      .filter(function(s) { return s && typeof s === "object" && s.source_type !== "local_rag" && /^https:\/\//i.test(String(s.url || "").trim()); })
+      .map(function(s) { return String(s.url).trim(); });
+    var qExplLinks = { allowedUrls: qVerifiedUrls };
 
     var etaNum = parseFiniteNum(paz.eta, 55);
     var etaText = etaNum < 1
@@ -2567,7 +2592,7 @@ QBANK_SCRIPT_JS = r"""
       + '<div style="flex:1;min-width:240px;">'
       + '<div class="pb-dept">' + esc(paz.reparto || T("dept_fallback", "Area Clinica")) + ' • ' + esc(T("q_upper", "CASO")) + ' #' + (curIdx + 1) + '</div>'
       + '<div class="pb-name">' + esc(paz.iniziali || T("patient_fallback", "Paziente")) + ' — ' + esc(etaText) + ' (' + esc(paz.sesso || "M") + ')' + esc(bmiPart) + '</div>'
-      + '<div class="pb-meta"><strong>' + esc(T("chief_complaint", "Motivo dell'accesso:")) + '</strong> ' + renderInlineMarkdown(paz.motivo_ingresso || "") + '</div>'
+      + '<div class="pb-meta"><strong>' + esc(T("chief_complaint", "Motivo dell'accesso:")) + '</strong> ' + renderInlineMarkdown(paz.motivo_ingresso || "", qNoLinks) + '</div>'
       + '</div>'
       + '<div class="pb-badges">'
       + '<span class="badge badge-teal">' + esc(q.specialita || T("spec_fallback", "Medicina Clinica")) + '</span>'
@@ -2598,9 +2623,9 @@ QBANK_SCRIPT_JS = r"""
     var cConsc = cleanChipLabel(paz.stato_coscienza);
     if (cPost || cSkin || cConsc) {
       eoChips = '<div class="eo-chips">'
-        + (cPost ? ('<span class="eo-chip"><strong>' + esc(T("lbl_posture", "Decubito")) + ':</strong><span>' + renderInlineMarkdown(cPost) + '</span></span>') : '')
-        + (cSkin ? ('<span class="eo-chip"><strong>' + esc(T("lbl_skin", "Cute e mucose")) + ':</strong><span>' + renderInlineMarkdown(cSkin) + '</span></span>') : '')
-        + (cConsc ? ('<span class="eo-chip"><strong>' + esc(T("lbl_consc", "Coscienza")) + ':</strong><span>' + renderInlineMarkdown(cConsc) + '</span></span>') : '')
+        + (cPost ? ('<span class="eo-chip"><strong>' + esc(T("lbl_posture", "Decubito")) + ':</strong><span>' + renderInlineMarkdown(cPost, qNoLinks) + '</span></span>') : '')
+        + (cSkin ? ('<span class="eo-chip"><strong>' + esc(T("lbl_skin", "Cute e mucose")) + ':</strong><span>' + renderInlineMarkdown(cSkin, qNoLinks) + '</span></span>') : '')
+        + (cConsc ? ('<span class="eo-chip"><strong>' + esc(T("lbl_consc", "Coscienza")) + ':</strong><span>' + renderInlineMarkdown(cConsc, qNoLinks) + '</span></span>') : '')
         + '</div>';
     }
 
@@ -2622,7 +2647,7 @@ QBANK_SCRIPT_JS = r"""
       + (hasUserHl ? '<button type="button" class="pill-btn" onclick="ClinSymApp.clearHighlights()">' + ico("x") + ' ' + esc(T("btn_clear_hl", "Pulisci")) + '</button>' : '')
       + '</div></div>'
       + (highlightHint ? ('<div class="hl-notice">' + esc(highlightHint) + '</div>') : '')
-      + (paz.aspetto_generale ? ('<div style="margin-bottom:7px;font-size:0.84rem;color:var(--text-muted);"><strong>' + esc(T("general_inspect", "Ispezione generale:")) + '</strong> ' + renderInlineMarkdown(paz.aspetto_generale) + '</div>') : '')
+      + (paz.aspetto_generale ? ('<div style="margin-bottom:7px;font-size:0.84rem;color:var(--text-muted);"><strong>' + esc(T("general_inspect", "Ispezione generale:")) + '</strong> ' + renderInlineMarkdown(paz.aspetto_generale, qNoLinks) + '</div>') : '')
       + '<div class="vignette-text" data-hl-field="pres">' + presHtml + '</div>'
       + '</div>'
       + '<div class="card">'
@@ -2660,18 +2685,18 @@ QBANK_SCRIPT_JS = r"""
       }
       var ctxAttr = revealed
         ? ''
-        : ' tabindex="0" role="button" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}" oncontextmenu="event.preventDefault(); ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"';
+        : ' tabindex="0" role="button" onkeydown="if(event.target!==this)return;if(event.key===\'Enter\'){event.preventDefault();if(this.classList.contains(\'selected\')){ClinSymApp.submitAnswer();}else{ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}}else if(event.key===\' \'){event.preventDefault();ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}" oncontextmenu="event.preventDefault(); ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"';
       return '<div class="' + cls + '" data-letter="' + esc(ltr) + '" onclick="ClinSymApp.selectOption(this.getAttribute(\'data-letter\'))"' + ctxAttr + '>'
         + '<div class="opt-letter">' + esc(ltr) + '</div>'
-        + '<div class="opt-body"><div class="opt-text">' + renderInlineMarkdown(opt.testo) + statusBadge + '</div>'
-        + (revealed && opt.spiegazione ? ('<div class="opt-expl">' + renderMarkdown(opt.spiegazione) + '</div>') : '')
+        + '<div class="opt-body"><div class="opt-text">' + renderInlineMarkdown(opt.testo, qNoLinks) + statusBadge + '</div>'
+        + (revealed && opt.spiegazione ? ('<div class="opt-expl">' + renderMarkdown(opt.spiegazione, qExplLinks) + '</div>') : '')
         + '</div>'
         + (!revealed ? ('<button type="button" class="strike-btn" data-letter="' + esc(ltr) + '" onclick="event.stopPropagation(); ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"><span style="text-decoration:line-through">S</span></button>') : '')
         + '</div>';
     }).join("");
 
     var tipHtml = (!revealed && q.attending_tip && slot.show_attending_tip)
-      ? '<div class="tip-box"><strong>' + esc(T("btn_tip", "Suggerimento")) + ':</strong> ' + renderInlineMarkdown(q.attending_tip) + '</div>'
+      ? '<div class="tip-box"><strong>' + esc(T("btn_tip", "Suggerimento")) + ':</strong> ' + renderInlineMarkdown(q.attending_tip, qNoLinks) + '</div>'
       : '';
 
     var actionRow = "";
@@ -2694,7 +2719,7 @@ QBANK_SCRIPT_JS = r"""
       + '<div class="card-header"><div class="card-title">' + esc(T("card_mcq", "Quesito clinico")) + '</div>'
       + '<span style="font-size:0.74rem;color:var(--text-muted);">' + esc(T("mcq_shortcuts")) + '</span></div>'
       + tipHtml
-      + '<div class="question-stem">' + renderInlineMarkdown(domandaTxt) + '</div>'
+      + '<div class="question-stem">' + renderInlineMarkdown(domandaTxt, qNoLinks) + '</div>'
       + '<div class="opt-list">' + optsHtml + '</div>'
       + actionRow
       + '</div>';

@@ -25,8 +25,8 @@ import time
 from typing import Any, Callable, Optional
 import unicodedata
 
-from .document_parser import ParsedDocument, compute_bytes_hash, parse_document
-from .llm_client import LLMClient
+from .document_parser import ParsedDocument, ParsingCancelledError, compute_bytes_hash, parse_document
+from .llm_client import LLMClient, LLMRequestCancelledError
 from .storage import (
     RAG_CACHE_DIR,
     atomic_write_bytes,
@@ -37,6 +37,25 @@ from .storage import (
 
 
 _DOC_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
+
+_FTS_PATH_LOCKS_GUARD = threading.Lock()
+_FTS_PATH_LOCKS: dict[str, threading.RLock] = {}
+_FTS_WAL_INITIALIZED: set[str] = set()
+
+
+def _get_fts_path_lock(db_path: Path) -> threading.RLock:
+    key = str(db_path.resolve())
+    with _FTS_PATH_LOCKS_GUARD:
+        lk = _FTS_PATH_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _FTS_PATH_LOCKS[key] = lk
+        return lk
+
+
+def _is_sqlite_corruption_error(exc: BaseException) -> bool:
+    low = str(exc).lower()
+    return any(tok in low for tok in ("malformed", "corrupt", "not a database", "file is encrypted"))
 
 STOPWORDS = {
     "il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "di", "a", "da", "in",
@@ -237,11 +256,17 @@ class LocalRAGEngine:
         self._mem_store: dict[str, tuple[dict[str, Any], list[DocumentChunk], list[list[float]]]] = {}
         self._query_embed_cache: dict[tuple[str, str], tuple[float, list[float]]] = {}
         self._fts_db_path = self.cache_dir / "rag_fts5.sqlite3"
+        self._fts_lock = _get_fts_path_lock(self._fts_db_path)
         self._fts_available: bool | None = None
         self._fts_synced_docs: set[str] = set()
 
+    def _fts_db_key(self) -> str:
+        return str(self._fts_db_path.resolve())
+
     def _reset_corrupt_fts_db(self) -> None:
         self._fts_synced_docs.clear()
+        with _FTS_PATH_LOCKS_GUARD:
+            _FTS_WAL_INITIALIZED.discard(self._fts_db_key())
         for suffix in ("", "-wal", "-shm"):
             try:
                 Path(str(self._fts_db_path) + suffix).unlink(missing_ok=True)
@@ -252,18 +277,28 @@ class LocalRAGEngine:
         """Open (and initialize if needed) the persistent SQLite FTS5 BM25 index with corruption self-healing."""
         if self._fts_available is False:
             return None
+        db_key = self._fts_db_key()
         for attempt in range(2):
             conn: sqlite3.Connection | None = None
             try:
                 self.cache_dir.mkdir(parents=True, exist_ok=True)
-                conn = sqlite3.connect(str(self._fts_db_path), timeout=10.0)
-                conn.execute("PRAGMA journal_mode=WAL;")
-                conn.execute("PRAGMA synchronous=NORMAL;")
-                conn.execute(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS rag_chunks_fts USING fts5("
-                    "chunk_id UNINDEXED, doc_hash UNINDEXED, chapter_hint, text, "
-                    "tokenize='unicode61 remove_diacritics 2')"
+                need_init = (
+                    db_key not in _FTS_WAL_INITIALIZED
+                    or not self._fts_db_path.is_file()
+                    or self._fts_db_path.stat().st_size == 0
                 )
+                conn = sqlite3.connect(str(self._fts_db_path), timeout=10.0)
+                conn.execute("PRAGMA busy_timeout=10000;")
+                if need_init:
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                    conn.execute("PRAGMA synchronous=NORMAL;")
+                    conn.execute(
+                        "CREATE VIRTUAL TABLE IF NOT EXISTS rag_chunks_fts USING fts5("
+                        "chunk_id UNINDEXED, doc_hash UNINDEXED, chapter_hint, text, "
+                        "tokenize='unicode61 remove_diacritics 2')"
+                    )
+                    with _FTS_PATH_LOCKS_GUARD:
+                        _FTS_WAL_INITIALIZED.add(db_key)
                 self._fts_available = True
                 return conn
             except sqlite3.DatabaseError as exc:
@@ -276,9 +311,7 @@ class LocalRAGEngine:
                 if "no such module" in err_low:
                     self._fts_available = False
                     return None
-                if "locked" in err_low or "busy" in err_low:
-                    return None
-                if attempt == 0:
+                if attempt == 0 and _is_sqlite_corruption_error(exc):
                     self._reset_corrupt_fts_db()
                     continue
                 return None
@@ -292,7 +325,7 @@ class LocalRAGEngine:
         return None
 
     def _fts_upsert_doc(self, doc_hash: str, chunks: list[DocumentChunk]) -> None:
-        with self._lock:
+        with self._lock, self._fts_lock:
             for attempt in range(2):
                 conn = self._connect_fts()
                 if conn is None:
@@ -309,8 +342,7 @@ class LocalRAGEngine:
                     self._fts_synced_docs.add(doc_hash)
                     return
                 except sqlite3.DatabaseError as exc:
-                    low_e = str(exc).lower()
-                    if attempt == 0 and "locked" not in low_e and "busy" not in low_e:
+                    if attempt == 0 and _is_sqlite_corruption_error(exc):
                         need_reset = True
                     else:
                         return
@@ -326,7 +358,7 @@ class LocalRAGEngine:
                     self._reset_corrupt_fts_db()
 
     def _fts_ensure_doc_indexed(self, doc_hash: str, chunks: list[DocumentChunk]) -> None:
-        with self._lock:
+        with self._lock, self._fts_lock:
             if doc_hash in self._fts_synced_docs:
                 return
             for attempt in range(2):
@@ -341,8 +373,7 @@ class LocalRAGEngine:
                         return
                     break
                 except sqlite3.DatabaseError as exc:
-                    low_e = str(exc).lower()
-                    if attempt == 0 and "locked" not in low_e and "busy" not in low_e:
+                    if attempt == 0 and _is_sqlite_corruption_error(exc):
                         need_reset = True
                     else:
                         return
@@ -358,7 +389,7 @@ class LocalRAGEngine:
             self._fts_upsert_doc(doc_hash, chunks)
 
     def _fts_delete_doc(self, doc_hash: str) -> None:
-        with self._lock:
+        with self._lock, self._fts_lock:
             self._fts_synced_docs.discard(doc_hash)
             conn = self._connect_fts()
             if conn is None:
@@ -368,8 +399,7 @@ class LocalRAGEngine:
                 with conn:
                     conn.execute("DELETE FROM rag_chunks_fts WHERE doc_hash = ?", (doc_hash,))
             except sqlite3.DatabaseError as exc:
-                low_e = str(exc).lower()
-                if "locked" not in low_e and "busy" not in low_e:
+                if _is_sqlite_corruption_error(exc):
                     need_reset = True
             except Exception:
                 pass
@@ -397,7 +427,7 @@ class LocalRAGEngine:
             return False, []
         match_expr = " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
         placeholders = ",".join("?" for _ in clean_hashes)
-        with self._lock:
+        with self._lock, self._fts_lock:
             conn = self._connect_fts()
             if conn is None:
                 return False, []
@@ -412,8 +442,7 @@ class LocalRAGEngine:
                 ranked = [(str(cid), max(0.0, -float(sc))) for cid, sc in rows]
                 return True, ranked
             except sqlite3.DatabaseError as exc:
-                low_e = str(exc).lower()
-                if "locked" not in low_e and "busy" not in low_e:
+                if _is_sqlite_corruption_error(exc):
                     need_reset = True
                 return False, []
             except Exception:
@@ -426,7 +455,15 @@ class LocalRAGEngine:
                 if need_reset:
                     self._reset_corrupt_fts_db()
 
-    def _get_query_embedding_cached(self, query: str, embed_model: str, expected_dim: int) -> list[float] | None:
+    def _get_query_embedding_cached(
+        self,
+        query: str,
+        embed_model: str,
+        expected_dim: int,
+        stop_event: Optional[threading.Event] = None,
+    ) -> list[float] | None:
+        if stop_event is not None and stop_event.is_set():
+            raise LLMRequestCancelledError("RAG query cancelled.")
         norm_q = " ".join(str(query or "").split()).strip().lower()[:600]
         if not norm_q:
             return None
@@ -439,7 +476,10 @@ class LocalRAGEngine:
                 self._query_embed_cache[ckey] = (now, cached[1])
                 return cached[1]
         try:
-            q_vecs = self.llm.embed_texts([query], model=embed_model, batch_size=1, timeout=12.0)
+            emb_kw: dict[str, Any] = {"model": embed_model, "batch_size": 1, "timeout": 12.0}
+            if stop_event is not None:
+                emb_kw["stop_event"] = stop_event
+            q_vecs = self.llm.embed_texts([query], **emb_kw)
             if q_vecs and len(q_vecs[0]) == expected_dim:
                 qv = q_vecs[0]
                 with self._lock:
@@ -448,6 +488,8 @@ class LocalRAGEngine:
                         self._query_embed_cache.pop(oldest_k, None)
                     self._query_embed_cache[ckey] = (now, qv)
                 return qv
+        except (ParsingCancelledError, LLMRequestCancelledError):
+            raise
         except Exception:
             pass
         return None
@@ -530,11 +572,13 @@ class LocalRAGEngine:
                 shutil.rmtree(folder, ignore_errors=True)
 
     def clear_local_cache(self) -> None:
-        with self._lock:
+        with self._lock, self._fts_lock:
             self._mem_store.clear()
             self._query_embed_cache.clear()
             self._fts_synced_docs.clear()
             self._fts_available = None
+            with _FTS_PATH_LOCKS_GUARD:
+                _FTS_WAL_INITIALIZED.discard(self._fts_db_key())
             if self.cache_dir.exists():
                 shutil.rmtree(self.cache_dir, ignore_errors=True)
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -562,7 +606,13 @@ class LocalRAGEngine:
         file_bytes: bytes,
         embed_model: str = "gemini::gemini-embedding-001",
         status_callback: Optional[Callable[[float, str], None]] = None,
+        stop_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
+        def _check_stop() -> None:
+            if stop_event is not None and stop_event.is_set():
+                raise ParsingCancelledError("Indexing cancelled.")
+
+        _check_stop()
         doc_hash = compute_bytes_hash(file_bytes)
         if self.is_cached(doc_hash):
             try:
@@ -575,12 +625,18 @@ class LocalRAGEngine:
                     and getattr(self.llm, "has_gemini_key", False)
                     and chunks
                 ):
+                    _check_stop()
                     texts_up = [f"Argomento: {c.chapter_hint}\n{c.text}" if c.chapter_hint else c.text for c in chunks]
                     try:
-                        new_vecs = self.llm.embed_texts(texts_up, model=embed_model, batch_size=24)
+                        up_kw: dict[str, Any] = {"model": embed_model, "batch_size": 24}
+                        if stop_event is not None:
+                            up_kw["stop_event"] = stop_event
+                        new_vecs = self.llm.embed_texts(texts_up, **up_kw)
+                        _check_stop()
                         if len(new_vecs) == len(chunks):
                             folder = self._doc_folder(doc_hash)
                             with self._lock:
+                                _check_stop()
                                 if (folder / "chunks.json").is_file():
                                     new_dim = _save_embeddings_bin(folder / "embeddings.bin", new_vecs)
                                     meta_up = dict(meta)
@@ -589,26 +645,33 @@ class LocalRAGEngine:
                                     atomic_write_text(folder / "meta.json", json.dumps(meta_up, ensure_ascii=False, indent=2))
                                     self._mem_store[doc_hash] = (meta_up, chunks, new_vecs)
                                     meta = meta_up
+                    except (ParsingCancelledError, LLMRequestCancelledError):
+                        raise
                     except Exception:
                         pass
                 if status_callback:
                     status_callback(1.0, f"Documento già indicizzato in cache: {filename}")
                 return meta
+            except (ParsingCancelledError, LLMRequestCancelledError):
+                raise
             except Exception:
                 # Corrupt cache entry -> delete and re-index cleanly
                 self.delete_cached_document(doc_hash)
 
+        _check_stop()
         if status_callback:
             status_callback(0.05, f"Lettura pagine da {filename}...")
 
         def _on_parse(done_p: int, tot_p: int) -> None:
+            _check_stop()
             if status_callback:
                 status_callback(
                     0.05 + 0.20 * (done_p / max(tot_p, 1)),
                     f"Estrazione {filename}: pag. {done_p}/{tot_p}...",
                 )
 
-        parsed = parse_document(filename, file_bytes, progress_callback=_on_parse)
+        parsed = parse_document(filename, file_bytes, progress_callback=_on_parse, stop_event=stop_event)
+        _check_stop()
         chunks = chunk_parsed_document(parsed)
         if not chunks:
             raise ValueError(
@@ -621,30 +684,40 @@ class LocalRAGEngine:
         used_embed_model = "bm25_only"
 
         if embed_model and embed_model != "bm25_only":
+            _check_stop()
             try:
                 def _on_emb(done_c: int, tot_c: int) -> None:
+                    _check_stop()
                     if status_callback:
                         status_callback(
                             0.28 + 0.68 * (done_c / max(tot_c, 1)),
                             f"Indicizzazione semantica di {filename}: sezione {done_c}/{tot_c}...",
                         )
 
-                embeddings = self.llm.embed_texts(
-                    texts_for_embed,
-                    model=embed_model,
-                    batch_size=24,
-                    progress_callback=_on_emb,
-                )
+                emb_kw: dict[str, Any] = {
+                    "model": embed_model,
+                    "batch_size": 24,
+                    "progress_callback": _on_emb,
+                }
+                if stop_event is not None:
+                    emb_kw["stop_event"] = stop_event
+                embeddings = self.llm.embed_texts(texts_for_embed, **emb_kw)
+                _check_stop()
                 if len(embeddings) == len(chunks):
                     used_embed_model = embed_model
                 else:
                     embeddings = []
+            except (ParsingCancelledError, LLMRequestCancelledError):
+                raise
             except Exception:
+                _check_stop()
                 embeddings = []
                 used_embed_model = "bm25_only"
 
+        _check_stop()
         folder = self._doc_folder(doc_hash)
         with self._lock:
+            _check_stop()
             folder.mkdir(parents=True, exist_ok=True)
             embed_dim = _save_embeddings_bin(folder / "embeddings.bin", embeddings) if embeddings else 0
 
@@ -727,7 +800,10 @@ class LocalRAGEngine:
         embed_model: str = "gemini::gemini-embedding-001",
         top_k: int = 4,
         strict_threshold: bool = True,
+        stop_event: Optional[threading.Event] = None,
     ) -> list[DocumentChunk]:
+        if stop_event is not None and stop_event.is_set():
+            raise LLMRequestCancelledError("RAG retrieval cancelled.")
         all_chunks: list[DocumentChunk] = []
         chunk_vecs: list[list[float] | None] = []
         chunk_idx_by_id: dict[str, int] = {}
@@ -791,7 +867,7 @@ class LocalRAGEngine:
         dense_scores: list[float | None] = [None] * len(all_chunks)
         sem_rank: dict[int, int] = {}
         if expected_dim and any(v is not None for v in chunk_vecs):
-            qv = self._get_query_embedding_cached(query, embed_model, expected_dim)
+            qv = self._get_query_embedding_cached(query, embed_model, expected_dim, stop_event=stop_event)
             if qv is not None:
                 sem_pairs: list[tuple[float, int]] = []
                 for i, cv in enumerate(chunk_vecs):

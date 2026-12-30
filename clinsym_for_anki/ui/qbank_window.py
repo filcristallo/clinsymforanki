@@ -37,6 +37,7 @@ from ..core.i18n import (
 from ..core.llm_client import (
     GEMINI_PREFIX,
     LLMClient,
+    LLMRequestCancelledError,
     format_model_display_name,
     strip_gemini_prefix,
 )
@@ -271,7 +272,7 @@ class _SingleQuestionWorker(QThread):
             )
             if not self._stop_event.is_set():
                 self.slot_ready.emit(self.req_id, self.slot_index, q_data)
-        except GenerationCancelledError:
+        except (GenerationCancelledError, LLMRequestCancelledError):
             return
         except Exception as exc:
             self._emit_error(str(exc))
@@ -434,7 +435,10 @@ class _TutorChatWorker(QThread):
                         use_web_search=allow_web,
                         guideline_profile=str(self.settings.get("guideline_profile", "it_eu")),
                         guideline_conflict_mode=str(self.settings.get("guideline_conflict_mode", "local_priority")),
+                        stop_event=self._stop_event,
                     )
+        except LLMRequestCancelledError:
+            return
         except Exception as exc:
             ans = tr(
                 ui_lang,

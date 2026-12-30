@@ -24,6 +24,10 @@ from urllib.parse import urlparse
 from .http_client import HttpConnectionError, HttpSession, redact_secrets
 
 
+class LLMRequestCancelledError(RuntimeError):
+    """Raised when an in-flight LLM/embedding request is cancelled via stop_event."""
+
+
 GEMINI_PREFIX = "gemini::"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_ALLOWED_HOSTS: tuple[str, ...] = ("generativelanguage.googleapis.com",)
@@ -599,6 +603,21 @@ class LLMClient:
                 return norm_pref
         return chat_models[0]
 
+    @staticmethod
+    def _check_stop(stop_event: threading.Event | None) -> None:
+        if stop_event is not None and stop_event.is_set():
+            raise LLMRequestCancelledError("Google Gemini request cancelled.")
+
+    @staticmethod
+    def _sleep_interruptible(delay: float, stop_event: threading.Event | None) -> None:
+        if delay <= 0:
+            return
+        if stop_event is not None:
+            if stop_event.wait(delay):
+                raise LLMRequestCancelledError("Google Gemini request cancelled.")
+        else:
+            time.sleep(delay)
+
     def embed_texts(
         self,
         texts: list[str],
@@ -606,8 +625,10 @@ class LLMClient:
         batch_size: int = 32,
         progress_callback: Optional[Callable[[int, int], None]] = None,
         timeout: float = 120.0,
+        stop_event: threading.Event | None = None,
     ) -> list[list[float]]:
         _ = model
+        self._check_stop(stop_event)
         if not texts:
             return []
         key, _, _ = self._snapshot_config()
@@ -619,11 +640,17 @@ class LLMClient:
         chosen = emb_models[0]
         auth_headers = {"x-goog-api-key": key}
         t_val = max(3.0, float(timeout))
+        overall_deadline = time.monotonic() + t_val
 
         for start in range(0, total, batch_size):
+            self._check_stop(stop_event)
             batch = texts[start : start + batch_size]
             resp = None
             for attempt in range(3):
+                self._check_stop(stop_event)
+                rem = overall_deadline - time.monotonic()
+                if rem <= 1.0:
+                    raise RuntimeError("Gemini Embeddings request deadline exceeded.")
                 reqs = [
                     {
                         "model": f"models/{chosen}",
@@ -636,25 +663,37 @@ class LLMClient:
                     }
                     for t in batch
                 ]
+                post_kw: dict[str, Any] = {
+                    "headers": auth_headers,
+                    "json": {"requests": reqs},
+                    "timeout": min(t_val, rem),
+                    "require_https": True,
+                    "allowed_hosts": GEMINI_ALLOWED_HOSTS,
+                    "allow_redirects": False,
+                }
+                if stop_event is not None:
+                    post_kw["stop_event"] = stop_event
                 try:
                     resp = self._session.post(
                         f"{GEMINI_API_BASE}/models/{chosen}:batchEmbedContents",
-                        headers=auth_headers,
-                        json={"requests": reqs},
-                        timeout=t_val,
-                        require_https=True,
-                        allowed_hosts=GEMINI_ALLOWED_HOSTS,
-                        allow_redirects=False,
+                        **post_kw,
                     )
+                except HttpConnectionError as exc:
+                    self._check_stop(stop_event)
+                    raise HttpConnectionError(self._redact(exc, key_override=key)) from exc
                 except Exception as exc:
+                    self._check_stop(stop_event)
                     raise RuntimeError(self._redact(exc, key_override=key)) from exc
 
                 if resp.status_code == 404 and chosen == emb_models[0]:
                     chosen = emb_models[1]
                     continue
                 if resp.status_code in (429, 503) and attempt < 2:
-                    time.sleep(0.8 * (2**attempt))
-                    continue
+                    delay = 0.8 * (2**attempt)
+                    rem_after = overall_deadline - time.monotonic()
+                    if rem_after > delay + 1.5:
+                        self._sleep_interruptible(delay, stop_event)
+                        continue
                 break
 
             assert resp is not None
@@ -714,7 +753,9 @@ class LLMClient:
         timeout: int = 90,
         max_output_tokens: Optional[int] = None,
         extra_user_parts: list[dict[str, Any]] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> tuple[str, list[dict[str, str]]]:
+        self._check_stop(stop_event)
         key, def_think, def_lvl = self._snapshot_config()
         if not key:
             raise RuntimeError("Google Gemini API key not configured in Settings.")
@@ -795,27 +836,32 @@ class LLMClient:
             resp_local = None
             transient_retries = 0
             for _attempt in range(6):
+                self._check_stop(stop_event)
                 remaining = overall_deadline - time.monotonic()
                 if remaining <= 2.0:
                     raise RuntimeError("Google Gemini request deadline exceeded.")
                 rem = min(float(timeout), remaining)
+                post_kw: dict[str, Any] = {
+                    "headers": auth_headers,
+                    "json": req_body,
+                    "timeout": rem,
+                    "require_https": True,
+                    "allowed_hosts": GEMINI_ALLOWED_HOSTS,
+                    "allow_redirects": False,
+                }
+                if stop_event is not None:
+                    post_kw["stop_event"] = stop_event
                 try:
-                    resp_local = self._session.post(
-                        url,
-                        headers=auth_headers,
-                        json=req_body,
-                        timeout=rem,
-                        require_https=True,
-                        allowed_hosts=GEMINI_ALLOWED_HOSTS,
-                        allow_redirects=False,
-                    )
+                    resp_local = self._session.post(url, **post_kw)
                 except HttpConnectionError as exc:
+                    self._check_stop(stop_event)
                     if transient_retries < 2 and (overall_deadline - time.monotonic()) > 8.0:
                         transient_retries += 1
-                        time.sleep(1.0 * transient_retries)
+                        self._sleep_interruptible(1.0 * transient_retries, stop_event)
                         continue
-                    raise RuntimeError(self._redact(exc, key_override=key)) from exc
+                    raise HttpConnectionError(self._redact(exc, key_override=key)) from exc
                 except Exception as exc:
+                    self._check_stop(stop_event)
                     raise RuntimeError(self._redact(exc, key_override=key)) from exc
 
                 if resp_local.status_code in (429, 500, 503, 504) and transient_retries < 2 and (overall_deadline - time.monotonic()) > 8.0:
@@ -829,7 +875,7 @@ class LLMClient:
                         retry_after = 0.0
                     delay = retry_after or (1.0 if transient_retries == 1 else 2.2)
                     if (overall_deadline - time.monotonic()) > delay + 4.0:
-                        time.sleep(delay)
+                        self._sleep_interruptible(delay, stop_event)
                         continue
 
                 if resp_local.status_code != 400:
@@ -940,6 +986,7 @@ class LLMClient:
         thinking_level: Optional[str] = None,
         timeout: int = 45,
         max_output_tokens: Optional[int] = None,
+        stop_event: threading.Event | None = None,
     ) -> tuple[str, list[dict[str, str]]]:
         """Run Gemini with native Google Search Grounding and return `(answer_text, verified_web_sources)`."""
         return self._call_gemini(
@@ -952,6 +999,7 @@ class LLMClient:
             thinking_level=thinking_level,
             timeout=timeout,
             max_output_tokens=max_output_tokens,
+            stop_event=stop_event,
         )
 
     def chat(
@@ -966,6 +1014,7 @@ class LLMClient:
         thinking_level: Optional[str] = None,
         timeout: int = 90,
         max_output_tokens: Optional[int] = None,
+        stop_event: threading.Event | None = None,
     ) -> str:
         text_out, _sources = self._call_gemini(
             model_id=model,
@@ -978,6 +1027,7 @@ class LLMClient:
             thinking_level=thinking_level,
             timeout=timeout,
             max_output_tokens=max_output_tokens,
+            stop_event=stop_event,
         )
         return text_out
 
@@ -991,7 +1041,9 @@ class LLMClient:
         response_schema: dict[str, Any] | None = None,
         timeout: int = 90,
         max_output_tokens: Optional[int] = None,
+        stop_event: threading.Event | None = None,
     ) -> dict[str, Any]:
+        self._check_stop(stop_event)
         t0 = time.monotonic()
         raw = self.chat(
             model=model,
@@ -1003,12 +1055,16 @@ class LLMClient:
             thinking_level=thinking_level,
             timeout=timeout,
             max_output_tokens=max_output_tokens,
+            stop_event=stop_event,
         )
         try:
             return extract_json_safely(raw)
         except ValueError:
-            elapsed = time.monotonic() - t0
-            rem_repair = max(12, min(32, int(timeout - elapsed)))
+            self._check_stop(stop_event)
+            remaining = float(timeout) - (time.monotonic() - t0)
+            if remaining < 5.0:
+                raise
+            rem_repair = min(32, max(5, int(remaining)))
             repair_messages = messages + [
                 {"role": "assistant", "content": raw or "(empty)"},
                 {
@@ -1028,6 +1084,7 @@ class LLMClient:
                 think=False,
                 timeout=rem_repair,
                 max_output_tokens=max_output_tokens,
+                stop_event=stop_event,
             )
             return extract_json_safely(repaired_raw)
 
@@ -1041,8 +1098,10 @@ class LLMClient:
         response_schema: dict[str, Any] | None = None,
         temperature: float = 0.0,
         timeout: int = 16,
+        stop_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Run fast multimodal vision JSON curation (e.g. Gemini Flash-Lite thumbnail reranking)."""
+        self._check_stop(stop_event)
         img_parts: list[dict[str, Any]] = []
         for idx, (mime, raw_bytes) in enumerate(images[:4]):
             if not raw_bytes or len(raw_bytes) > 1_500_000:
@@ -1071,5 +1130,6 @@ class LLMClient:
             think=False,
             timeout=timeout,
             extra_user_parts=img_parts,
+            stop_event=stop_event,
         )
         return extract_json_safely(raw)
