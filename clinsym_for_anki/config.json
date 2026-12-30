@@ -1,0 +1,23 @@
+{
+  "ui_language": "it",
+  "question_language": "auto",
+  "theme_mode": "auto",
+  "ui_scale": "normal",
+  "gemini_api_key": "",
+  "selected_model": "",
+  "gemini_web_search_enabled": true,
+  "thinking_mode": false,
+  "thinking_level": "medium",
+  "guideline_profile": "it_eu",
+  "guideline_conflict_mode": "local_priority",
+  "default_source_mode": "hybrid",
+  "default_difficulty": "Intermedio",
+  "default_question_type": "mixed",
+  "default_card_filter": "all",
+  "exclude_suspended": true,
+  "default_sampling_strategy": "spread",
+  "open_access_media_enabled": true,
+  "browser_toolbar_button": true,
+  "browser_shortcut": "Ctrl+Shift+K",
+  "active_doc_hashes": []
+}

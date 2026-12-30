@@ -1,0 +1,852 @@
+"""
+Hybrid Local RAG Engine for ClinSym for Anki (Zero external dependencies):
+- Overlapping medical text chunking with exact page & chapter tracking
+- Persistent on-disk SQLite FTS5 BM25 index (`rag_fts5.sqlite3`, stdlib `sqlite3` with Unicode diacritic folding)
+- Pure-Python float32 binary embedding storage (`embeddings.bin` via `array('f')`) — NO `numpy` required
+- Reciprocal Rank Fusion (RRF) combining SQLite FTS5 BM25 ranking + Google Gemini dense cosine ranking
+- In-memory TTL/LRU query embedding cache to eliminate redundant `embedContent` API calls
+- Graceful FTS5/BM25-only fallback when offline or without semantic embeddings
+- Strict `doc_hash` path-traversal validation, thread-safe locking, and atomic writes.
+"""
+
+from __future__ import annotations
+
+from array import array
+from collections import Counter
+from dataclasses import asdict, dataclass
+import json
+import math
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import threading
+import time
+from typing import Any, Callable, Optional
+import unicodedata
+
+from .document_parser import ParsedDocument, compute_bytes_hash, parse_document
+from .llm_client import LLMClient
+from .storage import (
+    RAG_CACHE_DIR,
+    atomic_write_bytes,
+    atomic_write_text,
+    format_bytes_human,
+    get_directory_size_bytes,
+)
+
+
+_DOC_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
+
+STOPWORDS = {
+    "il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "di", "a", "da", "in",
+    "con", "su", "per", "tra", "fra", "del", "dello", "della", "dei", "degli", "delle",
+    "al", "allo", "alla", "ai", "agli", "alle", "dal", "dallo", "dalla", "dai", "dagli",
+    "dalle", "nel", "nello", "nella", "nei", "nelle", "sul", "sullo", "sulla",
+    "sui", "sugli", "sulle", "che", "chi", "cui", "non", "più", "ma", "ed", "od", "se",
+    "come", "anche", "sono", "è", "ha", "hanno", "essere", "può", "possono", "questo",
+    "questa", "questi", "queste", "quello", "quella", "molto", "quindi", "oppure", "ovvero",
+    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have",
+}
+
+
+@dataclass
+class DocumentChunk:
+    chunk_id: str
+    doc_hash: str
+    source_file: str
+    page_start: int
+    page_end: int
+    chapter_hint: str
+    text: str
+
+
+def _fold_diacritics(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _tokenize_medical(text: str) -> list[str]:
+    folded = _fold_diacritics(text).lower()
+    tokens = re.findall(r"[^\W_]{2,}", folded, flags=re.UNICODE)
+    return [t for t in tokens if t not in STOPWORDS]
+
+
+def _is_toc_or_noise_chunk(text: str) -> bool:
+    stripped = text.strip()
+    if len(stripped) < 90:
+        return True
+    dotted_lines = len(re.findall(r"\.{4,}\s*\d+", stripped))
+    total_lines = max(len(stripped.splitlines()), 1)
+    return dotted_lines >= 3 and (dotted_lines / total_lines) > 0.35
+
+
+def chunk_parsed_document(
+    doc: ParsedDocument,
+    chunk_size: int = 1250,
+    chunk_overlap: int = 230,
+) -> list[DocumentChunk]:
+    chunks: list[DocumentChunk] = []
+    current_chapter = "Sezione Generale"
+    para_units: list[tuple[int, str, str]] = []
+
+    for page in doc.pages:
+        if page.headings:
+            current_chapter = page.headings[0]
+        if not page.text:
+            continue
+        for para in [p.strip() for p in page.text.split("\n\n") if p.strip()]:
+            if len(para) <= chunk_size:
+                para_units.append((page.page_num, current_chapter, para))
+            else:
+                sentences = re.split(r"(?<=[.!?])\s+", para)
+                sub_buf = ""
+                for sent in sentences:
+                    if len(sub_buf) + len(sent) + 1 <= chunk_size:
+                        sub_buf = f"{sub_buf} {sent}".strip() if sub_buf else sent
+                    else:
+                        if sub_buf:
+                            para_units.append((page.page_num, current_chapter, sub_buf))
+                        step = max(1, chunk_size - chunk_overlap)
+                        while len(sent) > chunk_size:
+                            para_units.append((page.page_num, current_chapter, sent[:chunk_size]))
+                            sent = sent[step:]
+                        sub_buf = sent
+                if sub_buf:
+                    para_units.append((page.page_num, current_chapter, sub_buf))
+
+    buf_texts: list[str] = []
+    buf_pages: list[int] = []
+    buf_chapters: list[str] = []
+    buf_len = 0
+    chunk_counter = 0
+
+    def flush_buffer() -> None:
+        nonlocal chunk_counter
+        if not buf_texts:
+            return
+        combined = "\n\n".join(buf_texts).strip()
+        if not _is_toc_or_noise_chunk(combined):
+            chunk_counter += 1
+            chunks.append(
+                DocumentChunk(
+                    chunk_id=f"{doc.file_hash[:10]}_c{chunk_counter:04d}",
+                    doc_hash=doc.file_hash,
+                    source_file=doc.filename,
+                    page_start=min(buf_pages),
+                    page_end=max(buf_pages),
+                    chapter_hint=buf_chapters[-1] if buf_chapters else "Sezione Clinica",
+                    text=combined,
+                )
+            )
+
+    for p_num, chap, p_text in para_units:
+        if buf_texts and buf_chapters and chap != buf_chapters[-1]:
+            flush_buffer()
+            buf_texts, buf_pages, buf_chapters, buf_len = [], [], [], 0
+
+        added_len = len(p_text) + (2 if buf_texts else 0)
+        if buf_texts and (buf_len + added_len > chunk_size):
+            flush_buffer()
+            ov_t: list[str] = []
+            ov_p: list[int] = []
+            ov_c: list[str] = []
+            ov_len = 0
+            for prev_t, prev_p, prev_c in zip(reversed(buf_texts), reversed(buf_pages), reversed(buf_chapters)):
+                if ov_len + len(prev_t) <= chunk_overlap:
+                    ov_t.insert(0, prev_t)
+                    ov_p.insert(0, prev_p)
+                    ov_c.insert(0, prev_c)
+                    ov_len += len(prev_t) + 2
+                else:
+                    if not ov_t and chunk_overlap > 0:
+                        tail = prev_t[-chunk_overlap:].strip()
+                        sp = tail.find(" ")
+                        if 0 < sp < 40:
+                            tail = tail[sp + 1 :]
+                        if tail:
+                            ov_t.append(tail)
+                            ov_p.append(prev_p)
+                            ov_c.append(prev_c)
+                            ov_len = len(tail)
+                    break
+            buf_texts, buf_pages, buf_chapters, buf_len = ov_t, ov_p, ov_c, ov_len
+
+        buf_texts.append(p_text)
+        buf_pages.append(p_num)
+        buf_chapters.append(chap)
+        buf_len += len(p_text) + 2
+
+    flush_buffer()
+
+    if not chunks and doc.pages:
+        all_txt = "\n\n".join(p.text for p in doc.pages if p.text).strip()
+        if all_txt:
+            chunks.append(
+                DocumentChunk(
+                    chunk_id=f"{doc.file_hash[:10]}_c0001",
+                    doc_hash=doc.file_hash,
+                    source_file=doc.filename,
+                    page_start=1,
+                    page_end=doc.total_pages,
+                    chapter_hint=doc.chapters[0]["title"] if doc.chapters else "Documento Completo",
+                    text=all_txt[:chunk_size],
+                )
+            )
+    return chunks
+
+
+def _save_embeddings_bin(path: Path, vectors: list[list[float]]) -> int:
+    if not vectors:
+        atomic_write_bytes(path, b"")
+        return 0
+    dim = len(vectors[0])
+    flat = array("f")
+    for row in vectors:
+        flat.extend(float(x) for x in row[:dim])
+    atomic_write_bytes(path, flat.tobytes())
+    return dim
+
+
+def _load_embeddings_bin(path: Path, count: int, dim: int) -> list[list[float]]:
+    if not path.is_file() or count <= 0 or dim <= 0:
+        return []
+    try:
+        raw = path.read_bytes()
+        flat = array("f")
+        flat.frombytes(raw)
+        if len(flat) < count * dim:
+            return []
+        return [list(flat[i * dim : (i + 1) * dim]) for i in range(count)]
+    except Exception:
+        return []
+
+
+def _dot(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+class LocalRAGEngine:
+    CACHE_VERSION = "v2_pure_c1250"
+
+    def __init__(self, llm_client: LLMClient, cache_dir: str | Path | None = None) -> None:
+        self.cache_dir = Path(cache_dir) if cache_dir else RAG_CACHE_DIR
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.llm = llm_client
+        self._lock = threading.RLock()
+        self._mem_store: dict[str, tuple[dict[str, Any], list[DocumentChunk], list[list[float]]]] = {}
+        self._query_embed_cache: dict[tuple[str, str], tuple[float, list[float]]] = {}
+        self._fts_db_path = self.cache_dir / "rag_fts5.sqlite3"
+        self._fts_available: bool | None = None
+        self._fts_synced_docs: set[str] = set()
+
+    def _reset_corrupt_fts_db(self) -> None:
+        self._fts_synced_docs.clear()
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                Path(str(self._fts_db_path) + suffix).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _connect_fts(self) -> sqlite3.Connection | None:
+        """Open (and initialize if needed) the persistent SQLite FTS5 BM25 index with corruption self-healing."""
+        if self._fts_available is False:
+            return None
+        for attempt in range(2):
+            conn: sqlite3.Connection | None = None
+            try:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                conn = sqlite3.connect(str(self._fts_db_path), timeout=10.0)
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+                conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS rag_chunks_fts USING fts5("
+                    "chunk_id UNINDEXED, doc_hash UNINDEXED, chapter_hint, text, "
+                    "tokenize='unicode61 remove_diacritics 2')"
+                )
+                self._fts_available = True
+                return conn
+            except sqlite3.DatabaseError as exc:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                err_low = str(exc).lower()
+                if "no such module" in err_low:
+                    self._fts_available = False
+                    return None
+                if "locked" in err_low or "busy" in err_low:
+                    return None
+                if attempt == 0:
+                    self._reset_corrupt_fts_db()
+                    continue
+                return None
+            except Exception:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                return None
+        return None
+
+    def _fts_upsert_doc(self, doc_hash: str, chunks: list[DocumentChunk]) -> None:
+        with self._lock:
+            for attempt in range(2):
+                conn = self._connect_fts()
+                if conn is None:
+                    return
+                need_reset = False
+                try:
+                    with conn:
+                        conn.execute("DELETE FROM rag_chunks_fts WHERE doc_hash = ?", (doc_hash,))
+                        if chunks:
+                            conn.executemany(
+                                "INSERT INTO rag_chunks_fts (chunk_id, doc_hash, chapter_hint, text) VALUES (?, ?, ?, ?)",
+                                [(c.chunk_id, doc_hash, c.chapter_hint, c.text) for c in chunks],
+                            )
+                    self._fts_synced_docs.add(doc_hash)
+                    return
+                except sqlite3.DatabaseError as exc:
+                    low_e = str(exc).lower()
+                    if attempt == 0 and "locked" not in low_e and "busy" not in low_e:
+                        need_reset = True
+                    else:
+                        return
+                except Exception:
+                    return
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                # Close handle BEFORE unlinking SQLite files (required on Windows, clean on POSIX)
+                if need_reset:
+                    self._reset_corrupt_fts_db()
+
+    def _fts_ensure_doc_indexed(self, doc_hash: str, chunks: list[DocumentChunk]) -> None:
+        with self._lock:
+            if doc_hash in self._fts_synced_docs:
+                return
+            for attempt in range(2):
+                conn = self._connect_fts()
+                if conn is None:
+                    return
+                need_reset = False
+                try:
+                    row = conn.execute("SELECT 1 FROM rag_chunks_fts WHERE doc_hash = ? LIMIT 1", (doc_hash,)).fetchone()
+                    if row is not None:
+                        self._fts_synced_docs.add(doc_hash)
+                        return
+                    break
+                except sqlite3.DatabaseError as exc:
+                    low_e = str(exc).lower()
+                    if attempt == 0 and "locked" not in low_e and "busy" not in low_e:
+                        need_reset = True
+                    else:
+                        return
+                except Exception:
+                    return
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                if need_reset:
+                    self._reset_corrupt_fts_db()
+            self._fts_upsert_doc(doc_hash, chunks)
+
+    def _fts_delete_doc(self, doc_hash: str) -> None:
+        with self._lock:
+            self._fts_synced_docs.discard(doc_hash)
+            conn = self._connect_fts()
+            if conn is None:
+                return
+            need_reset = False
+            try:
+                with conn:
+                    conn.execute("DELETE FROM rag_chunks_fts WHERE doc_hash = ?", (doc_hash,))
+            except sqlite3.DatabaseError as exc:
+                low_e = str(exc).lower()
+                if "locked" not in low_e and "busy" not in low_e:
+                    need_reset = True
+            except Exception:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if need_reset:
+                self._reset_corrupt_fts_db()
+
+    def _fts_search_ranked(
+        self,
+        doc_hashes: list[str],
+        query: str,
+        limit: int = 40,
+    ) -> tuple[bool, list[tuple[str, float]]]:
+        """
+        Query SQLite FTS5 persistent BM25 index across `doc_hashes`.
+        Returns `(used_fts, [(chunk_id, positive_bm25_strength), ...])` ordered best-first.
+        """
+        clean_hashes = [h for h in doc_hashes if _DOC_HASH_RE.fullmatch(str(h or ""))]
+        tokens = list(dict.fromkeys(_tokenize_medical(query)))[:18]
+        if not clean_hashes or not tokens:
+            return False, []
+        match_expr = " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
+        placeholders = ",".join("?" for _ in clean_hashes)
+        with self._lock:
+            conn = self._connect_fts()
+            if conn is None:
+                return False, []
+            need_reset = False
+            try:
+                sql = (
+                    "SELECT chunk_id, bm25(rag_chunks_fts, 0.0, 0.0, 2.5, 1.0) AS score "
+                    f"FROM rag_chunks_fts WHERE doc_hash IN ({placeholders}) AND rag_chunks_fts MATCH ? "
+                    "ORDER BY score ASC LIMIT ?"
+                )
+                rows = conn.execute(sql, [*clean_hashes, match_expr, int(limit)]).fetchall()
+                ranked = [(str(cid), max(0.0, -float(sc))) for cid, sc in rows]
+                return True, ranked
+            except sqlite3.DatabaseError as exc:
+                low_e = str(exc).lower()
+                if "locked" not in low_e and "busy" not in low_e:
+                    need_reset = True
+                return False, []
+            except Exception:
+                return False, []
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if need_reset:
+                    self._reset_corrupt_fts_db()
+
+    def _get_query_embedding_cached(self, query: str, embed_model: str, expected_dim: int) -> list[float] | None:
+        norm_q = " ".join(str(query or "").split()).strip().lower()[:600]
+        if not norm_q:
+            return None
+        ckey = (str(embed_model), norm_q)
+        now = time.time()
+        with self._lock:
+            cached = self._query_embed_cache.get(ckey)
+            if cached and (now - cached[0]) < 900.0 and len(cached[1]) == expected_dim:
+                # Refresh timestamp for true LRU eviction
+                self._query_embed_cache[ckey] = (now, cached[1])
+                return cached[1]
+        try:
+            q_vecs = self.llm.embed_texts([query], model=embed_model, batch_size=1, timeout=12.0)
+            if q_vecs and len(q_vecs[0]) == expected_dim:
+                qv = q_vecs[0]
+                with self._lock:
+                    if len(self._query_embed_cache) >= 64:
+                        oldest_k = min(self._query_embed_cache, key=lambda k: self._query_embed_cache[k][0])
+                        self._query_embed_cache.pop(oldest_k, None)
+                    self._query_embed_cache[ckey] = (now, qv)
+                return qv
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _embed_family(model_name: str) -> str:
+        low = str(model_name or "").strip().lower()
+        if not low or low == "bm25_only":
+            return "bm25"
+        if low.startswith("gemini::") or "gemini-embedding" in low or "text-embedding-004" in low:
+            return "gemini"
+        return "other"
+
+    @staticmethod
+    def _validate_doc_hash(doc_hash: str) -> str:
+        clean = str(doc_hash or "").strip()
+        if not _DOC_HASH_RE.fullmatch(clean):
+            raise ValueError(f"Identificativo documento non valido: {clean[:32]!r}")
+        return clean
+
+    def _doc_folder(self, doc_hash: str) -> Path:
+        clean = self._validate_doc_hash(doc_hash)
+        folder = (self.cache_dir / f"{self.CACHE_VERSION}_{clean[:24]}").resolve()
+        base = self.cache_dir.resolve()
+        if not folder.is_relative_to(base) or folder == base:
+            raise ValueError("Percorso documento fuori dalla directory di cache consentita.")
+        return folder
+
+    def is_cached(self, doc_hash: str) -> bool:
+        try:
+            clean = self._validate_doc_hash(doc_hash)
+            folder = self._doc_folder(clean)
+        except ValueError:
+            return False
+        with self._lock:
+            if clean in self._mem_store:
+                return True
+            return (folder / "meta.json").is_file() and (folder / "chunks.json").is_file()
+
+    def get_cache_size_info(self) -> tuple[int, str]:
+        with self._lock:
+            sz = get_directory_size_bytes(self.cache_dir)
+            return sz, format_bytes_human(sz)
+
+    def list_cached_documents(self) -> list[dict[str, Any]]:
+        docs: list[dict[str, Any]] = []
+        with self._lock:
+            if not self.cache_dir.exists():
+                return docs
+            prefix = f"{self.CACHE_VERSION}_"
+            for sub in sorted(self.cache_dir.iterdir()):
+                meta_path = sub / "meta.json"
+                if sub.is_dir() and sub.name.startswith(prefix) and meta_path.is_file():
+                    try:
+                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                        if meta.get("cache_version") != self.CACHE_VERSION:
+                            continue
+                        dh = self._validate_doc_hash(str(meta.get("doc_hash") or ""))
+                        if sub.name != f"{prefix}{dh[:24]}":
+                            continue
+                        f_bytes = get_directory_size_bytes(sub)
+                        meta["cache_size_bytes"] = f_bytes
+                        meta["cache_size_human"] = format_bytes_human(f_bytes)
+                        docs.append(meta)
+                    except Exception:
+                        continue
+            docs.sort(key=lambda d: float(d.get("indexed_at", 0) or 0), reverse=True)
+            return docs
+
+    def delete_cached_document(self, doc_hash: str) -> None:
+        try:
+            clean = self._validate_doc_hash(doc_hash)
+            folder = self._doc_folder(clean)
+        except ValueError:
+            return
+        with self._lock:
+            self._mem_store.pop(clean, None)
+            self._fts_delete_doc(clean)
+            if folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def clear_local_cache(self) -> None:
+        with self._lock:
+            self._mem_store.clear()
+            self._query_embed_cache.clear()
+            self._fts_synced_docs.clear()
+            self._fts_available = None
+            if self.cache_dir.exists():
+                shutil.rmtree(self.cache_dir, ignore_errors=True)
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def load_document_from_cache(self, doc_hash: str) -> tuple[dict[str, Any], list[DocumentChunk], list[list[float]]]:
+        clean = self._validate_doc_hash(doc_hash)
+        folder = self._doc_folder(clean)
+        with self._lock:
+            if clean in self._mem_store:
+                return self._mem_store[clean]
+            meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+            raw_chunks = json.loads((folder / "chunks.json").read_text(encoding="utf-8"))
+            chunks = [DocumentChunk(**c) for c in raw_chunks if isinstance(c, dict)]
+            dim = int(meta.get("embed_dim", 0) or 0)
+            embeddings = _load_embeddings_bin(folder / "embeddings.bin", len(chunks), dim) if dim > 0 else []
+            if len(self._mem_store) >= 8:
+                oldest_k = next(iter(self._mem_store))
+                self._mem_store.pop(oldest_k, None)
+            self._mem_store[clean] = (meta, chunks, embeddings)
+            return meta, chunks, embeddings
+
+    def index_file(
+        self,
+        filename: str,
+        file_bytes: bytes,
+        embed_model: str = "gemini::gemini-embedding-001",
+        status_callback: Optional[Callable[[float, str], None]] = None,
+    ) -> dict[str, Any]:
+        doc_hash = compute_bytes_hash(file_bytes)
+        if self.is_cached(doc_hash):
+            try:
+                meta, chunks, _vecs = self.load_document_from_cache(doc_hash)
+                # Upgrade a previously offline BM25-only document to semantic embeddings when requested & available
+                if (
+                    int(meta.get("embed_dim", 0) or 0) == 0
+                    and embed_model
+                    and embed_model != "bm25_only"
+                    and getattr(self.llm, "has_gemini_key", False)
+                    and chunks
+                ):
+                    texts_up = [f"Argomento: {c.chapter_hint}\n{c.text}" if c.chapter_hint else c.text for c in chunks]
+                    try:
+                        new_vecs = self.llm.embed_texts(texts_up, model=embed_model, batch_size=24)
+                        if len(new_vecs) == len(chunks):
+                            folder = self._doc_folder(doc_hash)
+                            with self._lock:
+                                if (folder / "chunks.json").is_file():
+                                    new_dim = _save_embeddings_bin(folder / "embeddings.bin", new_vecs)
+                                    meta_up = dict(meta)
+                                    meta_up["embed_model"] = embed_model
+                                    meta_up["embed_dim"] = new_dim
+                                    atomic_write_text(folder / "meta.json", json.dumps(meta_up, ensure_ascii=False, indent=2))
+                                    self._mem_store[doc_hash] = (meta_up, chunks, new_vecs)
+                                    meta = meta_up
+                    except Exception:
+                        pass
+                if status_callback:
+                    status_callback(1.0, f"Documento già indicizzato in cache: {filename}")
+                return meta
+            except Exception:
+                # Corrupt cache entry -> delete and re-index cleanly
+                self.delete_cached_document(doc_hash)
+
+        if status_callback:
+            status_callback(0.05, f"Lettura pagine da {filename}...")
+
+        def _on_parse(done_p: int, tot_p: int) -> None:
+            if status_callback:
+                status_callback(
+                    0.05 + 0.20 * (done_p / max(tot_p, 1)),
+                    f"Estrazione {filename}: pag. {done_p}/{tot_p}...",
+                )
+
+        parsed = parse_document(filename, file_bytes, progress_callback=_on_parse)
+        chunks = chunk_parsed_document(parsed)
+        if not chunks:
+            raise ValueError(
+                f"Il file '{filename}' non contiene testo estraibile sufficiente "
+                "(potrebbe essere un PDF scansionato privo di OCR)."
+            )
+
+        texts_for_embed = [f"Argomento: {c.chapter_hint}\n{c.text}" if c.chapter_hint else c.text for c in chunks]
+        embeddings: list[list[float]] = []
+        used_embed_model = "bm25_only"
+
+        if embed_model and embed_model != "bm25_only":
+            try:
+                def _on_emb(done_c: int, tot_c: int) -> None:
+                    if status_callback:
+                        status_callback(
+                            0.28 + 0.68 * (done_c / max(tot_c, 1)),
+                            f"Indicizzazione semantica di {filename}: sezione {done_c}/{tot_c}...",
+                        )
+
+                embeddings = self.llm.embed_texts(
+                    texts_for_embed,
+                    model=embed_model,
+                    batch_size=24,
+                    progress_callback=_on_emb,
+                )
+                if len(embeddings) == len(chunks):
+                    used_embed_model = embed_model
+                else:
+                    embeddings = []
+            except Exception:
+                embeddings = []
+                used_embed_model = "bm25_only"
+
+        folder = self._doc_folder(doc_hash)
+        with self._lock:
+            folder.mkdir(parents=True, exist_ok=True)
+            embed_dim = _save_embeddings_bin(folder / "embeddings.bin", embeddings) if embeddings else 0
+
+            meta: dict[str, Any] = {
+                "cache_version": self.CACHE_VERSION,
+                "doc_hash": doc_hash,
+                "filename": filename,
+                "total_pages": parsed.total_pages,
+                "num_chunks": len(chunks),
+                "chapters": parsed.chapters,
+                "embed_model": used_embed_model,
+                "embed_dim": embed_dim,
+                "indexed_at": time.time(),
+            }
+            atomic_write_text(folder / "chunks.json", json.dumps([asdict(c) for c in chunks], ensure_ascii=False))
+            atomic_write_text(folder / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+            if len(self._mem_store) >= 8 and doc_hash not in self._mem_store:
+                oldest_k = next(iter(self._mem_store))
+                self._mem_store.pop(oldest_k, None)
+            self._mem_store[doc_hash] = (meta, chunks, embeddings)
+            self._fts_upsert_doc(doc_hash, chunks)
+
+        if status_callback:
+            mode_note = f"ricerca semantica ({used_embed_model})" if embed_dim > 0 else "ricerca per parole chiave"
+            status_callback(1.0, f"Indicizzato {filename} ({len(chunks)} sezioni, {mode_note}).")
+        return meta
+
+    @staticmethod
+    def _compute_bm25_details(
+        query: str,
+        chunks: list[DocumentChunk],
+        k1: float = 1.5,
+        b: float = 0.75,
+    ) -> tuple[list[float], list[float], list[int], int]:
+        """Return (normalized_scores, raw_scores, matched_unique_counts, unique_query_len)."""
+        q_tokens = _tokenize_medical(query)
+        unique_q = list(dict.fromkeys(q_tokens))
+        n_docs = len(chunks)
+        if not unique_q or n_docs == 0:
+            return [0.0] * n_docs, [0.0] * n_docs, [0] * n_docs, 0
+
+        doc_tokens_list: list[list[str]] = []
+        df_counter: Counter[str] = Counter()
+        for ch in chunks:
+            toks = _tokenize_medical(f"{ch.chapter_hint} {ch.chapter_hint} {ch.text}")
+            doc_tokens_list.append(toks)
+            for ut in set(toks):
+                df_counter[ut] += 1
+
+        avgdl = sum(len(t) for t in doc_tokens_list) / max(n_docs, 1)
+        raw_scores: list[float] = [0.0] * n_docs
+        matched_counts: list[int] = [0] * n_docs
+        for idx, toks in enumerate(doc_tokens_list):
+            if not toks:
+                continue
+            tf = Counter(toks)
+            dl = len(toks)
+            s = 0.0
+            m_cnt = 0
+            for qt in unique_q:
+                f = tf.get(qt, 0)
+                if f == 0:
+                    continue
+                m_cnt += 1
+                df = df_counter.get(qt, 0)
+                idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+                denom = f + k1 * (1.0 - b + b * (dl / max(avgdl, 1.0)))
+                s += idf * ((f * (k1 + 1.0)) / denom)
+            raw_scores[idx] = s
+            matched_counts[idx] = m_cnt
+
+        max_s = max(raw_scores) if raw_scores else 0.0
+        norm_scores = [s / max_s for s in raw_scores] if max_s > 0 else [0.0] * n_docs
+        return norm_scores, raw_scores, matched_counts, len(unique_q)
+
+    def retrieve_matching_chunks(
+        self,
+        doc_hashes: list[str],
+        query: str,
+        embed_model: str = "gemini::gemini-embedding-001",
+        top_k: int = 4,
+        strict_threshold: bool = True,
+    ) -> list[DocumentChunk]:
+        all_chunks: list[DocumentChunk] = []
+        chunk_vecs: list[list[float] | None] = []
+        chunk_idx_by_id: dict[str, int] = {}
+        valid_hashes: list[str] = []
+        active_fam = self._embed_family(embed_model)
+        expected_dim: int | None = None
+
+        for h in dict.fromkeys(doc_hashes):
+            if not self.is_cached(h):
+                continue
+            try:
+                meta, chunks, vecs = self.load_document_from_cache(h)
+            except Exception:
+                continue
+            clean_h = str(meta.get("doc_hash") or h)
+            valid_hashes.append(clean_h)
+            self._fts_ensure_doc_indexed(clean_h, chunks)
+            doc_fam = self._embed_family(str(meta.get("embed_model", "bm25_only")))
+            has_matching_vecs = (
+                active_fam != "bm25"
+                and doc_fam == active_fam
+                and bool(vecs)
+                and len(vecs) == len(chunks)
+            )
+            if has_matching_vecs:
+                dim = len(vecs[0])
+                if expected_dim is None:
+                    expected_dim = dim
+                elif dim != expected_dim:
+                    has_matching_vecs = False
+            for idx_c, ch in enumerate(chunks):
+                pos = len(all_chunks)
+                all_chunks.append(ch)
+                chunk_vecs.append(vecs[idx_c] if has_matching_vecs else None)
+                chunk_idx_by_id[ch.chunk_id] = pos
+
+        if not all_chunks or not query.strip():
+            return []
+
+        # 1. Persistent SQLite FTS5 BM25 lexical ranking (with transparent pure-Python BM25 fallback)
+        used_fts, fts_hits = self._fts_search_ranked(valid_hashes, query, limit=max(40, top_k * 10))
+        lex_rank: dict[int, int] = {}
+        lex_strength: dict[int, float] = {}
+        unique_q = list(dict.fromkeys(_tokenize_medical(query)))
+        n_uq = len(unique_q)
+
+        if used_fts:
+            for r_pos, (cid, strength) in enumerate(fts_hits, start=1):
+                c_idx = chunk_idx_by_id.get(cid)
+                if c_idx is not None:
+                    lex_rank[c_idx] = r_pos
+                    lex_strength[c_idx] = strength
+        else:
+            bm25_norm, bm25_raw, _matched_cnt, _n = self._compute_bm25_details(query, all_chunks)
+            lex_sorted = [i for i in sorted(range(len(all_chunks)), key=lambda k: bm25_raw[k], reverse=True) if bm25_raw[i] > 0.0]
+            for r_pos, c_idx in enumerate(lex_sorted, start=1):
+                lex_rank[c_idx] = r_pos
+                lex_strength[c_idx] = bm25_raw[c_idx]
+
+        # 2. Cached Gemini dense semantic embedding ranking (per-chunk eligible)
+        dense_scores: list[float | None] = [None] * len(all_chunks)
+        sem_rank: dict[int, int] = {}
+        if expected_dim and any(v is not None for v in chunk_vecs):
+            qv = self._get_query_embedding_cached(query, embed_model, expected_dim)
+            if qv is not None:
+                sem_pairs: list[tuple[float, int]] = []
+                for i, cv in enumerate(chunk_vecs):
+                    if cv is not None:
+                        sc = _dot(cv, qv)
+                        dense_scores[i] = sc
+                        sem_pairs.append((sc, i))
+                sem_pairs.sort(key=lambda x: x[0], reverse=True)
+                for r_pos, (_sc, c_idx) in enumerate(sem_pairs, start=1):
+                    sem_rank[c_idx] = r_pos
+
+        # 3. Reciprocal Rank Fusion (RRF: k = 60)
+        rrf_k = 60.0
+        candidates = set(lex_rank.keys()) | set(sem_rank.keys())
+        if not candidates:
+            return []
+
+        def _rrf_score(idx: int) -> float:
+            s = 0.0
+            if idx in lex_rank:
+                s += 1.0 / (rrf_k + lex_rank[idx])
+            if idx in sem_rank:
+                s += 1.25 / (rrf_k + sem_rank[idx])
+            return s
+
+        def _lexical_coverage_ok(idx: int) -> bool:
+            if idx not in lex_rank:
+                return False
+            ch = all_chunks[idx]
+            ch_toks = set(_tokenize_medical(f"{ch.chapter_hint} {ch.text}"))
+            matched_u = sum(1 for qt in unique_q if qt in ch_toks)
+            if matched_u <= 0:
+                return False
+            cov = matched_u / max(n_uq, 1)
+            return cov >= 0.25 or matched_u >= 2
+
+        ranked = sorted(candidates, key=lambda i: (_rrf_score(i), dense_scores[i] or 0.0, lex_strength.get(i, 0.0)), reverse=True)
+        best: list[int] = []
+        for i in ranked:
+            if len(best) >= top_k:
+                break
+            ds = dense_scores[i]
+            if strict_threshold:
+                if ds is not None:
+                    if ds >= 0.54 or (i in lex_rank and _lexical_coverage_ok(i)):
+                        best.append(i)
+                elif i in lex_rank and _lexical_coverage_ok(i):
+                    best.append(i)
+            else:
+                if ds is not None:
+                    if ds >= 0.35 or i in lex_rank:
+                        best.append(i)
+                elif i in lex_rank:
+                    best.append(i)
+
+        matched = [all_chunks[i] for i in best]
+        matched.sort(key=lambda c: (c.source_file, c.page_start, c.chunk_id))
+        return matched
