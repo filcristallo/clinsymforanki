@@ -278,7 +278,7 @@ console.log(appHtml);
             dark_pal.color.return_value = dark_col
             fake_app = MagicMock()
             fake_app.palette.return_value = dark_pal
-            fake_qapp_cls = types.SimpleNamespace(instance=staticmethod(lambda: fake_app))
+            fake_qapp_cls = types.SimpleNamespace(instance=lambda: fake_app)
             fake_aqt.qt.QApplication = fake_qapp_cls
 
             # Explicit Anki Light Mode (night_mode=False) MUST win over dark OS palette
