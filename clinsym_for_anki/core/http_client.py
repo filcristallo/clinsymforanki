@@ -33,11 +33,23 @@ except ImportError:  # pragma: no cover
 
 DEFAULT_MAX_BYTES = 15 * 1024 * 1024  # 15 MB hard ceiling per HTTP response
 _KEY_PARAM_RE = re.compile(r"([?&](?:key|api_key|apikey|token)=)([^&\s'\"]+)", re.IGNORECASE)
-_GEMINI_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b")
+_GEMINI_KEY_RE = re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z\-_]{20,}")
 _HEADER_SECRET_RE = re.compile(
     r"((?:x-goog-api-key|authorization)['\"]?\s*[:=]\s*['\"]?(?:bearer\s+)?)([^\s'\",;\}]+)",
     re.IGNORECASE,
 )
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def _validate_headers(headers: dict[str, str]) -> None:
+    """Reject control characters (CR/LF/NUL) in HTTP header names or values without leaking secrets."""
+    for hk, hv in headers.items():
+        k_str = str(hk)
+        v_str = str(hv)
+        if not k_str or not _HEADER_NAME_RE.fullmatch(k_str):
+            raise ValueError("Invalid control character in HTTP header.")
+        if any(ch in v_str for ch in ("\r", "\n", "\x00")):
+            raise ValueError("Invalid control character in HTTP header.")
 
 
 def redact_secrets(text: str, secrets: tuple[str, ...] = ()) -> str:
@@ -46,10 +58,16 @@ def redact_secrets(text: str, secrets: tuple[str, ...] = ()) -> str:
     out = _KEY_PARAM_RE.sub(r"\1[REDACTED]", out)
     out = _HEADER_SECRET_RE.sub(r"\1[REDACTED]", out)
     out = _GEMINI_KEY_RE.sub("[REDACTED]", out)
+    needles: set[str] = set()
     for sec in secrets:
-        s = str(sec or "").strip()
-        if len(s) >= 6 and s in out:
-            out = out.replace(s, "[REDACTED]")
+        raw_s = str(sec or "")
+        s = raw_s.strip()
+        for cand in (raw_s, s, repr(raw_s)[1:-1], repr(s)[1:-1]):
+            if len(cand) >= 6:
+                needles.add(cand)
+    for needle in sorted(needles, key=len, reverse=True):
+        if needle in out:
+            out = out.replace(needle, "[REDACTED]")
     return out
 
 
@@ -167,6 +185,7 @@ class HttpSession:
         self.headers: dict[str, str] = dict(default_headers or {})
         self._tls = threading.local()
         self._created_sessions: list[Any] = []
+        self._closed = False
         self._ssl_ctx: ssl.SSLContext | None = None
         self._ca_bundle: str | bool = True
         if _certifi is not None:
@@ -224,12 +243,23 @@ class HttpSession:
                 ]
 
     def close(self) -> None:
+        dead_sessions: list[Any] = []
         with self._headers_lock:
-            sessions = list(self._created_sessions)
-            self._created_sessions.clear()
-        self._tls.session = None
-        for entry in sessions:
-            s = entry[1] if isinstance(entry, tuple) and len(entry) == 2 else entry
+            self._closed = True
+            alive_entries: list[Any] = []
+            for entry in self._created_sessions:
+                if isinstance(entry, tuple) and len(entry) == 2:
+                    t_ref, old_s = entry
+                    t_obj = t_ref()
+                    if t_obj is not None and t_obj.is_alive():
+                        alive_entries.append(entry)
+                    else:
+                        dead_sessions.append(old_s)
+                else:
+                    dead_sessions.append(entry)
+            self._created_sessions = alive_entries
+        self.close_current_thread_session()
+        for s in dead_sessions:
             try:
                 s.close()
             except Exception:
@@ -253,12 +283,19 @@ class HttpSession:
         require_https: bool = False,
         allowed_hosts: tuple[str, ...] | None = None,
         allow_redirects: bool = True,
+        stop_event: threading.Event | None = None,
     ) -> HttpResponse:
+        def _check_cancelled() -> None:
+            if self._closed or (stop_event is not None and stop_event.is_set()):
+                raise HttpConnectionError("HTTP request cancelled.")
+
+        _check_cancelled()
         clean_url = validate_http_url(url, require_https=require_https, allowed_hosts=allowed_hosts)
         with self._headers_lock:
             merged_headers = dict(self.headers)
         if headers:
             merged_headers.update(headers)
+        _validate_headers(merged_headers)
         byte_cap = max(1024, int(max_bytes or DEFAULT_MAX_BYTES))
 
         req_sess = self._get_thread_session()
@@ -273,6 +310,7 @@ class HttpSession:
                 cur_headers = dict(merged_headers)
                 max_hops = 5 if allow_redirects else 0
                 for _hop in range(max_hops + 1):
+                    _check_cancelled()
                     rem_hop = deadline - time.monotonic()
                     if rem_hop <= 0.3:
                         raise HttpConnectionError("HTTP request deadline exceeded.")
@@ -316,6 +354,7 @@ class HttpSession:
                         chunks: list[bytes] = []
                         total = 0
                         for chunk in resp.iter_content(chunk_size=65536):
+                            _check_cancelled()
                             if time.monotonic() > deadline:
                                 raise HttpConnectionError("HTTP response stream timeout exceeded.")
                             if not chunk:
@@ -337,6 +376,9 @@ class HttpSession:
                 raise HttpConnectionError(redact_secrets(str(exc))) from exc
             except Exception as exc:
                 raise RuntimeError(redact_secrets(str(exc))) from exc
+            finally:
+                if self._closed:
+                    self.close_current_thread_session()
 
         # Pure-stdlib urllib fallback
         full_url = clean_url
@@ -395,11 +437,13 @@ class HttpSession:
 
                 opener = build_opener(_ValidatedRedirect(), HTTPSHandler(context=self._get_ssl_ctx()))
 
+            _check_cancelled()
             ctx_resp = opener.open(req, timeout=t_val)
             with ctx_resp as resp:
                 chunks_u: list[bytes] = []
                 total_u = 0
                 while True:
+                    _check_cancelled()
                     if time.monotonic() > deadline:
                         raise HttpConnectionError("HTTP response stream timeout exceeded.")
                     block = resp.read(65536)
@@ -458,6 +502,7 @@ class HttpSession:
         require_https: bool = False,
         allowed_hosts: tuple[str, ...] | None = None,
         allow_redirects: bool = True,
+        stop_event: threading.Event | None = None,
     ) -> HttpResponse:
         return self.request(
             "GET",
@@ -469,6 +514,7 @@ class HttpSession:
             require_https=require_https,
             allowed_hosts=allowed_hosts,
             allow_redirects=allow_redirects,
+            stop_event=stop_event,
         )
 
     def post(
@@ -482,6 +528,7 @@ class HttpSession:
         require_https: bool = False,
         allowed_hosts: tuple[str, ...] | None = None,
         allow_redirects: bool = True,
+        stop_event: threading.Event | None = None,
     ) -> HttpResponse:
         return self.request(
             "POST",
@@ -494,4 +541,5 @@ class HttpSession:
             require_https=require_https,
             allowed_hosts=allowed_hosts,
             allow_redirects=allow_redirects,
+            stop_event=stop_event,
         )

@@ -12,15 +12,20 @@ from dataclasses import dataclass, field
 import base64
 import hashlib
 import io
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 from typing import Any, Callable, Optional
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+
+from .i18n import DEFAULT_LANGUAGE, tr
 
 
 BOILERPLATE_TITLES = {
@@ -64,6 +69,17 @@ MAX_PDF_STREAM_BYTES = 2 * 1024 * 1024  # 2 MB cap per decompressed PDF stream
 MAX_TOTAL_PDF_DECOMPRESSED_BYTES = 48 * 1024 * 1024  # 48 MB aggregate RAM cap across all streams
 MAX_PDF_PAGES = 3000
 MAX_EXTRACTED_CHARS = 20_000_000
+MAX_PDF_CMAP_HEX_LEN = 64
+MAX_PDF_CMAP_GLYPH_CHARS = 16
+
+
+class ParsingCancelledError(RuntimeError):
+    """Raised when document parsing is cancelled via stop_event."""
+
+
+def _check_parse_stop(stop_event: Optional[threading.Event]) -> None:
+    if stop_event is not None and stop_event.is_set():
+        raise ParsingCancelledError("Document parsing cancelled.")
 
 
 def compute_bytes_hash(data: bytes) -> str:
@@ -275,6 +291,76 @@ def _iter_bytes_blocks(data: bytes, start_tok: bytes, end_tok: bytes) -> list[by
     return out
 
 
+_CMAP_PAIR_RE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>")
+_CMAP_RANGE_RE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]+)\])")
+
+
+def _parse_single_tounicode_cmap(st: bytes) -> tuple[dict[bytes, str], dict[bytes, str]]:
+    cmap_2: dict[bytes, str] = {}
+    cmap_1: dict[bytes, str] = {}
+    if b"begincmap" not in st and b"beginbfchar" not in st and b"beginbfrange" not in st:
+        return cmap_2, cmap_1
+    for block in _iter_bytes_blocks(st, b"beginbfchar", b"endbfchar"):
+        for pm in _CMAP_PAIR_RE.finditer(block):
+            src_h, dst_h = pm.group(1), pm.group(2)
+            if len(src_h) > 4 or len(dst_h) > MAX_PDF_CMAP_HEX_LEN:
+                continue
+            if len(src_h) % 2 == 1:
+                src_h = b"0" + src_h
+            src_b = bytes.fromhex(src_h.decode("ascii"))
+            dst_s = _hex_to_unicode(dst_h)
+            if dst_s and len(dst_s) <= MAX_PDF_CMAP_GLYPH_CHARS and not any(0xD800 <= ord(c) <= 0xDFFF for c in dst_s):
+                if len(src_b) == 2:
+                    cmap_2.setdefault(src_b, dst_s)
+                elif len(src_b) == 1:
+                    cmap_1.setdefault(src_b, dst_s)
+    for block in _iter_bytes_blocks(st, b"beginbfrange", b"endbfrange"):
+        for rm in _CMAP_RANGE_RE.finditer(block):
+            lo_h, hi_h, start_dst, arr_dst = rm.group(1), rm.group(2), rm.group(3), rm.group(4)
+            if len(lo_h) > 4 or len(hi_h) > 4:
+                continue
+            lo_v = int(lo_h, 16)
+            hi_v = int(hi_h, 16)
+            if hi_v < lo_v or (hi_v - lo_v) > 512:
+                continue
+            byte_len = max(1, (max(len(lo_h), len(hi_h)) + 1) // 2)
+            if byte_len > 2:
+                continue
+            max_code = (1 << (8 * byte_len)) - 1
+            if start_dst is not None:
+                if len(start_dst) > MAX_PDF_CMAP_HEX_LEN:
+                    continue
+                base_cp = int(start_dst, 16)
+                for offset in range(hi_v - lo_v + 1):
+                    val = lo_v + offset
+                    if val > max_code:
+                        break
+                    code_b = val.to_bytes(byte_len, "big")
+                    cp = base_cp + offset
+                    if 0x20 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
+                        ch = chr(cp)
+                        if byte_len == 2:
+                            cmap_2.setdefault(code_b, ch)
+                        elif byte_len == 1:
+                            cmap_1.setdefault(code_b, ch)
+            elif arr_dst is not None:
+                dst_items = re.findall(rb"<([0-9A-Fa-f]+)>", arr_dst)
+                for offset, dh in enumerate(dst_items[: hi_v - lo_v + 1]):
+                    if len(dh) > MAX_PDF_CMAP_HEX_LEN:
+                        continue
+                    val = lo_v + offset
+                    if val > max_code:
+                        break
+                    code_b = val.to_bytes(byte_len, "big")
+                    ch = _hex_to_unicode(dh)
+                    if ch and len(ch) <= MAX_PDF_CMAP_GLYPH_CHARS and not any(0xD800 <= ord(c) <= 0xDFFF for c in ch):
+                        if byte_len == 2:
+                            cmap_2.setdefault(code_b, ch)
+                        elif byte_len == 1:
+                            cmap_1.setdefault(code_b, ch)
+    return cmap_2, cmap_1
+
+
 def _extract_pdf_tounicode_cmaps(decoded_streams: list[bytes]) -> tuple[dict[bytes, str], dict[bytes, str]]:
     """
     Parse `/ToUnicode` CMap tables (`beginbfchar`/`beginbfrange`) across all PDF streams in O(N) time.
@@ -282,66 +368,102 @@ def _extract_pdf_tounicode_cmaps(decoded_streams: list[bytes]) -> tuple[dict[byt
     """
     cmap_2: dict[bytes, str] = {}
     cmap_1: dict[bytes, str] = {}
-    pair_re = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>")
-    range_re = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]+)\])")
-
     for st in decoded_streams:
-        if b"begincmap" not in st and b"beginbfchar" not in st and b"beginbfrange" not in st:
-            continue
-        for block in _iter_bytes_blocks(st, b"beginbfchar", b"endbfchar"):
-            for pm in pair_re.finditer(block):
-                src_h, dst_h = pm.group(1), pm.group(2)
-                if len(src_h) % 2 == 1:
-                    src_h = b"0" + src_h
-                src_b = bytes.fromhex(src_h.decode("ascii"))
-                dst_s = _hex_to_unicode(dst_h)
-                if dst_s and not any(0xD800 <= ord(c) <= 0xDFFF for c in dst_s):
-                    if len(src_b) == 2:
-                        cmap_2.setdefault(src_b, dst_s)
-                    elif len(src_b) == 1:
-                        cmap_1.setdefault(src_b, dst_s)
-        for block in _iter_bytes_blocks(st, b"beginbfrange", b"endbfrange"):
-            for rm in range_re.finditer(block):
-                lo_h, hi_h, start_dst, arr_dst = rm.group(1), rm.group(2), rm.group(3), rm.group(4)
-                lo_v = int(lo_h, 16)
-                hi_v = int(hi_h, 16)
-                if hi_v < lo_v or (hi_v - lo_v) > 512:
-                    continue
-                byte_len = max(1, (max(len(lo_h), len(hi_h)) + 1) // 2)
-                if byte_len > 2:
-                    continue
-                max_code = (1 << (8 * byte_len)) - 1
-                if start_dst is not None:
-                    base_cp = int(start_dst, 16)
-                    for offset in range(hi_v - lo_v + 1):
-                        val = lo_v + offset
-                        if val > max_code:
-                            break
-                        code_b = val.to_bytes(byte_len, "big")
-                        cp = base_cp + offset
-                        if 0x20 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
-                            ch = chr(cp)
-                            if byte_len == 2:
-                                cmap_2.setdefault(code_b, ch)
-                            elif byte_len == 1:
-                                cmap_1.setdefault(code_b, ch)
-                elif arr_dst is not None:
-                    dst_items = re.findall(rb"<([0-9A-Fa-f]+)>", arr_dst)
-                    for offset, dh in enumerate(dst_items[: hi_v - lo_v + 1]):
-                        val = lo_v + offset
-                        if val > max_code:
-                            break
-                        code_b = val.to_bytes(byte_len, "big")
-                        ch = _hex_to_unicode(dh)
-                        if ch and not any(0xD800 <= ord(c) <= 0xDFFF for c in ch):
-                            if byte_len == 2:
-                                cmap_2.setdefault(code_b, ch)
-                            elif byte_len == 1:
-                                cmap_1.setdefault(code_b, ch)
+        c2, c1 = _parse_single_tounicode_cmap(st)
+        for k, v in c2.items():
+            cmap_2.setdefault(k, v)
+        for k, v in c1.items():
+            cmap_1.setdefault(k, v)
     return cmap_2, cmap_1
 
 
-def _decode_pdf_hex_string(hex_bytes: bytes, cmap_2: dict[bytes, str], cmap_1: dict[bytes, str]) -> str:
+def _extract_pdf_font_cmaps(file_bytes: bytes) -> dict[bytes, tuple[dict[bytes, str], dict[bytes, str]]]:
+    """
+    Map PDF font resource names (e.g. `b'F1'`, `b'F2'`) to their isolated `/ToUnicode` CMap tables
+    so subsetted multi-font PDFs do not suffer glyph collisions across fonts.
+    """
+    font_obj_to_tu: dict[int, int] = {}
+    obj_spans: dict[int, tuple[int, int]] = {}
+    ref_candidates: list[tuple[bytes, int]] = []
+
+    obj_re = re.compile(rb"(?<![0-9])(\d+)\s+\d+\s+obj\b")
+    tu_re = re.compile(rb"/ToUnicode\s+(\d+)\s+\d+\s+R\b")
+    name_ref_re = re.compile(rb"/([A-Za-z0-9_.\-+]+)\s+(\d+)\s+\d+\s+R\b")
+
+    for m in obj_re.finditer(file_bytes):
+        obj_num = int(m.group(1))
+        body_start = m.end()
+        end_idx = file_bytes.find(b"endobj", body_start)
+        if end_idx == -1:
+            break
+        obj_spans[obj_num] = (body_start, end_idx)
+        st_idx = file_bytes.find(b"stream", body_start, end_idx)
+        dict_part = file_bytes[body_start : (st_idx if st_idx != -1 else end_idx)]
+        m_tu = tu_re.search(dict_part)
+        if m_tu:
+            font_obj_to_tu[obj_num] = int(m_tu.group(1))
+        if b"/Font" in dict_part or b"/F" in dict_part:
+            for nm in name_ref_re.finditer(dict_part):
+                ref_candidates.append((nm.group(1), int(nm.group(2))))
+
+    if not font_obj_to_tu:
+        return {}
+
+    tu_cache: dict[int, tuple[dict[bytes, str], dict[bytes, str]]] = {}
+    font_cmaps: dict[bytes, tuple[dict[bytes, str], dict[bytes, str]]] = {}
+    for font_name, target_obj in ref_candidates:
+        tu_obj = font_obj_to_tu.get(target_obj)
+        if tu_obj is None:
+            continue
+        if tu_obj not in tu_cache:
+            span = obj_spans.get(tu_obj)
+            if span is None:
+                continue
+            b_start, b_end = span
+            s_idx = file_bytes.find(b"stream", b_start, b_end)
+            if s_idx == -1:
+                continue
+            cur = s_idx + 6
+            while cur < b_end and file_bytes[cur] in (32, 9):
+                cur += 1
+            if file_bytes[cur : cur + 2] == b"\r\n":
+                st_start = cur + 2
+            elif cur < b_end and file_bytes[cur] in (10, 13):
+                st_start = cur + 1
+            else:
+                continue
+            e_idx = file_bytes.find(b"endstream", st_start, b_end)
+            if e_idx == -1:
+                continue
+            st_end = e_idx
+            if st_end >= st_start + 2 and file_bytes[st_end - 2 : st_end] == b"\r\n":
+                st_end -= 2
+            elif st_end >= st_start + 1 and file_bytes[st_end - 1] in (10, 13):
+                st_end -= 1
+            raw_st = file_bytes[st_start:st_end]
+            if len(raw_st) > MAX_PDF_STREAM_BYTES * 2:
+                continue
+            hdr = file_bytes[b_start:s_idx]
+            dec = _decompress_pdf_stream(hdr, raw_st)
+            if not dec:
+                continue
+            c2, c1 = _parse_single_tounicode_cmap(dec)
+            if c2 or c1:
+                tu_cache[tu_obj] = (c2, c1)
+        if tu_obj in tu_cache:
+            font_cmaps[font_name] = tu_cache[tu_obj]
+    return font_cmaps
+
+
+def _decode_pdf_hex_string(
+    hex_bytes: bytes,
+    cmap_2: dict[bytes, str],
+    cmap_1: dict[bytes, str],
+    max_chars: int = MAX_EXTRACTED_CHARS,
+) -> str:
+    budget = max(0, int(max_chars))
+    if budget <= 0:
+        return ""
     clean = re.sub(rb"[^0-9A-Fa-f]", b"", hex_bytes)
     if not clean:
         return ""
@@ -349,24 +471,50 @@ def _decode_pdf_hex_string(hex_bytes: bytes, cmap_2: dict[bytes, str], cmap_1: d
         clean += b"0"
     raw = bytes.fromhex(clean.decode("ascii"))
     if raw.startswith(b"\xfe\xff"):
-        return raw[2:].decode("utf-16-be", errors="ignore")
+        return raw[2 : 2 + budget * 2].decode("utf-16-be", errors="ignore")[:budget]
     if cmap_2 and len(raw) >= 2 and len(raw) % 2 == 0:
         out2: list[str] = []
+        acc2 = 0
         hits = 0
         for i in range(0, len(raw), 2):
+            if acc2 >= budget:
+                break
             pair = raw[i : i + 2]
             if pair in cmap_2:
-                out2.append(cmap_2[pair])
+                val = cmap_2[pair]
+                rem = budget - acc2
+                if len(val) > rem:
+                    val = val[:rem]
+                out2.append(val)
+                acc2 += len(val)
                 hits += 1
             elif pair[0] == 0 and 32 <= pair[1] <= 126:
                 out2.append(chr(pair[1]))
+                acc2 += 1
         if hits > 0:
             return "".join(out2)
     if cmap_1:
-        out1 = [cmap_1.get(raw[i : i + 1], chr(raw[i]) if 32 <= raw[i] <= 126 else "") for i in range(len(raw))]
-        if any(raw[i : i + 1] in cmap_1 for i in range(len(raw))):
+        out1: list[str] = []
+        acc1 = 0
+        hits1 = 0
+        for i in range(len(raw)):
+            if acc1 >= budget:
+                break
+            b1 = raw[i : i + 1]
+            if b1 in cmap_1:
+                val1 = cmap_1[b1]
+                rem1 = budget - acc1
+                if len(val1) > rem1:
+                    val1 = val1[:rem1]
+                out1.append(val1)
+                acc1 += len(val1)
+                hits1 += 1
+            elif 32 <= raw[i] <= 126:
+                out1.append(chr(raw[i]))
+                acc1 += 1
+        if hits1 > 0:
             return "".join(out1)
-    return raw.decode("cp1252", errors="ignore")
+    return raw[:budget].decode("cp1252", errors="ignore")[:budget]
 
 
 def _tokenize_pdf_bt_block(
@@ -374,17 +522,22 @@ def _tokenize_pdf_bt_block(
     cmap_2: dict[bytes, str],
     cmap_1: dict[bytes, str],
     start_idx: int = 0,
+    max_chars: int = MAX_EXTRACTED_CHARS,
+    font_cmaps: Optional[dict[bytes, tuple[dict[bytes, str], dict[bytes, str]]]] = None,
 ) -> tuple[list[str], int]:
     """
     Balanced-parenthesis PDF text-block tokenizer supporting nested parentheses in literal strings,
     brackets inside TJ literal strings (e.g. `[(Ref [12-16]) -200 (normal)] TJ`), hex strings,
-    kerning-aware word spacing, and context-aware `ET` termination (never truncated by `PET-TC`,
-    `DIABETE`, `METASTASI`, etc. inside literal strings!).
+    per-font CMap switching on `Tf`, kerning-aware word spacing, and context-aware `ET` termination.
     """
     n = len(block)
     i = max(0, int(start_idx))
+    budget = max(0, int(max_chars))
+    chars_used = 0
     operands: list[tuple[str, Any]] = []
     parts: list[str] = []
+    cur_cmap_2 = cmap_2
+    cur_cmap_1 = cmap_1
 
     def _read_literal(pos: int) -> tuple[bytes, int]:
         depth = 1
@@ -410,7 +563,7 @@ def _tokenize_pdf_bt_block(
             return block[pos + 1 :], n
         return block[pos + 1 : end], end + 1
 
-    while i < n:
+    while i < n and chars_used < budget:
         b = block[i]
         if b in (32, 9, 10, 13, 12, 0):
             i += 1
@@ -421,18 +574,29 @@ def _tokenize_pdf_bt_block(
             continue
         if b == 40:  # '(' literal string
             raw_lit, i = _read_literal(i)
-            operands.append(("str", _decode_pdf_literal(raw_lit)))
+            rem_b = max(0, budget - chars_used)
+            operands.append(("str", _decode_pdf_literal(raw_lit)[:rem_b]))
+            continue
+        if b == 47:  # '/' PDF name literal (e.g. /F1 for Tf font switch)
+            j = i + 1
+            while j < n and block[j] not in (32, 9, 10, 13, 12, 40, 41, 60, 62, 91, 93, 47, 37):
+                j += 1
+            operands.append(("name", block[i + 1 : j]))
+            i = j
             continue
         if b == 60:  # '<' hex string or '<<' dict
             if i + 1 < n and block[i + 1] == 60:
                 i += 2
                 continue
             raw_hex, i = _read_hex(i)
-            operands.append(("str", _decode_pdf_hex_string(raw_hex, cmap_2, cmap_1)))
+            rem_b = max(0, budget - chars_used)
+            operands.append(("str", _decode_pdf_hex_string(raw_hex, cur_cmap_2, cur_cmap_1, max_chars=rem_b)))
             continue
         if b == 91:  # '[' TJ array
             i += 1
             arr_items: list[tuple[str, Any]] = []
+            arr_chars = 0
+            arr_budget = max(0, budget - chars_used)
             while i < n:
                 cb = block[i]
                 if cb in (32, 9, 10, 13, 12, 0):
@@ -443,10 +607,18 @@ def _tokenize_pdf_bt_block(
                     break
                 if cb == 40:
                     rl, i = _read_literal(i)
-                    arr_items.append(("str", _decode_pdf_literal(rl)))
+                    rem_arr = max(0, arr_budget - arr_chars)
+                    if rem_arr > 0:
+                        lit_s = _decode_pdf_literal(rl)[:rem_arr]
+                        arr_items.append(("str", lit_s))
+                        arr_chars += len(lit_s)
                 elif cb == 60:
                     rh, i = _read_hex(i)
-                    arr_items.append(("str", _decode_pdf_hex_string(rh, cmap_2, cmap_1)))
+                    rem_arr = max(0, arr_budget - arr_chars)
+                    if rem_arr > 0:
+                        hex_s = _decode_pdf_hex_string(rh, cur_cmap_2, cur_cmap_1, max_chars=rem_arr)
+                        arr_items.append(("str", hex_s))
+                        arr_chars += len(hex_s)
                 else:
                     j = i
                     while j < n and block[j] not in (32, 9, 10, 13, 12, 93, 40, 60):
@@ -474,24 +646,49 @@ def _tokenize_pdf_bt_block(
             if operands and operands[-1][0] == "str":
                 txt_v = operands[-1][1]
                 if txt_v:
-                    parts.append(txt_v)
+                    rem_b = max(0, budget - chars_used)
+                    if len(txt_v) > rem_b:
+                        txt_v = txt_v[:rem_b]
+                    if txt_v:
+                        parts.append(txt_v)
+                        chars_used += len(txt_v)
             operands.clear()
         elif word == b"TJ":
             if operands and operands[-1][0] == "arr":
                 seg_out: list[str] = []
+                seg_len = 0
+                rem_b = max(0, budget - chars_used)
                 for kind, val in operands[-1][1]:
+                    if seg_len >= rem_b:
+                        break
                     if kind == "str":
-                        seg_out.append(val)
+                        piece = val[: rem_b - seg_len]
+                        seg_out.append(piece)
+                        seg_len += len(piece)
                     elif kind == "num" and val < -140.0 and seg_out and not seg_out[-1].endswith(" "):
                         seg_out.append(" ")
+                        seg_len += 1
                 if seg_out:
-                    parts.append("".join(seg_out))
+                    joined_seg = "".join(seg_out)
+                    parts.append(joined_seg)
+                    chars_used += len(joined_seg)
             operands.clear()
         elif word in (b"T*", b"Td", b"TD"):
-            if parts and not parts[-1].endswith(" "):
+            if parts and not parts[-1].endswith(" ") and chars_used < budget:
                 parts.append(" ")
+                chars_used += 1
             operands.clear()
-        elif word in (b"Tf", b"Tm", b"TL", b"Tc", b"Tw", b"Tz", b"Tr", b"Ts", b"rg", b"RG", b"g", b"G", b"cm", b"q", b"Q"):
+        elif word == b"Tf":
+            if font_cmaps:
+                for kind, val in reversed(operands):
+                    if kind == "name":
+                        if val in font_cmaps:
+                            cur_cmap_2, cur_cmap_1 = font_cmaps[val]
+                        else:
+                            cur_cmap_2, cur_cmap_1 = cmap_2, cmap_1
+                        break
+            operands.clear()
+        elif word in (b"Tm", b"TL", b"Tc", b"Tw", b"Tz", b"Tr", b"Ts", b"rg", b"RG", b"g", b"G", b"cm", b"q", b"Q"):
             operands.clear()
         else:
             if len(operands) > 12:
@@ -499,7 +696,11 @@ def _tokenize_pdf_bt_block(
     return parts, i
 
 
-def _extract_pdf_text_pure_python(file_bytes: bytes) -> list[str]:
+def _extract_pdf_text_pure_python(
+    file_bytes: bytes,
+    stop_event: Optional[threading.Event] = None,
+    lang: str = DEFAULT_LANGUAGE,
+) -> list[str]:
     """
     Universal cross-platform pure-Python PDF text extractor (macOS, Windows, Linux — zero external dependencies):
     - Multi-filter decompression (/FlateDecode, /ASCII85Decode, /ASCIIHexDecode, PNG predictors)
@@ -507,8 +708,18 @@ def _extract_pdf_text_pure_python(file_bytes: bytes) -> list[str]:
     - Balanced-parenthesis literal strings, hex strings, UTF-16BE, and kerning-aware TJ spacing
     - Aggregate decompression RAM ceiling (48 MB) and encrypted PDF detection.
     """
+    _check_parse_stop(stop_event)
     if b"/Encrypt" in file_bytes and b"/Standard" in file_bytes:
-        raise ValueError("Il file PDF è protetto da password/crittografia e non può essere letto.")
+        raise ValueError(
+            tr(
+                lang,
+                it="Il file PDF è protetto da password/crittografia e non può essere letto.",
+                en="The PDF file is password-protected or encrypted and cannot be read.",
+                es="El archivo PDF está protegido con contraseña o cifrado y no se puede leer.",
+                fr="Le fichier PDF est protégé par mot de passe ou chiffré et ne peut pas être lu.",
+                de="Die PDF-Datei ist passwortgeschützt oder verschlüsselt und kann nicht gelesen werden.",
+            )
+        )
 
     pages_text: list[str] = []
 
@@ -518,6 +729,7 @@ def _extract_pdf_text_pure_python(file_bytes: bytes) -> list[str]:
     pos = 0
     n_bytes = len(file_bytes)
     while pos < n_bytes and total_decompressed < MAX_TOTAL_PDF_DECOMPRESSED_BYTES:
+        _check_parse_stop(stop_event)
         s_idx = file_bytes.find(b"stream", pos)
         if s_idx == -1:
             break
@@ -560,12 +772,15 @@ def _extract_pdf_text_pure_python(file_bytes: bytes) -> list[str]:
             total_decompressed += len(data)
             decoded_streams.append(data)
 
+    _check_parse_stop(stop_event)
     cmap_2, cmap_1 = _extract_pdf_tounicode_cmaps(decoded_streams)
+    font_cmaps = _extract_pdf_font_cmaps(file_bytes)
 
-    # Pass 2: O(N) linear scan for BT..ET blocks using balanced tokenizer + CMaps
+    # Pass 2: O(N) linear scan for BT..ET blocks using balanced tokenizer + per-font CMaps
     buf_chunks: list[str] = []
     total_chars = 0
     for data in decoded_streams:
+        _check_parse_stop(stop_event)
         if total_chars >= MAX_EXTRACTED_CHARS or len(buf_chunks) >= MAX_PDF_PAGES:
             break
         if b"BT" not in data or (b"Tj" not in data and b"TJ" not in data and b"'" not in data):
@@ -573,7 +788,8 @@ def _extract_pdf_text_pure_python(file_bytes: bytes) -> list[str]:
         stream_lines: list[str] = []
         d_len = len(data)
         b_pos = 0
-        while b_pos < d_len:
+        while b_pos < d_len and total_chars < MAX_EXTRACTED_CHARS:
+            _check_parse_stop(stop_event)
             bt_idx = data.find(b"BT", b_pos)
             if bt_idx == -1:
                 break
@@ -582,19 +798,44 @@ def _extract_pdf_text_pure_python(file_bytes: bytes) -> list[str]:
             if not (prev_ok and next_ok):
                 b_pos = bt_idx + 2
                 continue
-            parts, next_pos = _tokenize_pdf_bt_block(data, cmap_2, cmap_1, start_idx=bt_idx + 2)
+            rem_chars = max(0, MAX_EXTRACTED_CHARS - total_chars)
+            parts, next_pos = _tokenize_pdf_bt_block(
+                data,
+                cmap_2,
+                cmap_1,
+                start_idx=bt_idx + 2,
+                max_chars=rem_chars,
+                font_cmaps=font_cmaps,
+            )
             b_pos = max(next_pos, bt_idx + 2)
             line = " ".join(p.strip() for p in parts if p.strip()).strip()
             if line and len(re.findall(r"[A-Za-zÀ-ú0-9]", line)) >= 2:
+                if len(line) > rem_chars:
+                    line = line[:rem_chars]
                 stream_lines.append(line)
+                total_chars += len(line)
         if stream_lines:
             joined = "\n".join(stream_lines)
             buf_chunks.append(joined)
-            total_chars += len(joined)
 
     if buf_chunks:
         pages_text = buf_chunks
     return pages_text
+
+
+def _resolve_pdftotext_bin() -> str | None:
+    """Resolve an absolute path to `pdftotext` (with macOS Homebrew/usr-local fallback)."""
+    found = shutil.which("pdftotext")
+    if found:
+        try:
+            return str(Path(found).resolve())
+        except OSError:
+            return os.path.abspath(found)
+    if sys.platform == "darwin":
+        for candidate in ("/opt/homebrew/bin/pdftotext", "/usr/local/bin/pdftotext"):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
 
 
 def _parse_pdf(
@@ -602,7 +843,10 @@ def _parse_pdf(
     file_bytes: bytes,
     file_hash: str,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    stop_event: Optional[threading.Event] = None,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> ParsedDocument:
+    _check_parse_stop(stop_event)
     pages: list[ParsedPage] = []
     raw_chapters: list[dict[str, int | str]] = []
 
@@ -624,7 +868,16 @@ def _parse_pdf(
         try:
             with pymupdf.open(stream=file_bytes, filetype="pdf") as doc:
                 if getattr(doc, "needs_pass", False):
-                    raise ValueError(f"Il file PDF '{filename}' è protetto da password e non può essere importato.")
+                    raise ValueError(
+                        tr(
+                            lang,
+                            it=f"Il file PDF '{filename}' è protetto da password e non può essere importato.",
+                            en=f"The PDF file '{filename}' is password-protected and cannot be imported.",
+                            es=f"El archivo PDF '{filename}' está protegido con contraseña y no se puede importar.",
+                            fr=f"Le fichier PDF '{filename}' est protégé par mot de passe et ne peut pas être importé.",
+                            de=f"Die PDF-Datei '{filename}' ist passwortgeschützt und kann nicht importiert werden.",
+                        )
+                    )
                 total_pages = min(len(doc), MAX_PDF_PAGES)
                 try:
                     for level, title, page_num in (doc.get_toc(simple=True) or []):
@@ -634,6 +887,7 @@ def _parse_pdf(
                     pass
                 acc_chars = 0
                 for idx in range(total_pages):
+                    _check_parse_stop(stop_event)
                     if acc_chars >= MAX_EXTRACTED_CHARS:
                         break
                     cleaned = _clean_page_text(doc.load_page(idx).get_text("text") or "")
@@ -649,7 +903,7 @@ def _parse_pdf(
                 return ParsedDocument(filename, file_hash, max(len(pages), 1), pages, _deduplicate_chapters(raw_chapters))
             pages.clear()
             raw_chapters.clear()
-        except ValueError:
+        except (ValueError, ParsingCancelledError):
             raise
         except Exception:
             pages.clear()
@@ -659,43 +913,82 @@ def _parse_pdf(
     raw_page_texts: list[str] = []
     for mod_name in ("pypdf", "PyPDF2"):
         try:
+            _check_parse_stop(stop_event)
             mod = __import__(mod_name)
             reader = mod.PdfReader(io.BytesIO(file_bytes))
             if getattr(reader, "is_encrypted", False):
-                raise ValueError(f"Il file PDF '{filename}' è protetto da password e non può essere importato.")
+                raise ValueError(
+                    tr(
+                        lang,
+                        it=f"Il file PDF '{filename}' è protetto da password e non può essere importato.",
+                        en=f"The PDF file '{filename}' is password-protected and cannot be imported.",
+                        es=f"El archivo PDF '{filename}' está protegido con contraseña y no se puede importar.",
+                        fr=f"Le fichier PDF '{filename}' est protégé par mot de passe et ne peut pas être importé.",
+                        de=f"Die PDF-Datei '{filename}' ist passwortgeschützt und kann nicht importiert werden.",
+                    )
+                )
             acc_p = 0
             for p_idx, p in enumerate(reader.pages):
+                _check_parse_stop(stop_event)
                 if p_idx >= MAX_PDF_PAGES or acc_p >= MAX_EXTRACTED_CHARS:
                     break
                 txt_p = p.extract_text() or ""
                 acc_p += len(txt_p)
                 raw_page_texts.append(txt_p)
             break
-        except ValueError:
+        except (ValueError, ParsingCancelledError):
             raise
         except Exception:
             continue
 
-    # 3. Try system `pdftotext` CLI with bounded streaming stdout cap & deadline
-    if not any(t.strip() for t in raw_page_texts) and shutil.which("pdftotext"):
-        tmp_pdf: Path | None = None
+    # 3. Try system `pdftotext` CLI via stdin streaming (zero tempfiles, absolute binary path, bounded stdout & deadline)
+    pdftotext_bin = _resolve_pdftotext_bin() if not any(t.strip() for t in raw_page_texts) else None
+    if not any(t.strip() for t in raw_page_texts) and pdftotext_bin:
+        _check_parse_stop(stop_event)
         proc = None
+        stdin_thread: threading.Thread | None = None
         try:
-            import threading as _threading
             import time as _time
 
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
-                tmp_pdf = Path(tf.name)
-                tf.write(file_bytes)
             popen_kwargs: dict[str, Any] = {
+                "stdin": subprocess.PIPE,
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.DEVNULL,
             }
             no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             if no_win:
                 popen_kwargs["creationflags"] = no_win
-            proc = subprocess.Popen(["pdftotext", str(tmp_pdf), "-"], **popen_kwargs)
-            kill_timer = _threading.Timer(30.0, proc.kill)
+            proc = subprocess.Popen([pdftotext_bin, "-", "-"], **popen_kwargs)
+
+            def _safe_kill() -> None:
+                try:
+                    if proc is not None and proc.poll() is None:
+                        proc.kill()
+                except OSError:
+                    pass
+
+            def _feed_stdin() -> None:
+                assert proc is not None and proc.stdin is not None
+                try:
+                    view = memoryview(file_bytes)
+                    step = 65536
+                    for off in range(0, len(view), step):
+                        if stop_event is not None and stop_event.is_set():
+                            break
+                        proc.stdin.write(view[off : off + step])
+                    proc.stdin.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    pass
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except Exception:
+                        pass
+
+            stdin_thread = threading.Thread(target=_feed_stdin, daemon=True)
+            stdin_thread.start()
+
+            kill_timer = threading.Timer(30.0, _safe_kill)
             kill_timer.daemon = True
             kill_timer.start()
             out_buf = bytearray()
@@ -703,15 +996,18 @@ def _parse_pdf(
             try:
                 assert proc.stdout is not None
                 while len(out_buf) < MAX_EXTRACTED_CHARS:
+                    if stop_event is not None and stop_event.is_set():
+                        _safe_kill()
+                        raise ParsingCancelledError("Document parsing cancelled.")
                     if _time.monotonic() > dl:
-                        proc.kill()
+                        _safe_kill()
                         break
                     chunk = proc.stdout.read(65536)
                     if not chunk:
                         break
                     out_buf.extend(chunk[: MAX_EXTRACTED_CHARS - len(out_buf)])
                 if len(out_buf) >= MAX_EXTRACTED_CHARS:
-                    proc.kill()
+                    _safe_kill()
             finally:
                 kill_timer.cancel()
                 if proc.stdout is not None:
@@ -719,17 +1015,26 @@ def _parse_pdf(
                         proc.stdout.close()
                     except Exception:
                         pass
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.close()
+                    except Exception:
+                        pass
                 try:
                     proc.wait(timeout=2)
                 except Exception:
+                    _safe_kill()
                     try:
-                        proc.kill()
                         proc.wait(timeout=1)
                     except Exception:
                         pass
+                if stdin_thread is not None:
+                    stdin_thread.join(timeout=1.0)
             if out_buf:
                 decoded = out_buf.decode("utf-8", errors="replace")
                 raw_page_texts = [seg for seg in decoded.split("\f") if seg.strip()][:MAX_PDF_PAGES]
+        except ParsingCancelledError:
+            raise
         except Exception:
             if proc is not None:
                 try:
@@ -737,19 +1042,14 @@ def _parse_pdf(
                     proc.wait(timeout=1)
                 except Exception:
                     pass
-        finally:
-            if tmp_pdf is not None:
-                try:
-                    tmp_pdf.unlink(missing_ok=True)
-                except OSError:
-                    pass
 
     # 4. Pure-Python PDF text stream extractor fallback
     if not any(t.strip() for t in raw_page_texts):
-        raw_page_texts = _extract_pdf_text_pure_python(file_bytes)
+        raw_page_texts = _extract_pdf_text_pure_python(file_bytes, stop_event=stop_event, lang=lang)
 
     total = max(len(raw_page_texts), 1)
     for idx, raw_t in enumerate(raw_page_texts):
+        _check_parse_stop(stop_event)
         cleaned = _clean_page_text(raw_t)
         headings = _detect_headings_in_lines(cleaned)
         for h in headings:
@@ -781,21 +1081,41 @@ def _parse_docx(
     file_bytes: bytes,
     file_hash: str,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    stop_event: Optional[threading.Event] = None,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> ParsedDocument:
     """Zero-dependency native DOCX parser via stdlib zipfile + XML ElementTree."""
+    _check_parse_stop(stop_event)
     blocks: list[tuple[str, Optional[str]]] = []
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
 
     with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
         if "word/document.xml" not in zf.namelist():
-            raise ValueError(f"File DOCX non valido: '{filename}' non contiene word/document.xml.")
+            raise ValueError(
+                tr(
+                    lang,
+                    it=f"File DOCX non valido: '{filename}' non contiene word/document.xml.",
+                    en=f"Invalid DOCX file: '{filename}' does not contain word/document.xml.",
+                    es=f"Archivo DOCX no válido: '{filename}' no contiene word/document.xml.",
+                    fr=f"Fichier DOCX invalide : '{filename}' ne contient pas word/document.xml.",
+                    de=f"Ungültige DOCX-Datei: '{filename}' enthält kein word/document.xml.",
+                )
+            )
         info = zf.getinfo("word/document.xml")
+        docx_limit_msg = tr(
+            lang,
+            it=f"Il documento DOCX '{filename}' supera il limite massimo di contenuto estraibile.",
+            en=f"The DOCX document '{filename}' exceeds the maximum extractable content limit.",
+            es=f"El documento DOCX '{filename}' supera el límite máximo de contenido extraíble.",
+            fr=f"Le document DOCX '{filename}' dépasse la limite maximale de contenu extractible.",
+            de=f"Das DOCX-Dokument '{filename}' überschreitet das maximale Limit für extrahierbare Inhalte.",
+        )
         if info.file_size > MAX_DOCX_XML_BYTES:
-            raise ValueError(f"Il documento DOCX '{filename}' supera il limite massimo di contenuto estraibile.")
+            raise ValueError(docx_limit_msg)
         with zf.open(info, "r") as zfp:
             xml_bytes = zfp.read(MAX_DOCX_XML_BYTES + 1)
         if len(xml_bytes) > MAX_DOCX_XML_BYTES:
-            raise ValueError(f"Il documento DOCX '{filename}' supera il limite massimo di contenuto estraibile.")
+            raise ValueError(docx_limit_msg)
 
     # Block XML DOCTYPE/ENTITY at any offset and in any XML encoding (UTF-8, UTF-16, etc.) via stdlib Expat
     from xml.parsers import expat
@@ -803,7 +1123,16 @@ def _parse_docx(
     expat_parser = expat.ParserCreate()
 
     def _reject_dtd(*_args: Any, **_kwargs: Any) -> None:
-        raise ValueError(f"File DOCX '{filename}' rifiutato: dichiarazioni XML DOCTYPE/ENTITY non consentite.")
+        raise ValueError(
+            tr(
+                lang,
+                it=f"File DOCX '{filename}' rifiutato: dichiarazioni XML DOCTYPE/ENTITY non consentite.",
+                en=f"DOCX file '{filename}' rejected: XML DOCTYPE/ENTITY declarations are not allowed.",
+                es=f"Archivo DOCX '{filename}' rechazado: no se permiten declaraciones XML DOCTYPE/ENTITY.",
+                fr=f"Fichier DOCX '{filename}' refusé : les déclarations XML DOCTYPE/ENTITY ne sont pas autorisées.",
+                de=f"DOCX-Datei '{filename}' abgelehnt: XML-DOCTYPE/ENTITY-Deklarationen sind nicht zulässig.",
+            )
+        )
 
     expat_parser.StartDoctypeDeclHandler = _reject_dtd
     expat_parser.EntityDeclHandler = _reject_dtd
@@ -823,46 +1152,49 @@ def _parse_docx(
     if body is None:
         body = root
 
-    def _collect_docx_blocks(container: ET.Element) -> None:
-        for child in container:
-            tag_local = child.tag.split("}")[-1]
-            if tag_local == "p":
-                txt = _extract_docx_elem_text(child).strip()
-                if not txt:
-                    continue
-                p_style = child.find("./w:pPr/w:pStyle", dyn_ns)
-                style_val = ""
-                if p_style is not None:
-                    style_val = (
-                        p_style.attrib.get(f"{{{w_ns}}}val")
-                        or p_style.attrib.get("val")
-                        or ""
-                    ).lower()
-                heading_title: Optional[str] = None
-                if "heading" in style_val or "titolo" in style_val or style_val in ("title", "subtitle"):
-                    if _is_valid_chapter_title(txt):
-                        heading_title = txt
-                else:
-                    detected = _detect_headings_in_lines(txt)
-                    if detected:
-                        heading_title = detected[0]
-                blocks.append((txt, heading_title))
-            elif tag_local == "tbl":
-                rows_txt: list[str] = []
-                for tr in child.findall(".//w:tr", dyn_ns):
-                    cells: list[str] = []
-                    for tc in tr.findall("./w:tc", dyn_ns):
-                        c_txt = " ".join(_extract_docx_elem_text(tc).split()).strip()
-                        if c_txt:
-                            cells.append(c_txt)
-                    if cells:
-                        rows_txt.append(" | ".join(cells))
-                if rows_txt:
-                    blocks.append(("\n".join(rows_txt), None))
-            elif tag_local in ("sdt", "sdtContent"):
-                _collect_docx_blocks(child)
-
-    _collect_docx_blocks(body)
+    MAX_DOCX_NESTING_DEPTH = 64
+    stack: list[tuple[ET.Element, int]] = [(child, 1) for child in reversed(list(body))]
+    while stack:
+        _check_parse_stop(stop_event)
+        child, depth = stack.pop()
+        tag_local = child.tag.split("}")[-1]
+        if tag_local == "p":
+            txt = _extract_docx_elem_text(child).strip()
+            if not txt:
+                continue
+            p_style = child.find("./w:pPr/w:pStyle", dyn_ns)
+            style_val = ""
+            if p_style is not None:
+                style_val = (
+                    p_style.attrib.get(f"{{{w_ns}}}val")
+                    or p_style.attrib.get("val")
+                    or ""
+                ).lower()
+            heading_title: Optional[str] = None
+            if "heading" in style_val or "titolo" in style_val or style_val in ("title", "subtitle"):
+                if _is_valid_chapter_title(txt):
+                    heading_title = txt
+            else:
+                detected = _detect_headings_in_lines(txt)
+                if detected:
+                    heading_title = detected[0]
+            blocks.append((txt, heading_title))
+        elif tag_local == "tbl":
+            rows_txt: list[str] = []
+            for tr_elem in child.findall(".//w:tr", dyn_ns):
+                cells: list[str] = []
+                for tc in tr_elem.findall("./w:tc", dyn_ns):
+                    c_txt = " ".join(_extract_docx_elem_text(tc).split()).strip()
+                    if c_txt:
+                        cells.append(c_txt)
+                if cells:
+                    rows_txt.append(" | ".join(cells))
+            if rows_txt:
+                blocks.append(("\n".join(rows_txt), None))
+        elif tag_local in ("sdt", "sdtContent"):
+            if depth < MAX_DOCX_NESTING_DEPTH:
+                for sub in reversed(list(child)):
+                    stack.append((sub, depth + 1))
 
     pages: list[ParsedPage] = []
     raw_chapters: list[dict[str, int | str]] = []
@@ -872,6 +1204,7 @@ def _parse_docx(
     page_num = 1
 
     for txt, heading in blocks:
+        _check_parse_stop(stop_event)
         if heading:
             curr_headings.append(heading)
             raw_chapters.append({"title": heading, "page": page_num})
@@ -904,8 +1237,12 @@ def _parse_text_or_markdown(
     file_bytes: bytes,
     file_hash: str,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    stop_event: Optional[threading.Event] = None,
 ) -> ParsedDocument:
+    _check_parse_stop(stop_event)
     full_text = _decode_text_bytes(file_bytes).replace("\r\n", "\n").replace("\r", "\n")
+    if len(full_text) > MAX_EXTRACTED_CHARS:
+        full_text = full_text[:MAX_EXTRACTED_CHARS]
     if "\f" in full_text:
         raw_segments = full_text.split("\f")
     else:
@@ -928,6 +1265,7 @@ def _parse_text_or_markdown(
     md_heading_re = re.compile(r"^#{1,3}\s+(.+)$")
 
     for idx, seg in enumerate(raw_segments):
+        _check_parse_stop(stop_event)
         page_num = idx + 1
         headings: list[str] = []
         for line in seg.split("\n"):
@@ -952,17 +1290,37 @@ def parse_document(
     filename: str,
     file_bytes: bytes,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    stop_event: Optional[threading.Event] = None,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> ParsedDocument:
+    _check_parse_stop(stop_event)
     if len(file_bytes) > MAX_DOCUMENT_BYTES:
+        max_mb = MAX_DOCUMENT_BYTES // (1024 * 1024)
         raise ValueError(
-            f"Il file '{filename}' supera la dimensione massima supportata ({MAX_DOCUMENT_BYTES // (1024 * 1024)} MB)."
+            tr(
+                lang,
+                it=f"Il file '{filename}' supera la dimensione massima supportata ({max_mb} MB).",
+                en=f"File '{filename}' exceeds the maximum supported size ({max_mb} MB).",
+                es=f"El archivo '{filename}' supera el tamaño máximo admitido ({max_mb} MB).",
+                fr=f"Le fichier '{filename}' dépasse la taille maximale prise en charge ({max_mb} Mo).",
+                de=f"Die Datei '{filename}' überschreitet die maximal unterstützte Größe ({max_mb} MB).",
+            )
         )
     file_hash = compute_bytes_hash(file_bytes)
     ext = Path(filename).suffix.lower()
     if ext == ".pdf":
-        return _parse_pdf(filename, file_bytes, file_hash, progress_callback)
+        return _parse_pdf(filename, file_bytes, file_hash, progress_callback, stop_event=stop_event, lang=lang)
     if ext == ".docx":
-        return _parse_docx(filename, file_bytes, file_hash, progress_callback)
+        return _parse_docx(filename, file_bytes, file_hash, progress_callback, stop_event=stop_event, lang=lang)
     if ext in {".txt", ".md", ".markdown"}:
-        return _parse_text_or_markdown(filename, file_bytes, file_hash, progress_callback)
-    raise ValueError(f"Formato file non supportato: '{ext}'. Formati ammessi: PDF, DOCX, TXT, MD.")
+        return _parse_text_or_markdown(filename, file_bytes, file_hash, progress_callback, stop_event=stop_event)
+    raise ValueError(
+        tr(
+            lang,
+            it=f"Formato file non supportato: '{ext}'. Formati ammessi: PDF, DOCX, TXT, MD.",
+            en=f"Unsupported file format: '{ext}'. Allowed formats: PDF, DOCX, TXT, MD.",
+            es=f"Formato de archivo no admitido: '{ext}'. Formatos permitidos: PDF, DOCX, TXT, MD.",
+            fr=f"Format de fichier non pris en charge : '{ext}'. Formats autorisés : PDF, DOCX, TXT, MD.",
+            de=f"Nicht unterstütztes Dateiformat: '{ext}'. Zulässige Formate: PDF, DOCX, TXT, MD.",
+        )
+    )

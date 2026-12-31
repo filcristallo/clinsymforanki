@@ -8,6 +8,8 @@ with seamless synchronization of non-secret preferences to Anki's `mw.addonManag
 
 from __future__ import annotations
 
+import base64
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -19,15 +21,36 @@ import time
 from typing import Any
 
 from .i18n import normalize_lang, normalize_question_lang
+from .logging_utils import log_exception
 
 
 ADDON_ROOT = Path(__file__).resolve().parent.parent
-_EXT_USER_DIR = os.environ.get("CLINSYM_ANKI_USER_DIR", "").strip()
-USER_FILES_DIR = (
-    Path(_EXT_USER_DIR).expanduser()
-    if _EXT_USER_DIR
-    else (ADDON_ROOT / "user_files")
-)
+_DPAPI_PREFIX = "dpapi:v1:"
+
+
+def _resolve_user_files_dir() -> Path:
+    """Resolve `USER_FILES_DIR`, refusing symlinks or directories owned by another user."""
+    default_dir = ADDON_ROOT / "user_files"
+    ext = os.environ.get("CLINSYM_ANKI_USER_DIR", "").strip()
+    if not ext:
+        return default_dir
+    try:
+        candidate = Path(ext).expanduser()
+        if candidate.is_symlink():
+            return default_dir
+        if candidate.exists():
+            if not candidate.is_dir():
+                return default_dir
+            if os.name == "posix":
+                st = candidate.stat()
+                if st.st_uid != os.getuid():
+                    return default_dir
+        return candidate
+    except OSError:
+        return default_dir
+
+
+USER_FILES_DIR = _resolve_user_files_dir()
 
 SETTINGS_FILE = USER_FILES_DIR / "settings.json"
 SESSIONS_DIR = USER_FILES_DIR / "sessions"
@@ -62,6 +85,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "open_access_media_enabled": True,
     "browser_toolbar_button": True,
     "browser_shortcut": "Ctrl+Shift+K",
+    "single_key_shortcuts": True,
     "active_doc_hashes": [],
 }
 
@@ -74,6 +98,83 @@ def ensure_user_dirs() -> None:
         RAG_CACHE_DIR,
     ):
         d.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            try:
+                os.chmod(d, 0o700)
+            except OSError:
+                pass
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ("cbData", ctypes.c_uint32),
+        ("pbData", ctypes.POINTER(ctypes.c_ubyte)),
+    ]
+
+
+def _dpapi_protect(plaintext: str) -> str:
+    """Encrypt a secret string for the current Windows user via DPAPI (zero dependencies)."""
+    raw = str(plaintext or "").encode("utf-8")
+    if not raw:
+        return ""
+    crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+    in_blob = _DATA_BLOB(len(raw), buf)
+    out_blob = _DATA_BLOB()
+    # CRYPTPROTECT_UI_FORBIDDEN = 0x1
+    ok = crypt32.CryptProtectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        0x1,
+        ctypes.byref(out_blob),
+    )
+    if not ok:
+        raise OSError("Windows DPAPI CryptProtectData failed.")
+    try:
+        cipher = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+    return _DPAPI_PREFIX + base64.b64encode(cipher).decode("ascii")
+
+
+def _dpapi_unprotect(stored: str) -> str:
+    """Decrypt a Windows DPAPI-protected secret string."""
+    txt = str(stored or "")
+    if not txt.startswith(_DPAPI_PREFIX):
+        return txt
+    cipher = base64.b64decode(txt[len(_DPAPI_PREFIX) :].encode("ascii"))
+    if not cipher:
+        return ""
+    crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    buf = (ctypes.c_ubyte * len(cipher)).from_buffer_copy(cipher)
+    in_blob = _DATA_BLOB(len(cipher), buf)
+    out_blob = _DATA_BLOB()
+    # CRYPTPROTECT_UI_FORBIDDEN = 0x1
+    ok = crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        0x1,
+        ctypes.byref(out_blob),
+    )
+    if not ok:
+        raise OSError("Windows DPAPI CryptUnprotectData failed.")
+    try:
+        plain = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+    return plain.decode("utf-8")
 
 
 def atomic_write_bytes(target: Path, data: bytes, *, mode: int | None = None) -> None:
@@ -167,12 +268,40 @@ def _default_guideline_profile_for_lang(lang: str) -> str:
     return "it_eu" if lang == "it" else "intl_who"
 
 
-def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
+def resolve_ui_language(raw_val: Any) -> str:
+    """Resolve persisted `ui_language` (`"auto"` -> current Anki language or `"en"`)."""
+    raw = str(raw_val or "").strip().lower()
+    if not raw or raw == "auto":
+        return detect_default_anki_language()
+    return normalize_lang(raw)
+
+
+def resolve_guideline_profile(raw_val: Any, ui_lang: str | None = None) -> str:
+    """Resolve persisted `guideline_profile` (`"auto"` -> profile matching `ui_lang`)."""
+    raw = str(raw_val or "").strip()
+    if raw in ("it_eu", "us_msd", "uk_nice", "intl_who"):
+        return raw
+    return _default_guideline_profile_for_lang(resolve_ui_language(ui_lang))
+
+
+def _migrate_legacy_keys(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Migrate legacy config keys (`language` -> `ui_language`) on a single layer before dict merge."""
+    d = dict(cfg)
+    if "ui_language" not in d and "language" in d and str(d.get("language") or "").strip():
+        d["ui_language"] = d["language"]
+    return d
+
+
+def _sanitize_settings(raw: dict[str, Any], *, resolve_auto: bool = True) -> dict[str, Any]:
     src = dict(raw or {})
     out = dict(DEFAULT_SETTINGS)
 
     # Seamless legacy migration (`language` -> `ui_language`, `unsuspended` -> `all` + `exclude_suspended=True`)
-    if "ui_language" not in src and "language" in src:
+    raw_legacy_lang = str(src.get("language") or "").strip().lower()
+    raw_ui_before = str(src.get("ui_language") or "").strip().lower()
+    if raw_legacy_lang and raw_legacy_lang != "auto" and raw_ui_before in ("", "auto"):
+        src["ui_language"] = raw_legacy_lang
+    elif "ui_language" not in src and "language" in src:
         src["ui_language"] = src["language"]
     if str(src.get("default_card_filter") or "").strip().lower() == "unsuspended":
         src["default_card_filter"] = "all"
@@ -184,7 +313,7 @@ def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
 
     raw_ui_lang = str(out.get("ui_language") or "").strip().lower()
     if not raw_ui_lang or raw_ui_lang == "auto":
-        out["ui_language"] = detect_default_anki_language()
+        out["ui_language"] = detect_default_anki_language() if resolve_auto else "auto"
     else:
         out["ui_language"] = normalize_lang(raw_ui_lang)
     out["question_language"] = normalize_question_lang(out.get("question_language", "auto"))
@@ -195,8 +324,13 @@ def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
         out["ui_scale"] = "normal"
     if out["thinking_level"] not in ("low", "medium", "high"):
         out["thinking_level"] = "medium"
-    if out["guideline_profile"] not in ("it_eu", "us_msd", "uk_nice", "intl_who"):
-        out["guideline_profile"] = _default_guideline_profile_for_lang(out["ui_language"])
+    raw_gl = str(out.get("guideline_profile") or "").strip()
+    if raw_gl in ("it_eu", "us_msd", "uk_nice", "intl_who"):
+        out["guideline_profile"] = raw_gl
+    elif resolve_auto:
+        out["guideline_profile"] = _default_guideline_profile_for_lang(resolve_ui_language(out["ui_language"]))
+    else:
+        out["guideline_profile"] = "auto"
     if out["guideline_conflict_mode"] not in ("local_priority", "active_comparison"):
         out["guideline_conflict_mode"] = "local_priority"
     if out["default_source_mode"] not in ("hybrid", "cards_only", "cards_rag"):
@@ -215,6 +349,7 @@ def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
     out["thinking_mode"] = bool(out["thinking_mode"])
     out["open_access_media_enabled"] = bool(out["open_access_media_enabled"])
     out["browser_toolbar_button"] = bool(out["browser_toolbar_button"])
+    out["single_key_shortcuts"] = bool(out["single_key_shortcuts"])
     out["gemini_api_key"] = str(out["gemini_api_key"] or "").strip()
 
     # Keep only valid Gemini model IDs (normalize models/ prefix and lowercase gemini::)
@@ -243,7 +378,8 @@ def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def load_settings() -> dict[str, Any]:
+def load_raw_settings() -> dict[str, Any]:
+    """Load merged settings preserving `"auto"` values for `ui_language` and `guideline_profile`."""
     with _IO_LOCK:
         ensure_user_dirs()
         merged = dict(DEFAULT_SETTINGS)
@@ -254,37 +390,66 @@ def load_settings() -> dict[str, Any]:
                 data = json.loads(cfg_json.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     merged.update(data)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_exception("storage.load_settings.config_json", exc)
 
         am, pkg = _get_anki_addon_manager()
         if am is not None and pkg:
             try:
                 anki_cfg = am.getConfig(pkg)
                 if isinstance(anki_cfg, dict):
-                    merged.update(anki_cfg)
-            except Exception:
-                pass
+                    merged.update(_migrate_legacy_keys(anki_cfg))
+            except Exception as exc:
+                log_exception("storage.load_settings.anki_config", exc)
 
         if SETTINGS_FILE.is_file():
             try:
                 uf_cfg = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 if isinstance(uf_cfg, dict):
-                    merged.update(uf_cfg)
-            except Exception:
-                pass
+                    uf_migrated = _migrate_legacy_keys(uf_cfg)
+                    raw_key = str(uf_migrated.get("gemini_api_key") or "").strip()
+                    if raw_key.startswith(_DPAPI_PREFIX):
+                        if _is_windows():
+                            try:
+                                uf_migrated["gemini_api_key"] = _dpapi_unprotect(raw_key)
+                            except Exception as exc:
+                                log_exception("storage.load_settings.dpapi_unprotect", exc)
+                                uf_migrated["gemini_api_key"] = ""
+                        else:
+                            uf_migrated["gemini_api_key"] = ""
+                    merged.update(uf_migrated)
+                else:
+                    raise ValueError(f"Expected dict in settings.json, got {type(uf_cfg).__name__}")
+            except Exception as exc:
+                try:
+                    bak_path = SETTINGS_FILE.with_name(f"{SETTINGS_FILE.name}.corrupt.bak")
+                    atomic_write_bytes(bak_path, SETTINGS_FILE.read_bytes(), mode=0o600)
+                except OSError:
+                    pass
+                log_exception("storage.load_settings.settings_file", exc)
 
-        return _sanitize_settings(merged)
+        return _sanitize_settings(merged, resolve_auto=False)
+
+
+def load_settings() -> dict[str, Any]:
+    raw = load_raw_settings()
+    return _sanitize_settings(raw, resolve_auto=True)
 
 
 def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
     with _IO_LOCK:
         ensure_user_dirs()
-        clean = _sanitize_settings(settings)
+        disk_clean = _sanitize_settings(settings, resolve_auto=False)
+        disk_payload = dict(disk_clean)
+        if _is_windows() and disk_payload.get("gemini_api_key"):
+            try:
+                disk_payload["gemini_api_key"] = _dpapi_protect(disk_payload["gemini_api_key"])
+            except Exception as exc:
+                log_exception("storage.save_settings.dpapi_protect", exc)
 
         atomic_write_text(
             SETTINGS_FILE,
-            json.dumps(clean, ensure_ascii=False, indent=2),
+            json.dumps(disk_payload, ensure_ascii=False, indent=2),
             mode=0o600,
         )
 
@@ -292,12 +457,20 @@ def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
         am, pkg = _get_anki_addon_manager()
         if am is not None and pkg:
             try:
-                meta_safe = dict(clean)
+                meta_safe = dict(disk_clean)
                 meta_safe["gemini_api_key"] = ""
                 am.writeConfig(pkg, meta_safe)
-            except Exception:
-                pass
-        return clean
+            except Exception as exc:
+                log_exception("storage.save_settings.anki_write_config", exc)
+        return _sanitize_settings(disk_clean, resolve_auto=True)
+
+
+def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    """Patch specific settings keys without clobbering persisted `"auto"` values for unrelated keys."""
+    with _IO_LOCK:
+        raw = load_raw_settings()
+        raw.update(patch)
+        return save_settings(raw)
 
 
 def get_directory_size_bytes(target_path: Path) -> int:
@@ -362,18 +535,27 @@ def session_snapshot_exists(session_id: str) -> bool:
         return (SESSIONS_DIR / f"{safe_id}.json").is_file()
 
 
+def session_pool_exists(session_id: str) -> bool:
+    with _IO_LOCK:
+        safe_id = _sanitize_session_id(session_id)
+        if not safe_id:
+            return False
+        return (SESSIONS_DIR / f"{safe_id}.pool").is_file()
+
+
 def _prune_session_files(keep_ids: set[str]) -> None:
-    """Delete any session JSON file on disk not in `keep_ids`, enforcing the last-10-sessions bound."""
+    """Delete any session JSON/pool file on disk not in `keep_ids`, enforcing the last-10-sessions bound."""
     clean_keep = {_sanitize_session_id(k) for k in keep_ids if _sanitize_session_id(k)}
     try:
         if not SESSIONS_DIR.is_dir():
             return
-        for fp in SESSIONS_DIR.glob("*.json"):
-            if fp.stem not in clean_keep:
-                try:
-                    fp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        for pattern in ("*.json", "*.pool"):
+            for fp in SESSIONS_DIR.glob(pattern):
+                if fp.stem not in clean_keep:
+                    try:
+                        fp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
     except Exception:
         pass
 
@@ -404,7 +586,7 @@ def _build_history_entry_from_snapshot(session_id: str, data: dict[str, Any], up
     items_len = len(items_raw) if isinstance(items_raw, list) else 0
     return {
         "session_id": _sanitize_session_id(session_id),
-        "title": str(data.get("title") or "Sessione ClinSym"),
+        "title": str(data.get("title") or "ClinSym Session"),
         "created_at": created_ts,
         "updated_at": now_ts,
         "difficulty": str(q_params.get("difficulty") or data.get("difficulty") or "Intermedio"),
@@ -443,15 +625,30 @@ def _rebuild_history_from_disk() -> list[dict[str, Any]]:
     return kept
 
 
-def save_session_snapshot(session_id: str, data: dict[str, Any]) -> None:
+def save_session_snapshot(session_id: str, data: dict[str, Any], *, write_pool: bool = True) -> None:
     with _IO_LOCK:
         ensure_user_dirs()
         safe_id = _sanitize_session_id(session_id)
         if not safe_id:
             return
         path = SESSIONS_DIR / f"{safe_id}.json"
-        atomic_write_text(path, json.dumps(_json_safe(data), ensure_ascii=False, indent=2, allow_nan=False))
-        _update_history_index(safe_id, data)
+        pool_path = SESSIONS_DIR / f"{safe_id}.pool"
+        payload = dict(data)
+        pool_cards = payload.pop("pool_cards", None)
+        if isinstance(pool_cards, list) and pool_cards:
+            payload["pool_external"] = True
+            if write_pool or not pool_path.is_file():
+                atomic_write_text(
+                    pool_path,
+                    json.dumps(_json_safe(pool_cards), ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+                )
+        elif payload.get("pool_external") and pool_path.is_file():
+            payload["pool_external"] = True
+        atomic_write_text(
+            path,
+            json.dumps(_json_safe(payload), ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+        )
+        _update_history_index(safe_id, payload)
 
 
 def load_session_snapshot(session_id: str) -> dict[str, Any] | None:
@@ -465,7 +662,17 @@ def load_session_snapshot(session_id: str) -> dict[str, Any] | None:
             return None
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            return raw if isinstance(raw, dict) else None
+            if not isinstance(raw, dict):
+                return None
+            pool_path = SESSIONS_DIR / f"{safe_id}.pool"
+            if (raw.get("pool_external") or "pool_cards" not in raw) and pool_path.is_file():
+                try:
+                    pool_raw = json.loads(pool_path.read_text(encoding="utf-8"))
+                    if isinstance(pool_raw, list):
+                        raw["pool_cards"] = pool_raw
+                except Exception:
+                    pass
+            return raw
         except Exception:
             return None
 
@@ -487,19 +694,19 @@ def _load_session_history_unlocked(*, prune_orphans: bool = False) -> list[dict[
                 continue
             sid = _sanitize_session_id(str(x.get("session_id") or ""))
             snap_file = (SESSIONS_DIR / f"{sid}.json") if sid else None
-            if not sid or sid in seen or snap_file is None or not snap_file.is_file():
+            if not sid or sid in seen or snap_file is None:
                 dirty = True
                 continue
             try:
-                parsed_snap = json.loads(snap_file.read_text(encoding="utf-8"))
-                if not isinstance(parsed_snap, dict):
-                    raise ValueError("Invalid snapshot root")
-            except Exception:
+                st = snap_file.stat()
+            except FileNotFoundError:
                 dirty = True
-                try:
-                    snap_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                continue
+            except OSError:
+                # Transient OS/antivirus lock or permission error: NEVER unlink or drop the session entry
+                st = None
+            if st is not None and st.st_size <= 0:
+                dirty = True
                 continue
             seen.add(sid)
             if sid != x.get("session_id"):
@@ -526,9 +733,10 @@ def delete_session_snapshot(session_id: str) -> None:
         safe_id = _sanitize_session_id(session_id)
         if not safe_id:
             return
-        path = SESSIONS_DIR / f"{safe_id}.json"
-        if path.exists():
-            path.unlink(missing_ok=True)
+        for ext in (".json", ".pool"):
+            path = SESSIONS_DIR / f"{safe_id}{ext}"
+            if path.exists():
+                path.unlink(missing_ok=True)
         hist = _load_session_history_unlocked(prune_orphans=False)
         hist = [h for h in hist if _sanitize_session_id(str(h.get("session_id") or "")) != safe_id]
         kept = hist[:MAX_STORED_SESSIONS]

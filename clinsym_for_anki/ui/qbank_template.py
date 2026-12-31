@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..core.visuals import VITAL_THRESHOLDS
+
 
 def encode_safe_js_json(obj: Any) -> str:
     """Serialize `obj` safely for `<script>` blocks and `web.eval(...)` (escapes HTML & JS line separators)."""
@@ -237,8 +239,16 @@ input[type="checkbox"] {
   background: var(--surface-hover);
 }
 .pill-btn:focus-visible {
-  outline: 2px solid var(--accent-ui);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+.pill-btn.tutor-chip {
+  height: auto;
+  min-height: 2.15rem;
+  padding: 0.42rem 0.85rem;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.3;
 }
 .pill-btn:disabled {
   opacity: 0.45;
@@ -293,12 +303,13 @@ input[type="checkbox"] {
   flex-shrink: 0;
 }
 .q-pill:hover:not(:disabled) { border-color: var(--accent-ui); }
+.q-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .q-pill:disabled { opacity: 0.45; cursor: not-allowed; }
 .q-pill.correct { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
 .q-pill.wrong { background: var(--crit-bg); border-color: var(--crit-border); color: var(--crit); }
 .q-pill.revealed { background: var(--accent-bg); border-color: var(--accent-ui); color: var(--accent); }
 .q-pill.generating { opacity: 0.82; border-style: dashed; }
-.q-pill.current { outline: 2px solid var(--accent-ui); outline-offset: 1px; border-color: var(--accent-ui); }
+.q-pill.current { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
 .q-pill.current:not(.correct):not(.wrong):not(.revealed) { background: var(--accent-bg); color: var(--accent); }
 .q-pill.add-next { border-style: dashed; border-color: var(--accent-ui); color: var(--accent); font-family: var(--font-sans); padding: 0 0.72rem; }
 
@@ -331,7 +342,7 @@ input[type="checkbox"] {
   aspect-ratio: 280 / 436;
   outline: none;
 }
-.patient-svg-frame:focus-visible { box-shadow: 0 0 0 2px var(--accent-ui); }
+.patient-svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; box-shadow: 0 0 0 2px var(--accent); }
 .patient-svg-frame img {
   width: 100%;
   height: 100%;
@@ -455,7 +466,7 @@ input[type="checkbox"] {
   font-weight: 500;
 }
 .cs-select option { background: var(--surface); color: var(--text); }
-.cs-select:focus { outline: none; border-color: var(--accent-ui); }
+.cs-select:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
 .params-warn {
   margin-top: 10px;
   padding: 8px 12px;
@@ -495,6 +506,9 @@ input[type="checkbox"] {
   align-items: center;
   gap: 6px;
   height: 2.15rem;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 0.77rem;
   font-weight: 600;
   padding: 0 0.72rem;
@@ -758,6 +772,19 @@ mark.user-hl {
 }
 .ega-wrap { margin: 8px 0; }
 .ega-wrap img { width: 100%; max-width: 760px; height: auto; display: block; margin: 0 auto; border-radius: 8px; cursor: zoom-in; }
+.img-zoom-btn {
+  display: inline-block;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+  max-width: 100%;
+  border-radius: 8px;
+  line-height: 0;
+}
+.ega-wrap .img-zoom-btn { display: block; width: 100%; max-width: 760px; margin: 0 auto; }
+.img-zoom-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .media-gallery-note {
   font-size: 0.74rem;
   font-weight: 700;
@@ -819,7 +846,10 @@ mark.user-hl {
 /* Multiple-Choice Options A-E */
 .question-stem { font-size: 0.99rem; font-weight: 800; margin-bottom: 12px; line-height: 1.48; }
 .opt-list { display: flex; flex-direction: column; gap: 8px; }
+.opt-row { display: flex; align-items: stretch; gap: 8px; }
 .opt-item {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: flex-start;
   gap: 11px;
@@ -831,10 +861,11 @@ mark.user-hl {
   transition: background 0.14s ease, border-color 0.14s ease;
   user-select: none;
 }
+.opt-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .opt-item.locked { cursor: default; user-select: text; }
 .opt-item:hover:not(.locked) { border-color: var(--accent-ui); background: var(--surface-hover); }
 .opt-item.selected { border-color: var(--accent-ui); background: var(--accent-bg); box-shadow: 0 0 0 2px var(--accent-bg); }
-.opt-item.struck .opt-text { text-decoration: line-through; color: var(--text-muted); opacity: 0.72; }
+.opt-item.struck .opt-text { text-decoration: line-through; color: var(--text-muted); }
 .opt-item.reveal-correct { border-color: var(--ok-border); background: var(--ok-bg); }
 .opt-item.reveal-wrong { border-color: var(--crit-border); background: var(--crit-bg); }
 .opt-letter {
@@ -868,6 +899,7 @@ mark.user-hl {
 .strike-btn {
   min-width: 1.85rem;
   min-height: 1.85rem;
+  align-self: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -881,6 +913,8 @@ mark.user-hl {
   flex-shrink: 0;
 }
 .strike-btn:hover { border-color: var(--crit); color: var(--crit); }
+.strike-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.opt-row.struck > .strike-btn,
 .opt-item.struck .strike-btn { background: var(--crit-bg); border-color: var(--crit-border); color: var(--crit); }
 
 /* Result Banner */
@@ -1047,7 +1081,7 @@ ol.md-list ol.md-list { list-style-type: lower-alpha; }
   font-family: var(--font-sans);
   font-size: 0.86rem;
 }
-.chat-input:focus { outline: none; border-color: var(--accent-ui); }
+.chat-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
 
 /* Center / Welcome / Loading States */
 .center-state {
@@ -1120,7 +1154,7 @@ ol.md-list ol.md-list { list-style-type: lower-alpha; }
   justify-content: center;
 }
 .lightbox-close:hover { border-color: var(--accent-ui); color: var(--accent); }
-.lightbox-close:focus-visible { outline: 2px solid var(--accent-ui); outline-offset: 1px; }
+.lightbox-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .lightbox-img {
   max-width: 88vw;
   max-height: 78vh;
@@ -1244,7 +1278,7 @@ body.dark .legal-link.coffee:hover { color: #FFF1A8; }
 QBANK_BODY_HTML = """
 <div id="app"></div>
 
-<div id="imgLightbox" class="modal-backdrop" role="dialog" aria-modal="true" onclick="ClinSymApp.closeLightbox()">
+<div id="imgLightbox" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lightboxCap" onclick="ClinSymApp.closeLightbox()">
   <div class="lightbox-card" onclick="event.stopPropagation()">
     <button type="button" class="lightbox-close" aria-label="Chiudi immagine" onclick="ClinSymApp.closeLightbox()">×</button>
     <img id="lightboxImg" class="lightbox-img" src="" alt="" />
@@ -1286,6 +1320,7 @@ QBANK_SCRIPT_JS = r"""
   };
   var CLINSYM_GITHUB_URL = "https://github.com/filcristallo/clinsymforanki";
   var CLINSYM_COFFEE_URL = "https://buymeacoffee.com/filippocristallo";
+  var VITAL_THRESHOLDS = __VITAL_THRESHOLDS_JSON__;
 
   function cleanChipLabel(val) {
     return String(val || "")
@@ -1560,7 +1595,7 @@ QBANK_SCRIPT_JS = r"""
   }
 
   /* ---- Full XSS-Safe Inline & Block Markdown + LaTeX Renderer ---- */
-  function renderInlineMarkdown(raw) {
+  function renderInlineMarkdown(raw, opts) {
     var src = String(raw || "").replace(/\u0000/g, "");
     if (!src) return "";
     var slots = [];
@@ -1591,14 +1626,24 @@ QBANK_SCRIPT_JS = r"""
       return s;
     }
 
-    // 3. Protect safe Markdown links [label](https?://...) — strictly exclude \u0000 in URL to prevent stash expansion inside data-url!
-    reassembled = reassembled.replace(/\[([^\]]{2,180})\]\((https?:\/\/[^\s\)\"<>'\u0000]+)\)/g, function(_m, lbl, rawUrl) {
+    // 3. Protect safe Markdown links [label](https://...) — strictly require https://, enforce allowLinks/allowedUrls, and exclude \u0000 in URL!
+    var allowLinks = !(opts && opts.allowLinks === false);
+    var allowedUrls = (opts && Array.isArray(opts.allowedUrls)) ? opts.allowedUrls : null;
+    reassembled = reassembled.replace(/\[([^\]]{2,180})\]\((https?:\/\/[^\s()\"<>'\u0000]+(?:\([^\s()\"<>'\u0000]+\)[^\s()\"<>'\u0000]*)*)\)/g, function(_m, lbl, rawUrl) {
       var url = rawUrl.replace(/[.,;:]+$/, "");
       var trail = rawUrl.slice(url.length);
-      if (!/^https?:\/\//i.test(url)) return _m;
+      var cleanLabel = applyEmphasis(esc(lbl));
+      if (!allowLinks || !/^https:\/\//i.test(url)) return stash(cleanLabel) + trail;
+      if (allowedUrls !== null && allowedUrls.indexOf(url) === -1) return stash(cleanLabel) + trail;
+      var hostM = url.match(/^https:\/\/([^\/:?#]+)/i);
+      var linkHost = hostM ? hostM[1].replace(/^www\./i, "") : "";
+      var hostSuffix = (linkHost && lbl.toLowerCase().indexOf(linkHost.toLowerCase()) === -1)
+        ? (' <span class="source-domain">(' + esc(linkHost) + ')</span>')
+        : '';
       return stash(
         '<a class="source-title-link" href="javascript:void(0)" data-url="' + esc(url)
-        + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + applyEmphasis(esc(lbl)) + ' ' + ico("ext") + '</a>'
+        + '" title="' + esc(url)
+        + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + cleanLabel + hostSuffix + ' ' + ico("ext") + '</a>'
       ) + trail;
     });
 
@@ -1617,7 +1662,7 @@ QBANK_SCRIPT_JS = r"""
     return safe;
   }
 
-  function renderMarkdown(raw) {
+  function renderMarkdown(raw, opts) {
     var src = String(raw || "").replace(/\u0000/g, "").replace(/\r\n?/g, "\n").trim();
     if (!src) return "";
     var blocks = [];
@@ -1670,7 +1715,7 @@ QBANK_SCRIPT_JS = r"""
       var hM = trm.match(/^(#{1,4})\s+(.+)$/);
       if (hM) {
         var lvl = hM[1].length;
-        htmlOut.push('<div class="md-h md-h' + lvl + '">' + renderInlineMarkdown(hM[2]) + '</div>');
+        htmlOut.push('<div class="md-h md-h' + lvl + '">' + renderInlineMarkdown(hM[2], opts) + '</div>');
         idx++;
         continue;
       }
@@ -1694,10 +1739,10 @@ QBANK_SCRIPT_JS = r"""
           idx++;
         }
         var tHtml = '<div class="table-scroll"><table class="md-table"><thead><tr>'
-          + hdrCells.map(function(c) { return '<th>' + renderInlineMarkdown(c) + '</th>'; }).join("")
+          + hdrCells.map(function(c) { return '<th>' + renderInlineMarkdown(c, opts) + '</th>'; }).join("")
           + '</tr></thead><tbody>'
           + bodyRows.map(function(r) {
-              return '<tr>' + r.map(function(c) { return '<td>' + renderInlineMarkdown(c) + '</td>'; }).join("") + '</tr>';
+              return '<tr>' + r.map(function(c) { return '<td>' + renderInlineMarkdown(c, opts) + '</td>'; }).join("") + '</tr>';
             }).join("")
           + '</tbody></table></div>';
         htmlOut.push(tHtml);
@@ -1710,16 +1755,16 @@ QBANK_SCRIPT_JS = r"""
           qLines.push(lines[idx].trim().replace(/^>\s?/, ""));
           idx++;
         }
-        htmlOut.push('<blockquote class="md-quote">' + qLines.map(renderInlineMarkdown).join("<br>") + '</blockquote>');
+        htmlOut.push('<blockquote class="md-quote">' + qLines.map(function(ql) { return renderInlineMarkdown(ql, opts); }).join("<br>") + '</blockquote>');
         continue;
       }
 
-      var listMatch0 = ln.match(/^([ \t]*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+      var listMatch0 = ln.match(/^([^\S\n]*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
       if (listMatch0) {
         var listBuf = [];
         var stack = [];
         function parseListLine(rawLn) {
-          var mm = rawLn.match(/^([ \t]*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+          var mm = rawLn.match(/^([^\S\n]*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
           if (!mm) return null;
           return {
             indent: mm[1].replace(/\t/g, "    ").length,
@@ -1775,7 +1820,7 @@ QBANK_SCRIPT_JS = r"""
           }
           var curTop = stack[stack.length - 1];
           if (curTop.hasOpenLi) listBuf.push('</li>');
-          listBuf.push('<li>' + renderInlineMarkdown(item.text));
+          listBuf.push('<li>' + renderInlineMarkdown(item.text, opts));
           curTop.hasOpenLi = true;
           idx++;
         }
@@ -1794,14 +1839,33 @@ QBANK_SCRIPT_JS = r"""
         idx++;
       }
       if (pLines.length) {
-        htmlOut.push('<p class="md-p">' + pLines.map(renderInlineMarkdown).join("<br>") + '</p>');
+        htmlOut.push('<p class="md-p">' + pLines.map(function(pl) { return renderInlineMarkdown(pl, opts); }).join("<br>") + '</p>');
+      } else {
+        htmlOut.push('<p class="md-p">' + renderInlineMarkdown(trm, opts) + '</p>');
+        idx++;
       }
     }
     return '<div class="md-body">' + htmlOut.join("") + '</div>';
   }
 
-  function formatChatText(raw) {
-    return renderMarkdown(raw);
+  function collectTurnAllowedUrls(turn) {
+    if (!turn || typeof turn !== "object") return [];
+    var raw = Array.isArray(turn.verified_urls) ? turn.verified_urls : [];
+    var out = [];
+    for (var i = 0; i < raw.length; i++) {
+      var u = String(raw[i] || "").trim();
+      if (/^https:\/\//i.test(u) && out.indexOf(u) === -1) out.push(u);
+    }
+    return out;
+  }
+
+  function formatChatText(raw, allowedUrls) {
+    var list = Array.isArray(allowedUrls)
+      ? allowedUrls.map(function(u) { return String(u || "").trim(); }).filter(function(u) { return /^https:\/\//i.test(u); })
+      : [];
+    return list.length
+      ? renderMarkdown(raw, { allowedUrls: list })
+      : renderMarkdown(raw, { allowLinks: false });
   }
 
   function safeDataUri(u) {
@@ -1920,14 +1984,46 @@ QBANK_SCRIPT_JS = r"""
     return out;
   }
 
-  function vitalSeverity(kind, val) {
+  function vitalSeverity(kind, val, extraVal) {
     if (!Number.isFinite(val)) return ["warn", T("vit_nd", "N/D")];
-    if (kind === "pas") return (val >= 180 || val < 90) ? ["crit", T("vit_crit", "CRITICO")] : ((val >= 140 || val < 100) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
-    if (kind === "fc") return (val > 125 || val < 48) ? ["crit", T("vit_crit", "CRITICO")] : ((val > 100 || val < 60) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
-    if (kind === "fr") return (val > 26 || val < 10) ? ["crit", T("vit_crit", "CRITICO")] : ((val > 20 || val < 12) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
-    if (kind === "spo2") return (val <= 90) ? ["crit", T("vit_hypox", "IPOSSIEMIA")] : ((val <= 94) ? ["warn", T("vit_low_o2", "RIDOTTA")] : ["ok", T("vit_norm", "NORMALE")]);
-    if (kind === "tc") return (val >= 38.5 || val < 35.5) ? ["crit", val >= 38.5 ? T("vit_feb", "FEBBRILE") : T("vit_hypo", "IPOTERMIA")] : ((val >= 37.4) ? ["warn", T("vit_subfeb", "SUBFEBBRILE")] : ["ok", T("vit_afeb", "APIRETICO")]);
-    if (kind === "gcs") return (val <= 12) ? ["crit", T("vit_alt", "ALTERATO")] : ((val < 15) ? ["warn", T("vit_drowsy", "SOPORE")] : ["ok", T("vit_intact", "INTEGRO")]);
+    if (kind === "pas") {
+      var tp = VITAL_THRESHOLDS.pa_sistolica;
+      var td = VITAL_THRESHOLDS.pa_diastolica;
+      var hasPad = Number.isFinite(extraVal);
+      if (val >= tp.crit_high || val < tp.crit_low || (hasPad && (extraVal >= td.crit_high || extraVal < td.crit_low))) {
+        return ["crit", T("vit_crit", "CRITICO")];
+      }
+      if (val >= tp.warn_high || val < tp.warn_low || (hasPad && (extraVal >= td.warn_high || extraVal < td.warn_low))) {
+        return ["warn", T("vit_alt", "ALTERATO")];
+      }
+      return ["ok", T("vit_norm", "NORMALE")];
+    }
+    if (kind === "fc") {
+      var tf = VITAL_THRESHOLDS.fc;
+      return (val > tf.crit_high || val < tf.crit_low) ? ["crit", T("vit_crit", "CRITICO")] : ((val > tf.warn_high || val < tf.warn_low) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
+    }
+    if (kind === "fr") {
+      var trr = VITAL_THRESHOLDS.fr;
+      return (val > trr.crit_high || val < trr.crit_low) ? ["crit", T("vit_crit", "CRITICO")] : ((val > trr.warn_high || val < trr.warn_low) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
+    }
+    if (kind === "spo2") {
+      var ts = VITAL_THRESHOLDS.spo2;
+      return (val <= ts.crit_low) ? ["crit", T("vit_hypox", "IPOSSIEMIA")] : ((val <= ts.warn_low) ? ["warn", T("vit_low_o2", "RIDOTTA")] : ["ok", T("vit_norm", "NORMALE")]);
+    }
+    if (kind === "tc") {
+      var tt = VITAL_THRESHOLDS.tc;
+      if (val >= tt.crit_high || val < tt.crit_low) {
+        return ["crit", val < tt.crit_low ? T("vit_hypo", "IPOTERMIA") : T("vit_feb", "FEBBRILE")];
+      }
+      if (val >= tt.warn_high || val < tt.warn_low) {
+        return ["warn", val < tt.warn_low ? T("vit_hypo", "IPOTERMIA") : T("vit_feb", "FEBBRILE")];
+      }
+      return ["ok", T("vit_afeb", "APIRETICO")];
+    }
+    if (kind === "gcs") {
+      var tg = VITAL_THRESHOLDS.gcs;
+      return (val <= tg.crit_low) ? ["crit", T("vit_alt", "ALTERATO")] : ((val < tg.warn_low) ? ["warn", T("vit_drowsy", "SOPORE")] : ["ok", T("vit_intact", "INTEGRO")]);
+    }
     return ["ok", "OK"];
   }
 
@@ -1943,10 +2039,33 @@ QBANK_SCRIPT_JS = r"""
   var paramsOpen = null;
   var highlightHint = "";
   var lastRenderedSlotIdx = -1;
+  var revealKeyArm = { idx: -1, until: 0 };
 
   function T(key, fallback) {
     var dict = (state && state.ui_strings) || {};
     return dict[key] !== undefined ? String(dict[key]) : String(fallback || "");
+  }
+
+  function isSingular(n) {
+    var v = Math.abs(Number(n) || 0);
+    var lang = (state && state.ui_language) ? String(state.ui_language) : "en";
+    return lang === "fr" ? (v === 0 || v === 1) : (v === 1);
+  }
+
+  function fmtDec(val, digits) {
+    var n = Number(val);
+    var d = typeof digits === "number" ? digits : 1;
+    if (!isFinite(n)) n = 0;
+    var lang = (state && state.ui_language) ? String(state.ui_language) : "en";
+    try {
+      if (typeof Intl !== "undefined" && Intl.NumberFormat) {
+        return new Intl.NumberFormat(lang, {
+          minimumFractionDigits: d,
+          maximumFractionDigits: d
+        }).format(n);
+      }
+    } catch (_e) {}
+    return n.toFixed(d);
   }
 
   function isParamsVisible() {
@@ -1996,7 +2115,7 @@ QBANK_SCRIPT_JS = r"""
       : T("src_hybrid_base", "Flashcard + Ricerca clinica web");
 
     var zeroWarn = matching === 0
-      ? '<div class="params-warn">' + esc(T("zero_filter_warn", "Nessuna flashcard corrisponde al filtro attivo.")) + '</div>'
+      ? '<div class="params-warn" role="alert">' + esc(T("zero_filter_warn", "Nessuna flashcard corrisponde al filtro attivo.")) + '</div>'
       : '';
 
     var canGenNext = !isGenerating && matching > 0 && ai.online;
@@ -2008,13 +2127,13 @@ QBANK_SCRIPT_JS = r"""
       + supLangs.map(function(l) { return opt(l.code, l.label, p.question_language || "auto"); }).join("");
 
     var exclSuspLbl = T("chk_exclude_susp", "Escludi carte sospese")
-      + (suspCnt > 0 ? (" (" + suspCnt + " " + T("suspended_word", "sospese") + ")") : "");
+      + (suspCnt > 0 ? (" (" + suspCnt + " " + (isSingular(suspCnt) ? T("suspended_word_one", "sospesa") : T("suspended_word", "sospese")) + ")") : "");
 
     return '<div class="params-drawer">'
       + '<div class="params-head">'
       + '<div class="params-title">' + ico("sliders") + ' ' + esc(T("params_title", "Parametri della sessione"))
       + ' <span style="font-weight:600;font-size:0.78rem;color:var(--text-muted);">('
-      + matching + ' ' + esc(T("cards_in_filter", "carte nel filtro")) + ' • ' + remaining + ' ' + esc(T("remaining_lbl", "non ancora viste")) + ')</span></div>'
+      + matching + ' ' + esc(isSingular(matching) ? T("card_in_filter_one", "carta nel filtro") : T("cards_in_filter", "carte nel filtro")) + ' • ' + remaining + ' ' + esc(isSingular(remaining) ? T("remaining_lbl_one", "non ancora vista") : T("remaining_lbl", "non ancora viste")) + ')</span></div>'
       + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
       + aiChip
       + '<button type="button" class="pill-btn" title="' + esc(T("btn_local_docs_tip")) + '" onclick="ClinSymApp.openSources()">' + ico("book") + ' ' + esc(T("btn_local_docs", "Documenti")) + ' (' + nRag + ')</button>'
@@ -2063,8 +2182,8 @@ QBANK_SCRIPT_JS = r"""
       + zeroWarn
       + '<div class="params-footer">'
       + '<div class="toggles-row">'
-      + '<label><input type="checkbox" ' + (p.exclude_suspended !== false ? 'checked' : '') + ' onchange="ClinSymApp.updateParam(\'exclude_suspended\', this.checked)" /> ' + esc(exclSuspLbl) + '</label>'
-      + '<label><input type="checkbox" ' + (p.open_access_media_enabled ? 'checked' : '') + ' onchange="ClinSymApp.updateParam(\'open_access_media_enabled\', this.checked)" /> ' + esc(T("chk_open_media", "Immagini mediche Open Access")) + '</label>'
+      + '<label><input id="csExclSusp" type="checkbox" ' + (p.exclude_suspended !== false ? 'checked' : '') + ' onchange="ClinSymApp.updateParam(\'exclude_suspended\', this.checked)" /> ' + esc(exclSuspLbl) + '</label>'
+      + '<label><input id="csOpenMedia" type="checkbox" ' + (p.open_access_media_enabled ? 'checked' : '') + ' onchange="ClinSymApp.updateParam(\'open_access_media_enabled\', this.checked)" /> ' + esc(T("chk_open_media", "Immagini mediche Open Access")) + '</label>'
       + '</div>'
       + (hasSlots
           ? '<button type="button" class="pill-btn primary" title="' + esc(genTitle) + '" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_next_q", "Prossimo quesito")) + '</button>'
@@ -2088,11 +2207,11 @@ QBANK_SCRIPT_JS = r"""
     var lblRr = T("vit_rr", "FR");
     var lblTemp = T("vit_temp", "TC");
     var tiles = [
-      [lblBp, pas + "/" + pad, "mmHg", lblMap + " " + pamVal + " mmHg", vitalSeverity("pas", pas)],
+      [lblBp, pas + "/" + pad, "mmHg", lblMap + " " + pamVal + " mmHg", vitalSeverity("pas", pas, pad)],
       [lblHr, String(fc), "bpm", String(vit.ritmo_polso || T("vit_reg", "Regolare")), vitalSeverity("fc", fc)],
       ["SpO₂", spo2 + "%", "", String(vit.ossigenoterapia_ingresso || T("vit_ra", "in aria ambiente")), vitalSeverity("spo2", spo2)],
       [lblRr, String(fr), T("vit_rr_unit", "atti/min"), lblRr, vitalSeverity("fr", fr)],
-      [lblTemp, tc.toFixed(1), "°C", lblTemp, vitalSeverity("tc", tc)],
+      [lblTemp, fmtDec(tc, 1), "°C", lblTemp, vitalSeverity("tc", tc)],
       ["GCS", gcs + "/15", "", "GCS", vitalSeverity("gcs", gcs)]
     ];
     return '<div class="vitals-grid">' + tiles.map(function(t) {
@@ -2138,12 +2257,15 @@ QBANK_SCRIPT_JS = r"""
             } else if (fl === "L" || fl === "BASSO" || fl === "↓" || fl === "LOW") {
               rCls = "lab-row-low"; bHtml = '<span class="badge badge-low-solid">' + esc(T("flag_low", "↓ BASSO")) + '</span>';
             }
-            return '<tr class="' + rCls + '"><td>' + renderInlineMarkdown(r.parametro) + '</td><td class="lab-val">' + renderInlineMarkdown(r.valore) + '</td><td class="nowrap">' + renderInlineMarkdown(r.unita || "") + '</td><td class="nowrap" style="font-family:var(--font-mono);color:var(--text-muted);">' + renderInlineMarkdown(r.range_rif || "—") + '</td><td class="nowrap">' + bHtml + '</td></tr>';
+            return '<tr class="' + rCls + '"><td>' + renderInlineMarkdown(r.parametro, { allowLinks: false }) + '</td><td class="lab-val">' + renderInlineMarkdown(r.valore, { allowLinks: false }) + '</td><td class="nowrap">' + renderInlineMarkdown(r.unita || "", { allowLinks: false }) + '</td><td class="nowrap" style="font-family:var(--font-mono);color:var(--text-muted);">' + renderInlineMarkdown(r.range_rif || "—", { allowLinks: false }) + '</td><td class="nowrap">' + bHtml + '</td></tr>';
           }).join("") + '</tbody></table></div>';
       }
       var egaUri = safeDataUri(rep._ega_svg_uri);
       var egaAlt = rep.titolo_esame || "EGA";
-      var egaHtml = egaUri ? ('<div class="ega-wrap"><img src="' + esc(egaUri) + '" alt="' + esc(egaAlt) + '" onclick="ClinSymApp.openLightbox(this.src, this.alt, \'wide\')" /></div>') : "";
+      var egaBtnLabel = egaAlt + " — " + T("click_zoom", "clicca per ingrandire");
+      var egaHtml = egaUri
+        ? ('<div class="ega-wrap"><button type="button" class="img-zoom-btn" aria-label="' + esc(egaBtnLabel) + '" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'wide\')"><img src="' + esc(egaUri) + '" alt="' + esc(egaAlt) + '" /></button></div>')
+        : "";
       var imgHtml = "";
       var gallery = [];
       if (Array.isArray(rep._media_gallery) && rep._media_gallery.length) {
@@ -2184,13 +2306,13 @@ QBANK_SCRIPT_JS = r"""
               : '';
             return '<div class="media-fig">'
               + viewBadge
-              + '<img src="' + esc(u) + '" alt="' + esc(capFull) + '" onclick="ClinSymApp.openLightbox(this.src, this.alt)" />'
+              + '<button type="button" class="img-zoom-btn" aria-label="' + esc(capFull + ' — ' + T("click_zoom", "clicca per ingrandire")) + '" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt)"><img src="' + esc(u) + '" alt="' + esc(capFull) + '" /></button>'
               + '<div class="media-cap">' + esc(capFull) + ' (' + esc(T("click_zoom", "clicca per ingrandire")) + ')' + srcLinkHtml + '</div>'
               + '</div>';
           }).join("")
           + '</div>';
       }
-      var descHtml = rep.referto_descrittivo ? ('<div class="report-desc"><strong>' + esc(T("report_lbl", "Referto:")) + '</strong> ' + renderInlineMarkdown(rep.referto_descrittivo) + '</div>') : "";
+      var descHtml = rep.referto_descrittivo ? ('<div class="report-desc"><strong>' + esc(T("report_lbl", "Referto:")) + '</strong> ' + renderInlineMarkdown(rep.referto_descrittivo, { allowLinks: false }) + '</div>') : "";
       return '<div class="report-box">'
         + '<div class="report-head"><div><div class="report-uo">' + esc(rep.unita_operativa || T("diag_uo_fallback", "Diagnostica")) + ' • REF. #' + String(idx + 1).padStart(3, "0") + '</div>'
         + '<div class="report-name">' + esc(rep.titolo_esame || T("exam_fallback", "Esame")) + '</div></div>'
@@ -2202,12 +2324,12 @@ QBANK_SCRIPT_JS = r"""
   }
 
   function renderLegalFooter() {
-    return '<div class="legal-footer">'
+    return '<footer class="legal-footer">'
       + '<span>' + esc(T("legal_disclaimer", "Solo uso didattico — Contenuti generati da AI (Google Gemini), non costituiscono parere medico o diagnosi clinica.")) + '</span>'
       + '<span class="legal-links">'
       + '<a class="legal-link coffee" href="javascript:void(0)" data-url="' + CLINSYM_COFFEE_URL + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + ico("coffee") + ' ' + esc(T("support_cta", "Offrimi un caffè")) + '</a>'
       + '<a class="legal-link" href="javascript:void(0)" data-url="' + CLINSYM_GITHUB_URL + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(T("github_lbl", "GitHub")) + ' ' + ico("ext") + '</a>'
-      + '</span></div>';
+      + '</span></footer>';
   }
 
   function renderSupportCard() {
@@ -2234,7 +2356,7 @@ QBANK_SCRIPT_JS = r"""
     var revQ = Number(sum.revealed_count || 0);
     var unansQ = Number(sum.unanswered_count || 0);
 
-    var accStr = ansQ > 0 ? (Number(sum.accuracy_pct || 0).toFixed(1) + "%") : "—";
+    var accStr = ansQ > 0 ? (fmtDec(Number(sum.accuracy_pct || 0), 1) + "%") : "—";
     var specHtml = specs.length ? ('<div class="card"><div class="card-header"><div class="card-title">' + esc(T("sum_by_spec", "Rendimento per area clinica")) + '</div></div>'
       + specs.map(function(sp) {
         return '<div style="margin-bottom:10px;"><div style="display:flex;justify-content:space-between;font-size:0.84rem;font-weight:700;">'
@@ -2252,7 +2374,7 @@ QBANK_SCRIPT_JS = r"""
         + missed.map(function(m) {
           return '<div class="anki-card-box" style="cursor:pointer;" onclick="ClinSymApp.goToQuestion(' + Number(m.index || 0) + ')">'
             + '<div><div style="font-weight:700;">#' + (Number(m.index || 0) + 1) + ' • ' + esc(m.title) + '</div>'
-            + '<div style="font-size:0.78rem;color:var(--text-muted);">' + esc(m.specialty) + ' • <b style="color:var(--crit);">' + esc(m.selected) + '</b> → <b style="color:var(--ok);">' + esc(m.correct) + ') ' + renderInlineMarkdown(m.correct_text) + '</b></div></div>'
+            + '<div style="font-size:0.78rem;color:var(--text-muted);">' + esc(m.specialty) + ' • <b style="color:var(--crit);">' + esc(m.selected) + '</b> → <b style="color:var(--ok);">' + esc(m.correct) + ') ' + renderInlineMarkdown(m.correct_text, { allowLinks: false }) + '</b></div></div>'
             + '<button type="button" class="pill-btn">' + esc(T("btn_review", "Rivedi")) + ' ' + ico("right") + '</button></div>';
         }).join("") + '</div>';
     } else if (ansQ > 0) {
@@ -2275,8 +2397,8 @@ QBANK_SCRIPT_JS = r"""
       ? '<button type="button" class="pill-btn primary" onclick="ClinSymApp.generateNext()" ' + (isAiOnline() && !state.is_generating ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("sum_continue", "Nuovo quesito")) + '</button>'
       : '<button type="button" class="pill-btn warn-btn" onclick="ClinSymApp.toggleParams(true)">' + ico("alert") + ' ' + esc(T("btn_zero_cards", "0 carte — Modifica filtro")) + '</button>';
 
-    var qCountWord = totQ === 1 ? T("q_singular", "quesito") : T("q_plural", "quesiti");
-    return '<div class="main-wrap">'
+    var qCountWord = isSingular(totQ) ? T("q_singular", "quesito") : T("q_plural", "quesiti");
+    return '<main class="main-wrap">'
       + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">'
       + '<div><h2 style="margin:0;font-size:1.25rem;">' + esc(T("sum_title", "Riepilogo della sessione")) + '</h2><div style="color:var(--text-muted);font-size:0.82rem;">' + totQ + ' ' + esc(qCountWord) + '</div></div>'
       + '<div style="display:flex;gap:8px;flex-wrap:wrap;">'
@@ -2290,7 +2412,7 @@ QBANK_SCRIPT_JS = r"""
       + (revQ > 0 ? '<div class="kpi-card"><div class="kpi-lbl">' + esc(T("kpi_rev", "Soluzioni Consultate")) + '</div><div class="kpi-val" style="color:var(--accent);">' + revQ + '</div><div class="kpi-sub">' + esc(T("kpi_rev_sub", "visualizzate senza risposta")) + '</div></div>' : '')
       + (unansQ > 0 ? '<div class="kpi-card"><div class="kpi-lbl">' + esc(T("kpi_unans", "Non Completati")) + '</div><div class="kpi-val" style="color:var(--warn);">' + unansQ + '</div><div class="kpi-sub">' + esc(T("kpi_unans_sub", "riprendibili in qualsiasi momento")) + '</div></div>' : '')
       + '</div>'
-      + specHtml + missedHtml + unansHtml + renderSupportCard() + renderLegalFooter() + '</div>';
+      + specHtml + missedHtml + unansHtml + renderSupportCard() + renderLegalFooter() + '</main>';
   }
 
   function renderDebriefSection(slot, q) {
@@ -2301,20 +2423,27 @@ QBANK_SCRIPT_JS = r"""
     var perla = q.perla_clinica || q.perla_ssm || "";
     var chatPending = isChatPendingForSlot(slot.index);
 
+    var srcs = Array.isArray(q.sources) ? q.sources.filter(function(s) { return s && typeof s === "object"; }) : [];
+    var verifiedUrls = srcs
+      .filter(function(s) { return s.source_type !== "local_rag" && /^https:\/\//i.test(String(s.url || "").trim()); })
+      .map(function(s) { return String(s.url).trim(); });
+    var debriefLinkOpts = { allowedUrls: verifiedUrls };
+    var noLinksOpts = { allowLinks: false };
+
     var resBanner = revealedDirect
-      ? ('<div class="result-banner info"><div style="display:flex;align-items:center;gap:8px;">' + ico("eye") + '<span>' + esc(T("res_direct", "Soluzione consultata — Risposta corretta:")) + ' '
-         + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text) + '</span></div></div>')
-      : ('<div class="result-banner ' + (isOk ? 'ok' : 'wrong') + '">'
+      ? ('<div class="result-banner info" role="status" aria-live="polite"><div style="display:flex;align-items:center;gap:8px;">' + ico("eye") + '<span>' + esc(T("res_direct", "Soluzione consultata — Risposta corretta:")) + ' '
+         + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text, noLinksOpts) + '</span></div></div>')
+      : ('<div class="result-banner ' + (isOk ? 'ok' : 'wrong') + '" role="status" aria-live="polite">'
          + '<div style="display:flex;align-items:center;gap:8px;">' + (isOk ? ico("check") : ico("x")) + '<span>' + (isOk
-             ? (esc(T("res_ok", "Risposta corretta")) + ' (' + esc(sel) + ') — ' + renderInlineMarkdown(q.correct_text))
-             : (esc(T("res_wrong", "Risposta errata")) + ' (' + esc(sel) + ') ' + esc(T("res_corr_is", "— Risposta corretta:")) + ' ' + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text)))
+             ? (esc(T("res_ok", "Risposta corretta")) + ' (' + esc(sel) + ') — ' + renderInlineMarkdown(q.correct_text, noLinksOpts))
+             : (esc(T("res_wrong", "Risposta errata")) + ' (' + esc(sel) + ') ' + esc(T("res_corr_is", "— Risposta corretta:")) + ' ' + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text, noLinksOpts)))
          + '</span></div></div>');
 
     var pearlHtml = (perla || q.sintesi_diagnostico_terapeutica || q.collegamento_flashcard)
       ? '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_pearl", "Discussione clinica")) + '</div></div>'
-        + (perla ? '<div class="pearl-box"><strong>' + esc(T("pearl_lbl", "Punto chiave:")) + '</strong> ' + renderInlineMarkdown(perla) + '</div>' : '')
-        + (q.sintesi_diagnostico_terapeutica ? '<div style="margin-top:10px;font-size:0.86rem;"><strong>' + esc(T("synth_lbl", "Inquadramento diagnostico-terapeutico")) + '</strong><div style="margin-top:4px;">' + renderMarkdown(q.sintesi_diagnostico_terapeutica) + '</div></div>' : '')
-        + (q.collegamento_flashcard ? '<div style="margin-top:10px;padding:9px 12px;border-radius:8px;background:var(--accent-bg);font-size:0.84rem;"><strong>' + esc(T("card_link_lbl", "Riferimento alla flashcard:")) + '</strong> ' + renderInlineMarkdown(q.collegamento_flashcard) + '</div>' : '')
+        + (perla ? '<div class="pearl-box"><strong>' + esc(T("pearl_lbl", "Punto chiave:")) + '</strong> ' + renderInlineMarkdown(perla, debriefLinkOpts) + '</div>' : '')
+        + (q.sintesi_diagnostico_terapeutica ? '<div style="margin-top:10px;font-size:0.86rem;"><strong>' + esc(T("synth_lbl", "Inquadramento diagnostico-terapeutico")) + '</strong><div style="margin-top:4px;">' + renderMarkdown(q.sintesi_diagnostico_terapeutica, debriefLinkOpts) + '</div></div>' : '')
+        + (q.collegamento_flashcard ? '<div style="margin-top:10px;padding:9px 12px;border-radius:8px;background:var(--accent-bg);font-size:0.84rem;"><strong>' + esc(T("card_link_lbl", "Riferimento alla flashcard:")) + '</strong> ' + renderInlineMarkdown(q.collegamento_flashcard, debriefLinkOpts) + '</div>' : '')
         + '</div>'
       : '';
 
@@ -2331,34 +2460,36 @@ QBANK_SCRIPT_JS = r"""
         }).join("") + '</div>'
       : '';
 
-    var srcs = Array.isArray(q.sources) ? q.sources.filter(function(s) { return s && typeof s === "object"; }) : [];
     var webBrief = String(q.sintesi_evidenze_web || "").trim();
+    var webGroundingUnavail = String(q.web_grounding_status || "").toLowerCase() === "unavailable";
     var srcHtml = "";
-    if (srcs.length || q.spiegazione_fonti_integrata || webBrief) {
+    if (srcs.length || q.spiegazione_fonti_integrata || webBrief || webGroundingUnavail) {
       var normHost = function(v) { return String(v || "").toLowerCase().replace(/^www\./, "").replace(/\/+$/, "").trim(); };
       srcHtml = '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_sources", "Fonti cliniche di riferimento")) + '</div></div>'
-        + (q.spiegazione_fonti_integrata ? '<div style="font-size:0.84rem;margin-bottom:8px;color:var(--text);">' + renderMarkdown(q.spiegazione_fonti_integrata) + '</div>' : '')
-        + (webBrief ? '<details data-detail-key="web_brief" style="margin-bottom:10px;"><summary>' + esc(T("show_web_brief", "Mostra sintesi delle evidenze")) + '</summary><div class="excerpt-md">' + renderMarkdown(webBrief) + '</div></details>' : '')
+        + (webGroundingUnavail ? '<div class="source-item" style="font-size:0.80rem;color:var(--warn);">' + ico("alert") + ' ' + esc(T("web_grounding_unavailable", "Verifica Web non disponibile per questo quesito (generato da flashcard/fonti locali).")) + '</div>' : '')
+        + (q.spiegazione_fonti_integrata ? '<div style="font-size:0.84rem;margin-bottom:8px;color:var(--text);">' + renderMarkdown(q.spiegazione_fonti_integrata, debriefLinkOpts) + '</div>' : '')
+        + (webBrief ? '<details data-detail-key="web_brief" style="margin-bottom:10px;"><summary>' + esc(T("show_web_brief", "Mostra sintesi delle evidenze")) + '</summary><div class="excerpt-md">' + renderMarkdown(webBrief, debriefLinkOpts) + '</div></details>' : '')
         + srcs.map(function(s, sIdx) {
           var badge = s.source_type === "local_rag"
             ? '<span class="badge badge-ok-solid">' + esc(s.source_file || "RAG") + ' (' + esc(T("page_short", "Pag.")) + ' ' + esc(s.page_start || 1) + ')</span>'
             : '<span class="badge badge-accent-solid">Google Web Search</span>';
-          var hasUrl = Boolean(s.url && /^https?:\/\//i.test(String(s.url)));
+          var hasUrl = Boolean(s.url && /^https:\/\//i.test(String(s.url)));
           var rawTitle = String(s.title || s.domain || s.url || "").trim();
           var rawDomain = String(s.domain || "").trim();
           var showDomain = Boolean(rawDomain && normHost(rawTitle) !== normHost(rawDomain) && normHost(rawTitle).indexOf(normHost(rawDomain)) === -1);
           var domainTag = showDomain ? ('<span class="source-domain">' + esc(rawDomain) + '</span>') : '';
           var titleNode = hasUrl
-            ? ('<a class="source-title-link" href="javascript:void(0)" data-url="' + esc(s.url) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(rawTitle) + '</a>')
+            ? ('<a class="source-title-link" href="javascript:void(0)" data-url="' + esc(s.url) + '" title="' + esc(s.url) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(rawTitle) + '</a>')
             : ('<strong>' + esc(rawTitle) + '</strong>');
           var linkBtn = hasUrl
-            ? ('<button type="button" class="pill-btn" data-url="' + esc(s.url) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + ico("ext") + ' ' + esc(T("btn_open_src", "Apri fonte")) + '</button>')
+            ? ('<button type="button" class="pill-btn" data-url="' + esc(s.url) + '" title="' + esc(s.url) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + ico("ext") + ' ' + esc(T("btn_open_src", "Apri fonte")) + '</button>')
             : '';
           var rowExcerpt = String(s.excerpt || "").trim();
+          var rowLinkOpts = s.source_type === "local_rag" ? noLinksOpts : debriefLinkOpts;
           return '<div class="source-item"><div class="source-top"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;flex:1;">' + badge + domainTag + '</div>' + linkBtn + '</div>'
             + '<div class="source-title-row">' + titleNode + '</div>'
-            + (s.explanation ? '<div style="font-size:0.80rem;color:var(--text-muted);margin-top:3px;">' + renderInlineMarkdown(s.explanation) + '</div>' : '')
-            + (rowExcerpt ? '<details data-detail-key="src_' + sIdx + '"><summary>' + esc(T("show_excerpt", "Mostra estratto")) + '</summary><div class="excerpt-md">' + renderMarkdown(rowExcerpt) + '</div></details>' : '')
+            + (s.explanation ? '<div style="font-size:0.80rem;color:var(--text-muted);margin-top:3px;">' + renderInlineMarkdown(s.explanation, rowLinkOpts) + '</div>' : '')
+            + (rowExcerpt ? '<details data-detail-key="src_' + sIdx + '"><summary>' + esc(T("show_excerpt", "Mostra estratto")) + '</summary><div class="excerpt-md">' + renderMarkdown(rowExcerpt, rowLinkOpts) + '</div></details>' : '')
             + '</div>';
         }).join("") + '</div>';
     }
@@ -2372,16 +2503,16 @@ QBANK_SCRIPT_JS = r"""
     var chatHtml = '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_tutor", "Approfondimento con Tutor clinico")) + '</div></div>'
       + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">'
       + quickChips.map(function(qp) {
-        return '<button type="button" class="pill-btn tutor-action-btn" data-prompt="' + esc(qp) + '" ' + (chatPending ? 'disabled' : '') + ' onclick="ClinSymApp.askTutor(this.getAttribute(\'data-prompt\'))">' + esc(qp) + '</button>';
+        return '<button type="button" class="pill-btn tutor-action-btn tutor-chip" data-prompt="' + esc(qp) + '" ' + (chatPending ? 'disabled' : '') + ' onclick="ClinSymApp.askTutor(this.getAttribute(\'data-prompt\'))">' + esc(qp) + '</button>';
       }).join("") + '</div>'
-      + '<div id="tutorChatLog" class="chat-log">'
+      + '<div id="tutorChatLog" class="chat-log" role="log" aria-live="polite" aria-relevant="additions text">'
       + chatTurns.map(function(t) {
-        return '<div class="chat-msg user">' + esc(t.q) + '</div><div class="chat-msg ai">' + formatChatText(t.a) + '</div>';
+        return '<div class="chat-msg user">' + esc(t.q) + '</div><div class="chat-msg ai">' + formatChatText(t.a, collectTurnAllowedUrls(t)) + '</div>';
       }).join("")
       + (chatPending ? '<div class="chat-msg ai"><em>' + esc(T("tutor_thinking", "Elaborazione risposta in corso...")) + '</em></div>' : '')
       + '</div>'
       + '<div class="chat-input-row">'
-      + '<input id="tutorChatInput" class="chat-input" placeholder="' + esc(T("tutor_placeholder", "Poni una domanda su diagnosi differenziale, soglie o linee guida...")) + '" onkeydown="if(event.key===\'Enter\' && !event.isComposing) ClinSymApp.askTutorFromInput()" />'
+      + '<input id="tutorChatInput" class="chat-input" aria-label="' + esc(T("tutor_placeholder", "Poni una domanda su diagnosi differenziale, soglie o linee guida...")) + '" placeholder="' + esc(T("tutor_placeholder", "Poni una domanda su diagnosi differenziale, soglie o linee guida...")) + '" onkeydown="if(event.key===\'Enter\' && !event.isComposing) ClinSymApp.askTutorFromInput()" />'
       + '<button id="btnTutorAsk" type="button" class="pill-btn primary tutor-action-btn" onclick="ClinSymApp.askTutorFromInput()" ' + (chatPending ? 'disabled' : '') + '>' + ico("send") + ' ' + esc(T("btn_ask", "Invia")) + '</button>'
       + '</div></div>';
 
@@ -2409,6 +2540,43 @@ QBANK_SCRIPT_JS = r"""
         prevChatSelStart = prevChatEl.selectionStart || 0;
         prevChatSelEnd = prevChatEl.selectionEnd || 0;
       } catch (e) {}
+    }
+
+    var prevFocusId = "";
+    var activeBefore = document.activeElement;
+    if (activeBefore && activeBefore !== document.body && activeBefore !== document.documentElement) {
+      var actFocusAttr = (typeof activeBefore.getAttribute === "function") ? activeBefore.getAttribute("data-focus-id") : "";
+      prevFocusId = String(actFocusAttr || activeBefore.id || "");
+    }
+
+    function restoreFocusAfterRender() {
+      if (sameSlot && prevChatFocused) {
+        var newChat = document.getElementById("tutorChatInput");
+        if (newChat) {
+          if (prevChatVal) newChat.value = prevChatVal;
+          if (typeof newChat.focus === "function") newChat.focus();
+          try { newChat.setSelectionRange(prevChatSelStart, prevChatSelEnd); } catch (e) {}
+          return;
+        }
+      }
+      if (prevFocusId) {
+        var safeFid = prevFocusId.replace(/["\\]/g, "");
+        var targetEl = (root && typeof root.querySelector === "function")
+          ? root.querySelector('[data-focus-id="' + safeFid + '"]')
+          : null;
+        if (!targetEl && document.getElementById) {
+          targetEl = document.getElementById(prevFocusId);
+        }
+        if (targetEl && !targetEl.disabled && typeof targetEl.focus === "function") {
+          try { targetEl.focus({ preventScroll: true }); } catch (e) { try { targetEl.focus(); } catch (_e) {} }
+        }
+      }
+    }
+
+    var uiLangCode = String(state.ui_language || "en").toLowerCase().slice(0, 2);
+    if (["it", "en", "es", "fr", "de"].indexOf(uiLangCode) === -1) uiLangCode = "en";
+    if (document.documentElement && typeof document.documentElement.setAttribute === "function") {
+      document.documentElement.setAttribute("lang", uiLangCode);
     }
 
     var openDetailsKeys = {};
@@ -2452,46 +2620,64 @@ QBANK_SCRIPT_JS = r"""
 
     var paramsVis = isParamsVisible();
     // Clean brand header: strictly "ClinSym" with nothing below the logo
-    var topbar = '<div class="topbar"><div class="topbar-inner">'
+    var topbar = '<header class="topbar"><div class="topbar-inner">'
       + '<div class="topbar-row">'
       + '<div class="brand-group">'
-      + '<div class="brand-icon"><svg viewBox="0 0 40 40" width="22" height="22"><polyline points="7,21 13,21 16,12 20,29 24,16 27,21 33,21" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
+      + '<div class="brand-icon"><svg viewBox="0 0 40 40" width="22" height="22" aria-hidden="true"><polyline points="7,21 13,21 16,12 20,29 24,16 27,21 33,21" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
       + '<div class="brand-text-wrap"><div class="brand-title">ClinSym</div></div></div>'
       + '<div class="toolbar-actions">'
-      + '<button type="button" class="pill-btn ' + (paramsVis && !viewSummary ? 'active' : '') + '" onclick="ClinSymApp.toggleParams()" title="' + esc(T("btn_params_tip")) + '">' + ico("sliders") + ' ' + esc(T("btn_params", "Parametri")) + '</button>'
-      + (slots.length > 0 ? '<button type="button" class="pill-btn ' + (viewSummary ? 'active' : '') + '" onclick="ClinSymApp.toggleSummary()">' + ico("chart") + ' ' + esc(T("btn_summary", "Riepilogo")) + '</button>' : '')
+      + '<button type="button" class="pill-btn ' + (paramsVis && !viewSummary ? 'active' : '') + '" data-focus-id="btn-params" aria-expanded="' + (paramsVis && !viewSummary ? 'true' : 'false') + '" onclick="ClinSymApp.toggleParams()" title="' + esc(T("btn_params_tip")) + '">' + ico("sliders") + ' ' + esc(T("btn_params", "Parametri")) + '</button>'
+      + (slots.length > 0 ? '<button type="button" class="pill-btn ' + (viewSummary ? 'active' : '') + '" data-focus-id="btn-summary" aria-pressed="' + (viewSummary ? 'true' : 'false') + '" onclick="ClinSymApp.toggleSummary()">' + ico("chart") + ' ' + esc(T("btn_summary", "Riepilogo")) + '</button>' : '')
       + (slots.length > 0 && !viewSummary
           ? (matching === 0
-              ? '<button type="button" class="pill-btn warn-btn" onclick="ClinSymApp.toggleParams(true)">' + ico("alert") + ' ' + esc(T("btn_zero_cards", "0 carte — Modifica filtro")) + '</button>'
-              : '<button type="button" class="pill-btn primary" title="' + esc(nextDisabledTitle) + '" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_next_q", "Prossimo quesito")) + '</button>')
+              ? '<button type="button" class="pill-btn warn-btn" data-focus-id="btn-next-q" onclick="ClinSymApp.toggleParams(true)">' + ico("alert") + ' ' + esc(T("btn_zero_cards", "0 carte — Modifica filtro")) + '</button>'
+              : '<button type="button" class="pill-btn primary" data-focus-id="btn-next-q" title="' + esc(nextDisabledTitle) + '" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_next_q", "Prossimo quesito")) + '</button>')
           : '')
       + '</div></div>';
 
     if (slots.length > 0) {
-      topbar += '<div class="q-rail">'
+      topbar += '<nav class="q-rail" aria-label="' + esc(T("aria_q_rail", "Navigazione quesiti")) + '">'
         + slots.map(function(s, i) {
           if (!s || typeof s !== "object") return "";
           var cls = "q-pill";
-          if (s.status === "generating" || s.status === "pending") cls += " generating";
-          else if (s.submitted) {
-            if (s.revealed_without_answer) cls += " revealed";
-            else if (s.is_correct === true) cls += " correct";
-            else if (s.is_correct === false) cls += " wrong";
+          var symHtml = "";
+          var statusLbl = T("aria_status_pending", "Non completato");
+          if (s.status === "generating" || s.status === "pending") {
+            cls += " generating";
+            symHtml = '<span aria-hidden="true">' + ico("loader") + '</span>';
+            statusLbl = T("aria_status_generating", "In generazione");
+          } else if (s.status === "error") {
+            symHtml = '<span aria-hidden="true">!</span>';
+            statusLbl = T("aria_status_error", "Errore di generazione");
+          } else if (s.submitted) {
+            if (s.revealed_without_answer) {
+              cls += " revealed";
+              symHtml = '<span aria-hidden="true">' + ico("eye") + '</span>';
+              statusLbl = T("aria_status_revealed", "Soluzione consultata");
+            } else if (s.is_correct === true) {
+              cls += " correct";
+              symHtml = '<span aria-hidden="true">✓</span>';
+              statusLbl = T("aria_status_correct", "Risposta corretta");
+            } else if (s.is_correct === false) {
+              cls += " wrong";
+              symHtml = '<span aria-hidden="true">✗</span>';
+              statusLbl = T("aria_status_wrong", "Risposta errata");
+            }
           }
-          if (i === curIdx && !viewSummary) cls += " current";
-          var symHtml = (s.status === "generating" || s.status === "pending")
-            ? ico("loader")
-            : (s.status === "error" ? "!" : (s.submitted && s.revealed_without_answer ? ico("eye") : ""));
-          return '<button type="button" class="' + cls + '" onclick="ClinSymApp.goToQuestion(' + i + ')">' + (i + 1) + (symHtml ? (' ' + symHtml) : '') + '</button>';
+          var isCurPill = (i === curIdx && !viewSummary);
+          if (isCurPill) cls += " current";
+          var pillLabel = T("q_upper", "CASO") + " #" + (i + 1) + " — " + statusLbl;
+          return '<button type="button" class="' + cls + '" data-focus-id="q-pill-' + i + '" aria-label="' + esc(pillLabel) + '"' + (isCurPill ? ' aria-current="step"' : '') + ' onclick="ClinSymApp.goToQuestion(' + i + ')">' + (i + 1) + (symHtml ? (' ' + symHtml) : '') + '</button>';
         }).join("")
-        + '<button type="button" class="q-pill add-next" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + ' title="' + esc(nextDisabledTitle) + '">' + ico("plus") + ' ' + esc(T("btn_new_pill", "Nuovo")) + '</button>'
-        + '</div>';
+        + '<button type="button" class="q-pill add-next" data-focus-id="q-pill-new" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + ' title="' + esc(nextDisabledTitle) + '">' + ico("plus") + ' ' + esc(T("btn_new_pill", "Nuovo")) + '</button>'
+        + '</nav>';
     }
-    topbar += '</div></div>';
+    topbar += '</div></header>';
 
     if (viewSummary) {
       root.innerHTML = topbar + renderSummaryView();
       lastRenderedSlotIdx = -1;
+      restoreFocusAfterRender();
       return;
     }
 
@@ -2501,53 +2687,60 @@ QBANK_SCRIPT_JS = r"""
       var canStart = Boolean(matching > 0 && aiOnline && !isGen);
       var warnNote = "";
       if (!matching) {
-        warnNote = '<div style="color:var(--warn);font-weight:700;font-size:0.86rem;margin-bottom:12px;">' + esc(T("zero_filter_warn")) + '</div>';
+        warnNote = '<div role="alert" style="color:var(--warn);font-weight:700;font-size:0.86rem;margin-bottom:12px;">' + esc(T("zero_filter_warn")) + '</div>';
       } else if (aiChecking) {
-        warnNote = '<div style="color:var(--text-muted);font-weight:600;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_checking", "Verifica connessione Gemini...")) + '</div>';
+        warnNote = '<div role="status" aria-live="polite" style="color:var(--text-muted);font-weight:600;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_checking", "Verifica connessione Gemini...")) + '</div>';
       } else if (!aiOnline) {
-        warnNote = '<div style="color:var(--warn);font-weight:700;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_offline_msg")) + '</div>'
-          + '<div style="margin-bottom:14px;"><button type="button" class="pill-btn" onclick="ClinSymApp.reprobeAi()">' + ico("refresh") + ' ' + esc(T("btn_reprobe", "Verifica connessione")) + '</button></div>';
+        warnNote = '<div role="alert" style="color:var(--warn);font-weight:700;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_offline_msg")) + '</div>'
+          + '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:14px;">'
+          + '<button type="button" class="pill-btn primary" onclick="ClinSymApp.openSettings()">' + ico("settings") + ' ' + esc(T("btn_settings", "Impostazioni")) + '</button>'
+          + '<button type="button" class="pill-btn" onclick="ClinSymApp.reprobeAi()">' + ico("refresh") + ' ' + esc(T("btn_reprobe", "Verifica connessione")) + '</button>'
+          + '</div>';
       }
-      root.innerHTML = topbar + '<div class="main-wrap">'
+      var totalRaw = Number(ps.total_raw !== undefined ? ps.total_raw : (ps.total || 0));
+      root.innerHTML = topbar + '<main class="main-wrap">'
         + paramsBlock
         + '<div class="center-state">'
         + '<h2 style="margin:0 0 8px 0;font-size:1.22rem;">' + esc(T("welcome_title", "Sessione clinica pronta")) + '</h2>'
         + '<div style="color:var(--text-muted);max-width:560px;margin:0 auto 18px auto;font-size:0.88rem;">'
         + esc(T("welcome_body_1", "Generazione progressiva")) + ' <strong>' + esc(T("welcome_body_strong", "un caso alla volta")) + '</strong> '
-        + esc(T("welcome_body_2", "dalle")) + ' <strong>' + Number(ps.total_raw !== undefined ? ps.total_raw : (ps.total || 0)) + ' ' + esc(T("welcome_body_3", "flashcard selezionate")) + '</strong>. '
+        + esc(isSingular(totalRaw) ? T("welcome_body_2_one", "da") : T("welcome_body_2", "dalle")) + ' <strong>' + totalRaw + ' ' + esc(isSingular(totalRaw) ? T("welcome_body_3_one", "flashcard selezionata") : T("welcome_body_3", "flashcard selezionate")) + '</strong>. '
         + esc(T("welcome_body_4", "")) + '</div>'
         + warnNote
         + '<button type="button" class="pill-btn primary lg" onclick="ClinSymApp.generateNext()" ' + (canStart ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_gen_first", "Genera primo quesito")) + '</button>'
-        + '</div></div>';
+        + '</div>' + renderLegalFooter() + '</main>';
       lastRenderedSlotIdx = -1;
+      restoreFocusAfterRender();
       return;
     }
 
     if (slot.status === "pending" || slot.status === "generating") {
-      root.innerHTML = topbar + '<div class="main-wrap">'
+      root.innerHTML = topbar + '<main class="main-wrap">'
         + paramsBlock
-        + '<div class="center-state">'
-        + '<div class="spinner"></div>'
+        + '<div class="center-state" role="status" aria-live="polite" aria-busy="true">'
+        + '<div class="spinner" aria-hidden="true"></div>'
         + '<h3 style="margin:0 0 6px 0;font-size:1.05rem;">' + esc(T("generating_q", "Preparazione caso clinico")) + ' #' + (curIdx + 1) + '</h3>'
-        + '<div style="color:var(--text-muted);font-size:0.86rem;margin-bottom:16px;">' + esc(slot.status_message || "...") + '</div>'
+        + '<div id="genStatusMsg" data-slot-index="' + curIdx + '" style="color:var(--text-muted);font-size:0.86rem;margin-bottom:16px;">' + esc(slot.status_message || "...") + '</div>'
         + '<button type="button" class="pill-btn" onclick="ClinSymApp.cancelGeneration()">' + ico("x") + ' ' + esc(T("btn_cancel_gen", "Annulla")) + '</button>'
-        + '</div></div>';
+        + '</div></main>';
       lastRenderedSlotIdx = curIdx;
+      restoreFocusAfterRender();
       return;
     }
 
     if (slot.status === "error" || !slot.question) {
-      root.innerHTML = topbar + '<div class="main-wrap">'
+      root.innerHTML = topbar + '<main class="main-wrap">'
         + paramsBlock
-        + '<div class="center-state">'
+        + '<div class="center-state" role="alert" aria-live="assertive">'
         + '<h3 style="margin:0 0 8px 0;font-size:1.05rem;">' + esc(T("error_q", "Generazione non completata")) + ' #' + (curIdx + 1) + '</h3>'
         + '<div style="color:var(--crit);font-size:0.84rem;max-width:600px;margin:0 auto 16px auto;">' + esc(slot.error_message || "") + '</div>'
         + '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">'
         + '<button type="button" class="pill-btn primary" ' + (isGen ? 'disabled' : '') + ' onclick="ClinSymApp.retryQuestion(' + curIdx + ')">' + ico("refresh") + ' ' + esc(T("btn_retry", "Riprova")) + '</button>'
         + '<button type="button" class="pill-btn" onclick="ClinSymApp.openSettings()">' + ico("settings") + ' ' + esc(T("btn_settings", "Impostazioni")) + '</button>'
         + '<button type="button" class="pill-btn" ' + (isGen ? 'disabled' : '') + ' onclick="ClinSymApp.discardErrorSlot(' + curIdx + ')">' + ico("x") + ' ' + esc(T("btn_discard", "Rimuovi")) + '</button>'
-        + '</div></div></div>';
+        + '</div></div></main>';
       lastRenderedSlotIdx = curIdx;
+      restoreFocusAfterRender();
       return;
     }
 
@@ -2556,7 +2749,12 @@ QBANK_SCRIPT_JS = r"""
     var vit = (q.parametri_vitali && typeof q.parametri_vitali === "object") ? q.parametri_vitali : {};
     var vign = (q.vignetta_clinica && typeof q.vignetta_clinica === "object") ? q.vignetta_clinica : {};
     var revealed = Boolean(slot.submitted);
-    var stabCls = q._stability_tone === "red" ? "badge-red" : (q._stability_tone === "orange" ? "badge-orange" : "badge-green");
+    var stabCls = q._stability_tone === "red" ? "badge-red" : ((q._stability_tone === "amber" || q._stability_tone === "orange") ? "badge-orange" : "badge-green");
+    var qNoLinks = { allowLinks: false };
+    var qVerifiedUrls = (Array.isArray(q.sources) ? q.sources : [])
+      .filter(function(s) { return s && typeof s === "object" && s.source_type !== "local_rag" && /^https:\/\//i.test(String(s.url || "").trim()); })
+      .map(function(s) { return String(s.url).trim(); });
+    var qExplLinks = { allowedUrls: qVerifiedUrls };
 
     var etaNum = parseFiniteNum(paz.eta, 55);
     var etaText = etaNum < 1
@@ -2567,7 +2765,7 @@ QBANK_SCRIPT_JS = r"""
       + '<div style="flex:1;min-width:240px;">'
       + '<div class="pb-dept">' + esc(paz.reparto || T("dept_fallback", "Area Clinica")) + ' • ' + esc(T("q_upper", "CASO")) + ' #' + (curIdx + 1) + '</div>'
       + '<div class="pb-name">' + esc(paz.iniziali || T("patient_fallback", "Paziente")) + ' — ' + esc(etaText) + ' (' + esc(paz.sesso || "M") + ')' + esc(bmiPart) + '</div>'
-      + '<div class="pb-meta"><strong>' + esc(T("chief_complaint", "Motivo dell'accesso:")) + '</strong> ' + renderInlineMarkdown(paz.motivo_ingresso || "") + '</div>'
+      + '<div class="pb-meta"><strong>' + esc(T("chief_complaint", "Motivo dell'accesso:")) + '</strong> ' + renderInlineMarkdown(paz.motivo_ingresso || "", qNoLinks) + '</div>'
       + '</div>'
       + '<div class="pb-badges">'
       + '<span class="badge badge-teal">' + esc(q.specialita || T("spec_fallback", "Medicina Clinica")) + '</span>'
@@ -2588,7 +2786,7 @@ QBANK_SCRIPT_JS = r"""
         var srcLinkHtml = srcUrl
           ? (' · <a class="media-src-link" href="javascript:void(0)" data-url="' + esc(srcUrl) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(T("media_source_link", "Fonte originale")) + '</a>')
           : '';
-        return '<div class="media-fig"><img src="' + esc(uri) + '" alt="' + esc(cap) + '" onclick="ClinSymApp.openLightbox(this.src, this.alt)" /><div class="media-cap">' + esc(cap) + ' (' + esc(T("click_zoom", "clicca per ingrandire")) + ')' + srcLinkHtml + '</div></div>';
+        return '<div class="media-fig"><button type="button" class="img-zoom-btn" aria-label="' + esc(cap + ' — ' + T("click_zoom", "clicca per ingrandire")) + '" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt)"><img src="' + esc(uri) + '" alt="' + esc(cap) + '" /></button><div class="media-cap">' + esc(cap) + ' (' + esc(T("click_zoom", "clicca per ingrandire")) + ')' + srcLinkHtml + '</div></div>';
       }).join("");
     }
 
@@ -2598,9 +2796,9 @@ QBANK_SCRIPT_JS = r"""
     var cConsc = cleanChipLabel(paz.stato_coscienza);
     if (cPost || cSkin || cConsc) {
       eoChips = '<div class="eo-chips">'
-        + (cPost ? ('<span class="eo-chip"><strong>' + esc(T("lbl_posture", "Decubito")) + ':</strong><span>' + renderInlineMarkdown(cPost) + '</span></span>') : '')
-        + (cSkin ? ('<span class="eo-chip"><strong>' + esc(T("lbl_skin", "Cute e mucose")) + ':</strong><span>' + renderInlineMarkdown(cSkin) + '</span></span>') : '')
-        + (cConsc ? ('<span class="eo-chip"><strong>' + esc(T("lbl_consc", "Coscienza")) + ':</strong><span>' + renderInlineMarkdown(cConsc) + '</span></span>') : '')
+        + (cPost ? ('<span class="eo-chip"><strong>' + esc(T("lbl_posture", "Decubito")) + ':</strong><span>' + renderInlineMarkdown(cPost, qNoLinks) + '</span></span>') : '')
+        + (cSkin ? ('<span class="eo-chip"><strong>' + esc(T("lbl_skin", "Cute e mucose")) + ':</strong><span>' + renderInlineMarkdown(cSkin, qNoLinks) + '</span></span>') : '')
+        + (cConsc ? ('<span class="eo-chip"><strong>' + esc(T("lbl_consc", "Coscienza")) + ':</strong><span>' + renderInlineMarkdown(cConsc, qNoLinks) + '</span></span>') : '')
         + '</div>';
     }
 
@@ -2608,7 +2806,7 @@ QBANK_SCRIPT_JS = r"""
     var patCap = (paz.iniziali || T("patient_fallback", "Paziente")) + " — " + etaText + " (" + (paz.sesso || "M") + ")";
     var patientCardHtml = patSvgUri
       ? '<div class="card patient-svg-card">'
-        + '<div class="patient-svg-frame" tabindex="0" role="button" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'portrait\');" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault(); var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'portrait\');}">'
+        + '<div class="patient-svg-frame" tabindex="0" role="button" aria-label="' + esc(patCap + ' — ' + T("click_zoom", "clicca per ingrandire")) + '" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'portrait\');" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault(); var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'portrait\');}">'
         + '<img src="' + esc(patSvgUri) + '" alt="' + esc(patCap) + '" decoding="sync" />'
         + '<span class="patient-svg-zoom" aria-hidden="true">' + ico("zoom") + '</span>'
         + '</div></div>'
@@ -2617,12 +2815,12 @@ QBANK_SCRIPT_JS = r"""
     var clinicalRightHtml = '<div><div class="card">'
       + '<div class="card-header"><div class="card-title">' + esc(T("card_vignette", "Anamnesi e presentazione")) + '</div>'
       + '<div style="display:flex;gap:8px;flex-wrap:wrap;">'
-      + '<button type="button" class="pill-btn ' + (slot.show_key_clues ? 'active' : '') + '" onclick="ClinSymApp.toggleKeyClues()">' + ico("sparkles") + ' ' + esc(T("btn_key_clues", "Indizi chiave")) + '</button>'
-      + '<button type="button" class="pill-btn" onclick="ClinSymApp.highlightSelection()">' + ico("highlight") + ' ' + esc(T("btn_highlight", "Evidenzia")) + '</button>'
-      + (hasUserHl ? '<button type="button" class="pill-btn" onclick="ClinSymApp.clearHighlights()">' + ico("x") + ' ' + esc(T("btn_clear_hl", "Pulisci")) + '</button>' : '')
+      + '<button type="button" class="pill-btn ' + (slot.show_key_clues ? 'active' : '') + '" data-focus-id="btn-key-clues" aria-pressed="' + (slot.show_key_clues ? 'true' : 'false') + '" onclick="ClinSymApp.toggleKeyClues()">' + ico("sparkles") + ' ' + esc(T("btn_key_clues", "Indizi chiave")) + '</button>'
+      + '<button type="button" class="pill-btn" data-focus-id="btn-highlight" onclick="ClinSymApp.highlightSelection()">' + ico("highlight") + ' ' + esc(T("btn_highlight", "Evidenzia")) + '</button>'
+      + (hasUserHl ? '<button type="button" class="pill-btn" data-focus-id="btn-clear-hl" onclick="ClinSymApp.clearHighlights()">' + ico("x") + ' ' + esc(T("btn_clear_hl", "Pulisci")) + '</button>' : '')
       + '</div></div>'
-      + (highlightHint ? ('<div class="hl-notice">' + esc(highlightHint) + '</div>') : '')
-      + (paz.aspetto_generale ? ('<div style="margin-bottom:7px;font-size:0.84rem;color:var(--text-muted);"><strong>' + esc(T("general_inspect", "Ispezione generale:")) + '</strong> ' + renderInlineMarkdown(paz.aspetto_generale) + '</div>') : '')
+      + (highlightHint ? ('<div class="hl-notice" role="status" aria-live="polite">' + esc(highlightHint) + '</div>') : '')
+      + (paz.aspetto_generale ? ('<div style="margin-bottom:7px;font-size:0.84rem;color:var(--text-muted);"><strong>' + esc(T("general_inspect", "Ispezione generale:")) + '</strong> ' + renderInlineMarkdown(paz.aspetto_generale, qNoLinks) + '</div>') : '')
       + '<div class="vignette-text" data-hl-field="pres">' + presHtml + '</div>'
       + '</div>'
       + '<div class="card">'
@@ -2660,18 +2858,24 @@ QBANK_SCRIPT_JS = r"""
       }
       var ctxAttr = revealed
         ? ''
-        : ' tabindex="0" role="button" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}" oncontextmenu="event.preventDefault(); ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"';
-      return '<div class="' + cls + '" data-letter="' + esc(ltr) + '" onclick="ClinSymApp.selectOption(this.getAttribute(\'data-letter\'))"' + ctxAttr + '>'
+        : ' tabindex="0" role="radio" aria-checked="' + (isSel ? 'true' : 'false') + '" onkeydown="if(event.target!==this)return;if(event.key===\'Enter\'){event.preventDefault();if(this.classList.contains(\'selected\')){ClinSymApp.submitAnswer();}else{ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}}else if(event.key===\' \'){event.preventDefault();ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}" oncontextmenu="event.preventDefault(); ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"';
+      var strikeLbl = T("aria_strike_opt", "Escludi opzione") + " " + ltr;
+      var strikeBtnHtml = !revealed
+        ? ('<button type="button" class="strike-btn" data-letter="' + esc(ltr) + '" data-focus-id="strike-' + esc(ltr) + '" aria-label="' + esc(strikeLbl) + '" title="' + esc(strikeLbl) + '" aria-pressed="' + (isStruck ? 'true' : 'false') + '" onclick="ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"><span aria-hidden="true" style="text-decoration:line-through">S</span></button>')
+        : '';
+      return '<div class="opt-row' + (!revealed && isStruck ? ' struck' : '') + '">'
+        + '<div class="' + cls + '" data-letter="' + esc(ltr) + '" data-focus-id="opt-' + esc(ltr) + '" onclick="ClinSymApp.selectOption(this.getAttribute(\'data-letter\'))"' + ctxAttr + '>'
         + '<div class="opt-letter">' + esc(ltr) + '</div>'
-        + '<div class="opt-body"><div class="opt-text">' + renderInlineMarkdown(opt.testo) + statusBadge + '</div>'
-        + (revealed && opt.spiegazione ? ('<div class="opt-expl">' + renderMarkdown(opt.spiegazione) + '</div>') : '')
+        + '<div class="opt-body"><div class="opt-text">' + renderInlineMarkdown(opt.testo, qNoLinks) + statusBadge + '</div>'
+        + (revealed && opt.spiegazione ? ('<div class="opt-expl">' + renderMarkdown(opt.spiegazione, qExplLinks) + '</div>') : '')
         + '</div>'
-        + (!revealed ? ('<button type="button" class="strike-btn" data-letter="' + esc(ltr) + '" onclick="event.stopPropagation(); ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"><span style="text-decoration:line-through">S</span></button>') : '')
+        + '</div>'
+        + strikeBtnHtml
         + '</div>';
     }).join("");
 
     var tipHtml = (!revealed && q.attending_tip && slot.show_attending_tip)
-      ? '<div class="tip-box"><strong>' + esc(T("btn_tip", "Suggerimento")) + ':</strong> ' + renderInlineMarkdown(q.attending_tip) + '</div>'
+      ? '<div class="tip-box"><strong>' + esc(T("btn_tip", "Suggerimento")) + ':</strong> ' + renderInlineMarkdown(q.attending_tip, qNoLinks) + '</div>'
       : '';
 
     var actionRow = "";
@@ -2679,23 +2883,25 @@ QBANK_SCRIPT_JS = r"""
       actionRow = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap;">'
         + '<div>'
         + (q.attending_tip && !slot.show_attending_tip
-            ? '<button type="button" class="pill-btn" onclick="ClinSymApp.revealTip()">' + ico("tip") + ' ' + esc(T("btn_tip", "Suggerimento")) + '</button>'
+            ? '<button type="button" class="pill-btn" data-focus-id="btn-tip" onclick="ClinSymApp.revealTip()">' + ico("tip") + ' ' + esc(T("btn_tip", "Suggerimento")) + '</button>'
             : '')
         + '</div>'
         + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
-        + '<button type="button" class="pill-btn" onclick="ClinSymApp.revealSolution()" title="' + esc(T("btn_reveal_tip")) + '">' + ico("eye") + ' ' + esc(T("btn_reveal", "Mostra soluzione")) + '</button>'
+        + '<button type="button" class="pill-btn" data-focus-id="btn-reveal" onclick="ClinSymApp.revealSolution()" title="' + esc(T("btn_reveal_tip")) + '">' + ico("eye") + ' ' + esc(T("btn_reveal", "Mostra soluzione")) + '</button>'
         + '<button id="btnSubmitAnswer" type="button" class="pill-btn primary" onclick="ClinSymApp.submitAnswer()" ' + (slot.selected_letter ? '' : 'disabled') + '>' + ico("check") + ' ' + esc(T("btn_submit", "Conferma risposta")) + '</button>'
         + '</div>'
         + '</div>';
     }
 
     var domandaTxt = q.domanda || q.domanda_ssm || "";
+    var shortcutsEnabled = state.single_key_shortcuts !== false;
     var mcqCard = '<div class="card">'
       + '<div class="card-header"><div class="card-title">' + esc(T("card_mcq", "Quesito clinico")) + '</div>'
-      + '<span style="font-size:0.74rem;color:var(--text-muted);">' + esc(T("mcq_shortcuts")) + '</span></div>'
+      + (shortcutsEnabled ? ('<span style="font-size:0.74rem;color:var(--text-muted);">' + esc(T("mcq_shortcuts")) + '</span>') : '') + '</div>'
       + tipHtml
-      + '<div class="question-stem">' + renderInlineMarkdown(domandaTxt) + '</div>'
-      + '<div class="opt-list">' + optsHtml + '</div>'
+      + '<div class="question-stem">' + renderInlineMarkdown(domandaTxt, qNoLinks) + '</div>'
+      + '<div class="opt-list" role="radiogroup" aria-label="' + esc(T("aria_options_group", "Opzioni di risposta")) + '">' + optsHtml + '</div>'
+      + '<div id="revealConfirmHint" role="status" aria-live="polite" style="font-size:0.78rem;color:var(--warn);font-weight:700;margin-top:6px;"></div>'
       + actionRow
       + '</div>';
 
@@ -2717,17 +2923,23 @@ QBANK_SCRIPT_JS = r"""
       + nextFooterBtn
       + '</div></div>';
 
-    root.innerHTML = topbar + '<div class="main-wrap">'
+    var rawQLang = String(state.question_language_resolved || p.question_language || "auto").toLowerCase().slice(0, 2);
+    var qLangCode = (["it", "en", "es", "fr", "de"].indexOf(rawQLang) !== -1) ? rawQLang : uiLangCode;
+    var caseLangAttr = (qLangCode && qLangCode !== uiLangCode) ? (' lang="' + esc(qLangCode) + '"') : '';
+
+    root.innerHTML = topbar + '<main class="main-wrap">'
       + paramsBlock
+      + '<article class="case-article"' + caseLangAttr + '>'
       + bannerHtml
       + renderVitals(vit)
       + vignetteBlock
       + renderReports(q.esami_effettuati, revealed)
       + mcqCard
       + (revealed ? renderDebriefSection(slot, q) : '')
+      + '</article>'
       + footerNav
       + renderLegalFooter()
-      + '</div>';
+      + '</main>';
 
     lastRenderedSlotIdx = curIdx;
 
@@ -2741,15 +2953,10 @@ QBANK_SCRIPT_JS = r"""
       var newChatEl = document.getElementById("tutorChatInput");
       if (newChatEl && prevChatVal) {
         newChatEl.value = prevChatVal;
-        if (prevChatFocused) {
-          newChatEl.focus();
-          try { newChatEl.setSelectionRange(prevChatSelStart, prevChatSelEnd); } catch (e) {}
-        }
-      } else if (newChatEl && prevChatFocused) {
-        newChatEl.focus();
       }
       window.scrollTo(0, prevScrollY);
     }
+    restoreFocusAfterRender();
     var curPill = root.querySelector(".q-pill.current");
     if (curPill && curPill.scrollIntoView) {
       try { curPill.scrollIntoView({ inline: "nearest", block: "nearest" }); } catch (e) {}
@@ -2760,8 +2967,47 @@ QBANK_SCRIPT_JS = r"""
     updateState: function(newState) {
       state = newState;
       highlightHint = "";
+      revealKeyArm = { idx: -1, until: 0 };
       if (state.force_summary) viewSummary = true;
       if (state.collapse_params) paramsOpen = false;
+      renderApp();
+    },
+    patchGenerationStatus: function(idx, msg) {
+      if (!state || !Array.isArray(state.slots) || !state.slots[idx]) return;
+      state.slots[idx].status = "generating";
+      state.slots[idx].status_message = String(msg || "");
+      if (viewSummary || Number(state.current_index) !== Number(idx)) return;
+      var el = document.getElementById("genStatusMsg");
+      if (el && Number(el.getAttribute("data-slot-index")) === Number(idx)) {
+        el.textContent = String(msg || "...");
+      } else {
+        renderApp();
+      }
+    },
+    patchAiStatus: function(aiStatus) {
+      if (!state) return;
+      state.ai_status = (aiStatus && typeof aiStatus === "object") ? aiStatus : {};
+      var slots = Array.isArray(state.slots) ? state.slots : [];
+      var slot = slots[Number(state.current_index || 0)] || null;
+      if (!viewSummary && slot && slot.status === "ready" && !isParamsVisible()) {
+        var matching = Number((state.pool_stats || {}).matching || 0);
+        var aiOnline = isAiOnline();
+        var canGenNext = !Boolean(state.is_generating) && matching > 0 && aiOnline;
+        var nextTitle = !aiOnline
+          ? T("ai_offline_tip", "Gemini API non raggiungibile")
+          : (matching === 0 ? T("no_cards_tip", "Nessuna flashcard nel filtro") : T("gen_next_tip", "Genera un nuovo quesito"));
+        var btnNext = document.querySelector('[data-focus-id="btn-next-q"]');
+        if (btnNext && matching > 0) {
+          btnNext.disabled = !canGenNext;
+          btnNext.title = nextTitle;
+        }
+        var pillNew = document.querySelector('[data-focus-id="q-pill-new"]');
+        if (pillNew) {
+          pillNew.disabled = !canGenNext;
+          pillNew.title = nextTitle;
+        }
+        return;
+      }
       renderApp();
     },
     patchOptionState: function(idx, selectedLetter, struckArr) {
@@ -2774,10 +3020,27 @@ QBANK_SCRIPT_JS = r"""
       var items = document.querySelectorAll(".opt-item[data-letter]");
       for (var i = 0; i < items.length; i++) {
         var ltr = items[i].getAttribute("data-letter");
-        if (ltr === sel) items[i].classList.add("selected");
+        var isSelNow = (ltr === sel);
+        var isStruckNow = (list.indexOf(ltr) !== -1);
+        if (isSelNow) items[i].classList.add("selected");
         else items[i].classList.remove("selected");
-        if (list.indexOf(ltr) !== -1) items[i].classList.add("struck");
+        if (isStruckNow) items[i].classList.add("struck");
         else items[i].classList.remove("struck");
+        if (typeof items[i].setAttribute === "function") {
+          items[i].setAttribute("aria-checked", isSelNow ? "true" : "false");
+        }
+        var rowEl = (typeof items[i].closest === "function") ? items[i].closest(".opt-row") : null;
+        if (rowEl && rowEl.classList) {
+          if (isStruckNow) rowEl.classList.add("struck");
+          else rowEl.classList.remove("struck");
+        }
+      }
+      var strikeBtns = document.querySelectorAll(".strike-btn[data-letter]");
+      for (var sIdx = 0; sIdx < strikeBtns.length; sIdx++) {
+        var sLtr = strikeBtns[sIdx].getAttribute("data-letter");
+        if (typeof strikeBtns[sIdx].setAttribute === "function") {
+          strikeBtns[sIdx].setAttribute("aria-pressed", list.indexOf(sLtr) !== -1 ? "true" : "false");
+        }
       }
       var btnSub = document.getElementById("btnSubmitAnswer");
       if (btnSub) btnSub.disabled = !sel;
@@ -2799,7 +3062,7 @@ QBANK_SCRIPT_JS = r"""
       var pending = isChatPendingForSlot(idx);
       var cleanTurns = state.slots[idx].tutor_chat.filter(function(t) { return t && typeof t === "object"; });
       logEl.innerHTML = cleanTurns.map(function(t) {
-        return '<div class="chat-msg user">' + esc(t.q) + '</div><div class="chat-msg ai">' + formatChatText(t.a) + '</div>';
+        return '<div class="chat-msg user">' + esc(t.q) + '</div><div class="chat-msg ai">' + formatChatText(t.a, collectTurnAllowedUrls(t)) + '</div>';
       }).join("")
       + (pending ? '<div class="chat-msg ai"><em>' + esc(T("tutor_thinking", "Elaborazione risposta in corso...")) + '</em></div>' : '');
       var btns = document.querySelectorAll(".tutor-action-btn");
@@ -2839,6 +3102,7 @@ QBANK_SCRIPT_JS = r"""
     goToQuestion: function(idx) {
       viewSummary = false;
       highlightHint = "";
+      revealKeyArm = { idx: -1, until: 0 };
       sendCmd("goto", { index: idx });
       window.scrollTo({ top: 0, behavior: "smooth" });
     },
@@ -2849,6 +3113,7 @@ QBANK_SCRIPT_JS = r"""
       if (!state || !VALID_LETTER_RE.test(String(ltr || ""))) return;
       var slot = (state.slots || [])[state.current_index];
       if (!slot || slot.submitted) return;
+      revealKeyArm = { idx: -1, until: 0 };
       sendCmd("select_option", { index: state.current_index, letter: ltr });
     },
     toggleStrike: function(ltr) {
@@ -2859,12 +3124,14 @@ QBANK_SCRIPT_JS = r"""
     },
     submitAnswer: function() {
       if (!state) return;
+      revealKeyArm = { idx: -1, until: 0 };
       sendCmd("submit_answer", { index: state.current_index });
     },
     revealSolution: function() {
       if (!state) return;
       var slot = (state.slots || [])[state.current_index];
       if (!slot || slot.submitted) return;
+      revealKeyArm = { idx: -1, until: 0 };
       sendCmd("reveal_solution", { index: state.current_index });
     },
     toggleKeyClues: function() {
@@ -2961,8 +3228,11 @@ QBANK_SCRIPT_JS = r"""
       var lb = document.getElementById("imgLightbox");
       var img = document.getElementById("lightboxImg");
       var cp = document.getElementById("lightboxCap");
+      var appEl = document.getElementById("app");
       if (lb && img) {
         this._lastLightboxTrigger = document.activeElement;
+        var trg = this._lastLightboxTrigger;
+        this._lastLightboxFocusId = (trg && typeof trg.getAttribute === "function" && trg.getAttribute("data-focus-id")) || (trg && trg.id) || "";
         img.classList.remove("is-svg", "is-svg-wide");
         if (/^data:image\/svg\+xml;/i.test(cleanSrc)) {
           img.classList.add(svgMode === "wide" ? "is-svg-wide" : "is-svg");
@@ -2970,6 +3240,10 @@ QBANK_SCRIPT_JS = r"""
         img.src = cleanSrc;
         img.alt = cap || "";
         if (cp) cp.textContent = cap || "";
+        if (appEl) {
+          appEl.inert = true;
+          if (typeof appEl.setAttribute === "function") appEl.setAttribute("aria-hidden", "true");
+        }
         document.body.style.overflow = "hidden";
         lb.classList.add("open");
         var closeBtn = lb.querySelector(".lightbox-close");
@@ -2981,7 +3255,12 @@ QBANK_SCRIPT_JS = r"""
     closeLightbox: function() {
       var lb = document.getElementById("imgLightbox");
       var img = document.getElementById("lightboxImg");
+      var appEl = document.getElementById("app");
       if (lb) lb.classList.remove("open");
+      if (appEl) {
+        appEl.inert = false;
+        if (typeof appEl.removeAttribute === "function") appEl.removeAttribute("aria-hidden");
+      }
       if (img) {
         img.classList.remove("is-svg", "is-svg-wide");
         img.removeAttribute("src");
@@ -2989,9 +3268,16 @@ QBANK_SCRIPT_JS = r"""
       }
       document.body.style.overflow = "";
       var prev = this._lastLightboxTrigger;
+      var prevFid = this._lastLightboxFocusId || "";
       this._lastLightboxTrigger = null;
-      if (prev && typeof prev.focus === "function" && document.contains(prev)) {
+      this._lastLightboxFocusId = "";
+      if (prev && typeof prev.focus === "function" && (!document.contains || document.contains(prev))) {
         try { prev.focus(); } catch (e) {}
+      } else if (prevFid && document.querySelector) {
+        var fallbackEl = document.querySelector('[data-focus-id="' + prevFid.replace(/["\\]/g, "") + '"]') || (document.getElementById ? document.getElementById(prevFid) : null);
+        if (fallbackEl && typeof fallbackEl.focus === "function") {
+          try { fallbackEl.focus(); } catch (e) {}
+        }
       }
     },
     notifyReady: function() {
@@ -3014,6 +3300,34 @@ QBANK_SCRIPT_JS = r"""
     var lb = document.getElementById("imgLightbox");
     if (lb && lb.classList.contains("open")) {
       if (ev.key === "Escape") { ev.preventDefault(); ClinSymApp.closeLightbox(); }
+      else if (ev.key === "Tab") {
+        ev.preventDefault();
+        var focusables = lb.querySelectorAll
+          ? lb.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+          : [];
+        if (focusables && focusables.length > 0) {
+          var firstEl = focusables[0];
+          var lastEl = focusables[focusables.length - 1];
+          var curActive = document.activeElement;
+          if (focusables.length === 1) {
+            if (typeof firstEl.focus === "function") firstEl.focus();
+          } else if (ev.shiftKey) {
+            if (curActive === firstEl) { if (typeof lastEl.focus === "function") lastEl.focus(); }
+            else {
+              var idxPrev = Array.prototype.indexOf.call(focusables, curActive);
+              var targetPrev = idxPrev > 0 ? focusables[idxPrev - 1] : lastEl;
+              if (targetPrev && typeof targetPrev.focus === "function") targetPrev.focus();
+            }
+          } else {
+            if (curActive === lastEl) { if (typeof firstEl.focus === "function") firstEl.focus(); }
+            else {
+              var idxNext = Array.prototype.indexOf.call(focusables, curActive);
+              var targetNext = (idxNext >= 0 && idxNext + 1 < focusables.length) ? focusables[idxNext + 1] : firstEl;
+              if (targetNext && typeof targetNext.focus === "function") targetNext.focus();
+            }
+          }
+        }
+      }
       return;
     }
 
@@ -3030,7 +3344,12 @@ QBANK_SCRIPT_JS = r"""
     if (!state) return;
 
     var k = ev.key.toLowerCase();
-    if (k === "p") { ClinSymApp.toggleParams(); return; }
+    var singleKeyOn = state.single_key_shortcuts !== false;
+    if (k === "p") {
+      if (!singleKeyOn) return;
+      ClinSymApp.toggleParams();
+      return;
+    }
     if (viewSummary) return;
 
     var slots = Array.isArray(state.slots) ? state.slots : [];
@@ -3046,14 +3365,8 @@ QBANK_SCRIPT_JS = r"""
     var slot = slots[state.current_index];
     if (!slot || slot.status !== "ready") return;
 
-    var numMap = { "1": "A", "2": "B", "3": "C", "4": "D", "5": "E" };
-    if (numMap[k] && !slot.submitted) { ClinSymApp.selectOption(numMap[k]); return; }
-    if ((k === "a" || k === "b" || k === "c" || k === "d" || k === "e") && !slot.submitted) {
-      ClinSymApp.selectOption(k.toUpperCase());
-      return;
-    }
     if (ev.key === "Enter") {
-      if (ev.target && ev.target.closest && ev.target.closest("button, a, summary, [role='button']")) {
+      if (ev.target && ev.target.closest && ev.target.closest("button, a, summary, [role='button'], [role='radio']")) {
         return;
       }
       if (!slot.submitted && slot.selected_letter) {
@@ -3061,13 +3374,38 @@ QBANK_SCRIPT_JS = r"""
       }
       return;
     }
+    if (!singleKeyOn) return;
+
+    var numMap = { "1": "A", "2": "B", "3": "C", "4": "D", "5": "E" };
+    if (numMap[k] && !slot.submitted) { ClinSymApp.selectOption(numMap[k]); return; }
+    if ((k === "a" || k === "b" || k === "c" || k === "d" || k === "e") && !slot.submitted) {
+      ClinSymApp.selectOption(k.toUpperCase());
+      return;
+    }
     if (k === "k") { ClinSymApp.toggleKeyClues(); return; }
     if (k === "h" && !slot.submitted) { ClinSymApp.revealTip(); return; }
-    if (k === "v" && !slot.submitted) { ClinSymApp.revealSolution(); return; }
+    if (k === "v" && !slot.submitted) {
+      var nowMs = Date.now();
+      var hintEl = document.getElementById("revealConfirmHint");
+      if (revealKeyArm.idx === state.current_index && nowMs <= revealKeyArm.until) {
+        revealKeyArm = { idx: -1, until: 0 };
+        if (hintEl) hintEl.textContent = "";
+        ClinSymApp.revealSolution();
+      } else {
+        revealKeyArm = { idx: state.current_index, until: nowMs + 3000 };
+        if (hintEl) hintEl.textContent = T("reveal_confirm_hint", "Premi di nuovo V entro 3 s per mostrare la soluzione.");
+      }
+      return;
+    }
   });
 })();
 </script>
 """
+
+QBANK_SCRIPT_JS = QBANK_SCRIPT_JS.replace(
+    "__VITAL_THRESHOLDS_JSON__",
+    encode_safe_js_json(VITAL_THRESHOLDS),
+)
 
 
 def build_initial_qbank_bootstrap_js(initial_state: dict[str, Any]) -> str:

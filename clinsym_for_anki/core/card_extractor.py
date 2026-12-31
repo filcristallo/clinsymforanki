@@ -7,6 +7,7 @@ and supports AMBOSS-style filtering & smart sampling for Qbank sessions.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass, field
 import html
 import random
@@ -265,6 +266,8 @@ def extract_cards_from_anki_collection(
 
     extracted: list[ExtractedCard] = []
     by_nid: dict[int, ExtractedCard] = {}
+    deck_name_cache: dict[int, str] = {}
+    model_cache: dict[Any, tuple[str, list[str]]] = {}
 
     for cid in resolved_cids:
         try:
@@ -272,25 +275,6 @@ def extract_cards_from_anki_collection(
             note = card.note()
             nid = int(note.id)
 
-            # Deck name resolution across Anki 2.1.50 - 25.x
-            deck_name = ""
-            try:
-                deck_name = str(col.decks.name(card.did))
-            except Exception:
-                deck_name = "Default"
-
-            model = note.note_type() if hasattr(note, "note_type") else note.model()
-            model_name = str((model or {}).get("name") or "Basic")
-            field_names = [str(f.get("name") or f"Field{i}") for i, f in enumerate((model or {}).get("flds") or [])]
-            field_values = list(note.fields)
-
-            front, back, extra, clozes, full_text = _extract_fields_structured(
-                field_names, field_values, card_ord=int(getattr(card, "ord", 0))
-            )
-            if not full_text or len(full_text.strip()) < 6:
-                continue
-
-            tags = [str(t) for t in (getattr(note, "tags", None) or [])]
             lapses = int(getattr(card, "lapses", 0) or 0)
             reps = int(getattr(card, "reps", 0) or 0)
             ivl = int(getattr(card, "ivl", 0) or 0)
@@ -300,8 +284,24 @@ def extract_cards_from_anki_collection(
             is_bur = queue in (-2, -3)
             c_state = classify_card_state(queue, ctype, ivl, lapses)
 
+            mid = getattr(note, "mid", None)
+            if mid is not None and mid in model_cache:
+                model_name, field_names = model_cache[mid]
+            else:
+                model = note.note_type() if hasattr(note, "note_type") else note.model()
+                model_name = str((model or {}).get("name") or "Basic")
+                field_names = [str(f.get("name") or f"Field{i}") for i, f in enumerate((model or {}).get("flds") or [])]
+                if mid is not None:
+                    model_cache[mid] = (model_name, field_names)
+
             if deduplicate_notes and nid in by_nid:
                 existing = by_nid[nid]
+                field_values = list(note.fields)
+                if any("{{c" in str(v or "") for v in field_values):
+                    raw_map = {fn: str(fv or "") for fn, fv in zip(field_names, field_values)}
+                    clozes = extract_cloze_targets(raw_map, active_ord=int(getattr(card, "ord", 0)))
+                else:
+                    clozes = []
                 added_clozes: list[str] = []
                 for ct in clozes:
                     if ct not in existing.cloze_targets:
@@ -337,6 +337,27 @@ def extract_cards_from_anki_collection(
                 existing.is_suspended = existing.is_suspended and is_susp
                 existing.is_buried = existing.is_buried and is_bur
                 continue
+
+            # Deck name resolution across Anki 2.1.50 - 25.x (memoized by did)
+            did = getattr(card, "did", None)
+            if did in deck_name_cache:
+                deck_name = deck_name_cache[did]
+            else:
+                try:
+                    deck_name = str(col.decks.name(did))
+                except Exception:
+                    deck_name = "Default"
+                if did is not None:
+                    deck_name_cache[did] = deck_name
+
+            field_values = list(note.fields)
+            front, back, extra, clozes, full_text = _extract_fields_structured(
+                field_names, field_values, card_ord=int(getattr(card, "ord", 0))
+            )
+            if not full_text or len(full_text.strip()) < 6:
+                continue
+
+            tags = [str(t) for t in (getattr(note, "tags", None) or [])]
 
             item = ExtractedCard(
                 cid=int(cid),
@@ -392,6 +413,36 @@ def filter_extracted_cards(
     return pool
 
 
+_GENERIC_ANKI_TAGS = {
+    "marked", "leech", "suspended", "flagged", "highyield", "high_yield", "review", "exam", "anki",
+}
+
+
+def _specific_tag_keys(tags: list[str]) -> set[str]:
+    out: set[str] = set()
+    for raw in tags or []:
+        t = str(raw or "").strip().lower()
+        if len(t) < 2 or t in _GENERIC_ANKI_TAGS:
+            continue
+        out.add(t)
+        leaf = t.split("::")[-1].strip()
+        if len(leaf) >= 3 and leaf not in _GENERIC_ANKI_TAGS:
+            out.add(leaf)
+    return out
+
+
+def _cards_share_specific_topic(a: ExtractedCard, b: ExtractedCard) -> bool:
+    a_tags = _specific_tag_keys(a.tags)
+    b_tags = _specific_tag_keys(b.tags)
+    if a_tags and b_tags and (a_tags & b_tags):
+        return True
+    th_a = str(a.topic_hint or "").strip().lower()
+    th_b = str(b.topic_hint or "").strip().lower()
+    if len(th_a) >= 4 and th_a == th_b:
+        return True
+    return False
+
+
 def build_question_seeds(
     cards: list[ExtractedCard],
     num_questions: int,
@@ -421,19 +472,21 @@ def build_question_seeds(
         chosen_primary = pool[:n_q]
     else:
         # "spread": round-robin across decks/topic_hints so the Qbank session covers all selected subjects!
-        buckets: dict[str, list[ExtractedCard]] = {}
+        raw_buckets: dict[str, list[ExtractedCard]] = {}
         for c in pool:
             b_key = c.deck_name or c.topic_hint or "default"
-            buckets.setdefault(b_key, []).append(c)
-        for b_list in buckets.values():
+            raw_buckets.setdefault(b_key, []).append(c)
+        buckets: dict[str, deque[ExtractedCard]] = {}
+        for bk, b_list in raw_buckets.items():
             rng.shuffle(b_list)
+            buckets[bk] = deque(b_list)
         b_keys = list(buckets.keys())
         rng.shuffle(b_keys)
         chosen_primary: list[ExtractedCard] = []
         while len(chosen_primary) < n_q and any(buckets.values()):
             for bk in b_keys:
                 if buckets[bk] and len(chosen_primary) < n_q:
-                    chosen_primary.append(buckets[bk].pop(0))
+                    chosen_primary.append(buckets[bk].popleft())
 
     # If user requested more questions than unique cards, cycle cleanly
     idx_cyc = 0
@@ -441,7 +494,7 @@ def build_question_seeds(
         chosen_primary.append(pool[idx_cyc % len(pool)])
         idx_cyc += 1
 
-    # Optionally attach up to 1 closely related companion card from the unused pool (same deck/topic)
+    # Optionally attach up to 1 closely related companion card from the unused pool (shared specific tag or topic_hint)
     used_nids = {c.nid for c in chosen_primary}
     unused = [c for c in pool if c.nid not in used_nids]
 
@@ -449,14 +502,10 @@ def build_question_seeds(
     for primary in chosen_primary:
         group = [primary]
         if combine_related and unused:
-            primary_tags = set(primary.tags)
-            match_idx = -1
-            for i, cand in enumerate(unused):
-                if cand.deck_name == primary.deck_name or (primary_tags and (primary_tags & set(cand.tags))):
-                    match_idx = i
-                    break
-            if match_idx != -1:
-                group.append(unused.pop(match_idx))
+            match_indices = [i for i, cand in enumerate(unused) if _cards_share_specific_topic(primary, cand)]
+            if match_indices:
+                pick_idx = rng.choice(match_indices)
+                group.append(unused.pop(pick_idx))
         seeds.append(group)
 
     return seeds
@@ -512,12 +561,11 @@ def pick_next_card_seed(
 
     group = [primary]
     if combine_related and len(remaining) > 2:
-        p_tags = set(primary.tags)
         companions = [
             c for c in remaining
-            if c.nid != primary.nid and (c.deck_name == primary.deck_name or (p_tags and (p_tags & set(c.tags))))
+            if c.nid != primary.nid and _cards_share_specific_topic(primary, c)
         ]
         if companions:
-            group.append(companions[0])
+            group.append(rng.choice(companions))
 
     return group, cycled

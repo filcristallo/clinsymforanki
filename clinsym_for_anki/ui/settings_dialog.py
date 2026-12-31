@@ -37,17 +37,20 @@ from ..core.clinical_guidelines import (
     get_conflict_mode_tooltip,
     get_guideline_profile_label,
 )
-from ..core.i18n import SUPPORTED_LANGUAGES, normalize_lang, normalize_question_lang, tr
+from ..core.i18n import SUPPORTED_LANGUAGES, is_singular, normalize_lang, normalize_question_lang, tr
 from ..core.llm_client import LLMClient, THINKING_LEVELS, format_model_display_name
+from ..core.logging_utils import log_exception
 from ..core.storage import (
     MAX_STORED_SESSIONS,
     SESSIONS_DIR,
     clear_all_sessions,
     format_bytes_human,
     get_directory_size_bytes,
+    load_raw_settings,
     load_session_history,
     load_settings,
     save_settings,
+    update_settings,
 )
 from . import SERVICES, get_services
 from .theme import (
@@ -137,6 +140,7 @@ class _VerifyWorker(QThread):
 class SettingsDialog(QDialog):
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
+        self.raw_settings = load_raw_settings()
         self.settings = load_settings()
         self.lang = normalize_lang(self.settings.get("ui_language", "it"))
         self.dark = is_dark_mode(self.settings)
@@ -209,6 +213,10 @@ class SettingsDialog(QDialog):
         if label_text:
             lbl = QLabel(label_text)
             lbl.setMinimumHeight(min(h, self._chk_h))
+            try:
+                lbl.setBuddy(widget)
+            except Exception:
+                pass
             grid.addWidget(lbl, row, 0)
             grid.addWidget(widget, row, 1)
         else:
@@ -231,6 +239,16 @@ class SettingsDialog(QDialog):
         row_gm = QHBoxLayout()
         row_gm.setSpacing(8)
         self.inp_gemini_key = QLineEdit(str(self.settings.get("gemini_api_key", "")))
+        self.inp_gemini_key.setAccessibleName(
+            tr(
+                self.lang,
+                it="Chiave API Google Gemini",
+                en="Google Gemini API key",
+                es="Clave API de Google Gemini",
+                fr="Clé API Google Gemini",
+                de="Google Gemini API-Schlüssel",
+            )
+        )
         self.inp_gemini_key.setPlaceholderText(
             tr(
                 self.lang,
@@ -271,7 +289,39 @@ class SettingsDialog(QDialog):
         set_plain_text_format(self.lbl_gm_status)
         set_expanding_label(self.lbl_gm_status)
         self.lbl_gm_status.setProperty("muted", "true")
-        gem_lay.addWidget(self.lbl_gm_status)
+        row_gm_info = QHBoxLayout()
+        row_gm_info.setSpacing(8)
+        row_gm_info.addWidget(self.lbl_gm_status, 1)
+        self.btn_ai_studio = QPushButton(
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Ottieni chiave API (Google AI Studio)",
+                    en="Get API key (Google AI Studio)",
+                    es="Obtener clave API (Google AI Studio)",
+                    fr="Obtenir une clé API (Google AI Studio)",
+                    de="API-Schlüssel abrufen (Google AI Studio)",
+                )
+            )
+        )
+        self.btn_ai_studio.setMinimumHeight(self._ctrl_h)
+        self.btn_ai_studio.clicked.connect(lambda _c=False: openLink("https://aistudio.google.com/apikey"))
+        row_gm_info.addWidget(self.btn_ai_studio)
+        gem_lay.addLayout(row_gm_info)
+
+        self.lbl_ai_privacy = QLabel(
+            tr(
+                self.lang,
+                it="Privacy: flashcard selezionate, testo dei documenti RAG e chat Tutor vengono inviati direttamente a Google Gemini con la tua chiave (nessun server proprio; non caricare PHI/PII di pazienti reali).",
+                en="Privacy: selected flashcards, RAG document text, and Tutor chat are sent directly to Google Gemini using your key (no developer servers; never upload real patient PHI/PII).",
+                es="Privacidad: las tarjetas seleccionadas, el texto de los documentos RAG y el chat Tutor se envían directamente a Google Gemini con tu clave (sin servidores propios; no subas PHI/PII de pacientes reales).",
+                fr="Confidentialité : les cartes sélectionnées, le texte des documents RAG et le chat Tuteur sont envoyés directement à Google Gemini avec votre clé (aucun serveur propre ; ne téléversez jamais de PHI/PII de patients réels).",
+                de="Datenschutz: ausgewählte Karten, RAG-Dokumenttexte und Tutor-Chats werden direkt mit deinem Schlüssel an Google Gemini gesendet (keine eigenen Server; niemals echte Patienten-PHI/PII hochladen).",
+            )
+        )
+        set_expanding_label(self.lbl_ai_privacy)
+        self.lbl_ai_privacy.setProperty("muted", "true")
+        gem_lay.addWidget(self.lbl_ai_privacy)
 
         mod_grid = QGridLayout()
         mod_grid.setHorizontalSpacing(14)
@@ -362,9 +412,20 @@ class SettingsDialog(QDialog):
 
         self.cmb_gl_profile = QComboBox()
         configure_combo_box(self.cmb_gl_profile, min_chars=30, min_height=self._ctrl_h)
+        self.cmb_gl_profile.addItem(
+            tr(
+                self.lang,
+                it="Automatico (in base alla lingua dell'add-on)",
+                en="Automatic (based on add-on language)",
+                es="Automático (según el idioma del complemento)",
+                fr="Automatique (selon la langue de l'interface)",
+                de="Automatisch (je nach Add-on-Sprache)",
+            ),
+            "auto",
+        )
         for pk in GUIDELINE_PROFILES:
             self.cmb_gl_profile.addItem(get_guideline_profile_label(pk, self.lang), pk)
-        self._select_combo(self.cmb_gl_profile, str(self.settings.get("guideline_profile", "it_eu")))
+        self._select_combo(self.cmb_gl_profile, str(self.raw_settings.get("guideline_profile", "auto")))
         self._add_grid_row(
             g2,
             1,
@@ -449,9 +510,20 @@ class SettingsDialog(QDialog):
 
         self.cmb_ui_lang = QComboBox()
         configure_combo_box(self.cmb_ui_lang, min_chars=26, min_height=self._ctrl_h)
+        self.cmb_ui_lang.addItem(
+            tr(
+                self.lang,
+                it="Automatica (sincronizzata con Anki)",
+                en="Automatic (synced with Anki)",
+                es="Automático (sincronizado con Anki)",
+                fr="Automatique (synchronisée avec Anki)",
+                de="Automatisch (mit Anki synchronisiert)",
+            ),
+            "auto",
+        )
         for code, cfg in SUPPORTED_LANGUAGES.items():
             self.cmb_ui_lang.addItem(cfg["label"], code)
-        self._select_combo(self.cmb_ui_lang, self.lang)
+        self._select_combo(self.cmb_ui_lang, str(self.raw_settings.get("ui_language", "auto")))
         self._add_grid_row(
             gl,
             0,
@@ -590,6 +662,62 @@ class SettingsDialog(QDialog):
         self.chk_media_def.setChecked(bool(self.settings.get("open_access_media_enabled", True)))
         self._add_grid_row(g1, 4, "", self.chk_media_def, min_h=self._chk_h)
 
+        self.chk_single_key_shortcuts = QCheckBox(
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Abilita scorciatoie da tastiera a tasto singolo nel QBank (A–E, 1–5, P, K, H, V)",
+                    en="Enable single-key QBank keyboard shortcuts (A–E, 1–5, P, K, H, V)",
+                    es="Activar atajos de una sola tecla en QBank (A–E, 1–5, P, K, H, V)",
+                    fr="Activer les raccourcis clavier à touche unique dans le QBank (A–E, 1–5, P, K, H, V)",
+                    de="Einzel-Tasten-Kürzel im QBank aktivieren (A–E, 1–5, P, K, H, V)",
+                )
+            )
+        )
+        self.chk_single_key_shortcuts.setMinimumHeight(self._chk_h)
+        self.chk_single_key_shortcuts.setChecked(bool(self.settings.get("single_key_shortcuts", True)))
+        self._add_grid_row(g1, 5, "", self.chk_single_key_shortcuts, min_h=self._chk_h)
+
+        self.cmb_card_filter = QComboBox()
+        configure_combo_box(self.cmb_card_filter, min_chars=26, min_height=self._ctrl_h)
+        for cf_key, cf_lbl in (
+            ("all", tr(self.lang, it="Tutte le selezionate", en="All selected", es="Todas las seleccionadas", fr="Toutes sélectionnées", de="Alle ausgewählten")),
+            ("lapsed", tr(self.lang, it="Solo con errori di ripasso", en="Lapsed cards only", es="Solo con fallos", fr="Cartes avec oublis uniquement", de="Nur Karten mit Fehlern")),
+            ("new_learning", tr(self.lang, it="Nuove e in apprendimento", en="New & learning", es="Nuevas y en aprendizaje", fr="Nouvelles et en cours", de="Neu & im Lernen")),
+            ("mature", tr(self.lang, it="In ripasso / mature", en="Review / mature", es="En repaso / maduras", fr="Révision / matures", de="Wiederholung / reif")),
+        ):
+            self.cmb_card_filter.addItem(cf_lbl, cf_key)
+        self._select_combo(self.cmb_card_filter, str(self.raw_settings.get("default_card_filter", "all")))
+        self._add_grid_row(
+            g1,
+            6,
+            tr(
+                self.lang,
+                it="Filtro flashcard predefinito:",
+                en="Default flashcard filter:",
+                es="Filtro de tarjetas predeterminado:",
+                fr="Filtre de cartes par défaut :",
+                de="Standard-Kartenfilter:",
+            ),
+            self.cmb_card_filter,
+        )
+
+        self.chk_exclude_suspended = QCheckBox(
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Escludi carte sospese per impostazione predefinita",
+                    en="Exclude suspended cards by default",
+                    es="Excluir tarjetas suspendidas por defecto",
+                    fr="Exclure les cartes suspendues par défaut",
+                    de="Ausgesetzte Karten standardmäßig ausschließen",
+                )
+            )
+        )
+        self.chk_exclude_suspended.setMinimumHeight(self._chk_h)
+        self.chk_exclude_suspended.setChecked(bool(self.raw_settings.get("exclude_suspended", True)))
+        self._add_grid_row(g1, 7, "", self.chk_exclude_suspended, min_h=self._chk_h)
+
         lay.addWidget(g_theme)
         lay.addStretch(1)
         return w
@@ -717,29 +845,39 @@ class SettingsDialog(QDialog):
             tr(
                 self.lang,
                 it=(
-                    "Privacy: ClinSym non usa server propri e non raccoglie telemetria. Il testo delle flashcard selezionate, "
-                    "gli estratti dei documenti RAG e le domande al Tutor AI vengono inviati direttamente dal tuo computer alle "
-                    "API Google Gemini usando la tua chiave personale (e query anonime a Wikimedia Commons / NIH Open-i per immagini Open Access)."
+                    "Privacy: ClinSym non usa server propri e non raccoglie telemetria. Con una chiave API configurata, "
+                    "l'indicizzazione dei documenti RAG locali invia il testo integrale estratto a Google Gemini Embeddings; "
+                    "durante lo studio, le flashcard selezionate, gli estratti RAG e i messaggi al Tutor AI sono inviati direttamente "
+                    "alle API Google Gemini con la tua chiave personale (verifica i termini Google tra piano gratuito e a pagamento e "
+                    "non caricare mai dati identificativi di pazienti reali / PHI/PII; query anonime verso Wikimedia Commons, Wikipedia e NIH Open-i per immagini Open Access)."
                 ),
                 en=(
-                    "Privacy: ClinSym runs no developer servers and collects zero telemetry. Selected flashcard text, "
-                    "local RAG excerpts, and Tutor AI messages are sent directly from your computer to the Google Gemini API "
-                    "using your personal key (plus anonymous Open-Access image queries to Wikimedia Commons / NIH Open-i)."
+                    "Privacy: ClinSym runs no developer servers and collects zero telemetry. With an API key configured, "
+                    "indexing local RAG documents sends their full extracted text to Google Gemini Embeddings; "
+                    "during study, selected flashcard text, retrieved RAG excerpts, and Tutor AI messages are sent directly "
+                    "to the Google Gemini API using your personal key (note Google's free-tier vs. paid API terms and "
+                    "never upload real patient-identifying data / PHI/PII; anonymous Open-Access image queries go to Wikimedia Commons, Wikipedia, and NIH Open-i)."
                 ),
                 es=(
-                    "Privacidad: ClinSym no utiliza servidores propios ni recopila telemetría. El texto de las tarjetas seleccionadas, "
-                    "los extractos de documentos RAG y los mensajes al Tutor IA se envían directamente desde tu equipo a la API de Google Gemini "
-                    "con tu clave personal (y consultas anónimas a Wikimedia Commons / NIH Open-i para imágenes Open Access)."
+                    "Privacidad: ClinSym no utiliza servidores propios ni recopila telemetría. Con una clave API configurada, "
+                    "la indexación de documentos RAG locales envía el texto íntegro extraído a Google Gemini Embeddings; "
+                    "durante el estudio, las tarjetas seleccionadas, los extractos RAG y los mensajes al Tutor IA se envían directamente "
+                    "a la API de Google Gemini con tu clave personal (revisa las condiciones de Google entre nivel gratuito y de pago y "
+                    "no subas nunca datos identificativos de pacientes reales / PHI/PII; consultas anónimas a Wikimedia Commons, Wikipedia y NIH Open-i para imágenes Open Access)."
                 ),
                 fr=(
-                    "Confidentialité : ClinSym n'utilise aucun serveur propre et ne collecte aucune télémétrie. Le texte des cartes sélectionnées, "
-                    "les extraits RAG locaux et les messages au Tuteur IA sont envoyés directement à l'API Google Gemini avec votre clé personnelle "
-                    "(ainsi que des requêtes anonymes vers Wikimedia Commons / NIH Open-i pour l'imagerie Open Access)."
+                    "Confidentialité : ClinSym n'utilise aucun serveur propre et ne collecte aucune télémétrie. Avec une clé API configurée, "
+                    "l'indexation des documents RAG locaux envoie leur texte intégral extrait à Google Gemini Embeddings ; "
+                    "pendant l'étude, les cartes sélectionnées, les extraits RAG et les messages au Tuteur IA sont envoyés directement "
+                    "à l'API Google Gemini avec votre clé personnelle (vérifiez les conditions Google entre offre gratuite et payante et "
+                    "ne téléversez jamais de données identifiant des patients réels / PHI/PII ; requêtes anonymes vers Wikimedia Commons, Wikipedia et NIH Open-i pour l'imagerie Open Access)."
                 ),
                 de=(
-                    "Datenschutz: ClinSym betreibt keine eigenen Server und erfasst keine Telemetrie. Ausgewählte Karteikartentexte, "
-                    "lokale RAG-Auszüge und Tutor-Nachrichten werden direkt an die Google Gemini API mit deinem persönlichen Schlüssel gesendet "
-                    "(sowie anonyme Open-Access-Bildsuchen an Wikimedia Commons / NIH Open-i)."
+                    "Datenschutz: ClinSym betreibt keine eigenen Server und erfasst keine Telemetrie. Mit konfiguriertem API-Schlüssel "
+                    "sendet die Indexierung lokaler RAG-Dokumente deren vollständigen extrahierten Text an Google Gemini Embeddings; "
+                    "beim Lernen werden ausgewählte Karteikarten, RAG-Auszüge und Tutor-Nachrichten direkt an die Google Gemini API "
+                    "mit deinem persönlichen Schlüssel gesendet (beachte Googles Bedingungen für kostenlose vs. kostenpflichtige Tarife und "
+                    "lade niemals identifizierbare echte Patientendaten / PHI/PII hoch; anonyme Bildsuchen gehen an Wikimedia Commons, Wikipedia und NIH Open-i)."
                 ),
             )
         )
@@ -843,14 +981,26 @@ class SettingsDialog(QDialog):
         sess_cnt = len(load_session_history())
         sess_h = format_bytes_human(get_directory_size_bytes(SESSIONS_DIR))
 
+        n_imgs = int(med_st["cached_images"])
+        n_pats = int(med_st.get("cached_patterns", 0))
+        img_w = (
+            tr(self.lang, it="immagine", en="image", es="imagen", fr="image", de="Bild")
+            if is_singular(self.lang, n_imgs)
+            else tr(self.lang, it="immagini", en="images", es="imágenes", fr="images", de="Bilder")
+        )
+        pat_w = (
+            tr(self.lang, it="pattern riutilizzabile", en="reusable pattern", es="patrón reutilizable", fr="profil réutilisable", de="wiederverwendbares Muster")
+            if is_singular(self.lang, n_pats)
+            else tr(self.lang, it="pattern riutilizzabili", en="reusable patterns", es="patrones reutilizables", fr="profils réutilisables", de="wiederverwendbare Muster")
+        )
+        rag_w = (
+            tr(self.lang, it="file indicizzato", en="indexed file", es="archivo indexado", fr="fichier indexé", de="indexierte Datei")
+            if is_singular(self.lang, rag_docs)
+            else tr(self.lang, it="file indicizzati", en="indexed files", es="archivos indexados", fr="fichiers indexés", de="indexierte Dateien")
+        )
         self.lbl_sess_sz.setText(f"{sess_cnt}/{MAX_STORED_SESSIONS} — {sess_h}")
-        self.lbl_med_sz.setText(
-            f"{med_st['cached_images']} {tr(self.lang, it='immagini', en='images', es='imágenes', fr='images', de='Bilder')} "
-            f"({med_st.get('cached_patterns', 0)} {tr(self.lang, it='pattern riutilizzabili', en='reusable patterns', es='patrones reutilizables', fr='profils réutilisables', de='wiederverwendbare Muster')}) — {med_st['size_human']}"
-        )
-        self.lbl_rag_sz.setText(
-            f"{rag_docs} {tr(self.lang, it='file indicizzati', en='indexed files', es='archivos indexados', fr='fichiers indexés', de='indexierte Dateien')} — {rag_h}"
-        )
+        self.lbl_med_sz.setText(f"{n_imgs} {img_w} ({n_pats} {pat_w}) — {med_st['size_human']}")
+        self.lbl_rag_sz.setText(f"{rag_docs} {rag_w} — {rag_h}")
 
     def _clear_rag(self) -> None:
         if not askUser(
@@ -868,10 +1018,25 @@ class SettingsDialog(QDialog):
             return
         svc = get_services()
         assert svc.rag
-        svc.rag.clear_local_cache()
-        self.settings["active_doc_hashes"] = []
-        save_settings(self.settings)
-        SERVICES.notify_settings_changed()
+        try:
+            svc.rag.clear_local_cache()
+        except OSError as exc:
+            log_exception("settings_dialog._clear_rag", exc)
+            tooltip(
+                tr(
+                    self.lang,
+                    it="Impossibile svuotare completamente la cache RAG (file bloccati).",
+                    en="Could not fully clear the RAG cache (files may be locked).",
+                    es="No se pudo vaciar por completo la caché RAG (archivos bloqueados).",
+                    fr="Impossible de vider complètement le cache RAG (fichiers verrouillés).",
+                    de="RAG-Cache konnte nicht vollständig geleert werden (Dateien gesperrt).",
+                ),
+                parent=self,
+            )
+            return
+        self.settings = update_settings({"active_doc_hashes": []})
+        self.raw_settings = load_raw_settings()
+        SERVICES.notify_settings_changed(ai_changed=False)
         self._refresh_cache_labels()
         tooltip(
             tr(self.lang, it="Cache RAG svuotata.", en="RAG cache cleared.", es="Caché RAG vaciada.", fr="Cache RAG vidé.", de="RAG-Cache geleert."),
@@ -1108,7 +1273,9 @@ class SettingsDialog(QDialog):
         self.cmb_think_lvl.setEnabled(supported and self.chk_think.isChecked())
 
     def _on_save(self) -> None:
-        updated = dict(self.settings)
+        old_key = str(self.settings.get("gemini_api_key") or "").strip()
+        old_model = str(self.settings.get("selected_model") or "").strip()
+        updated = dict(self.raw_settings)
         updated["gemini_api_key"] = self.inp_gemini_key.text().strip()
         sel_m = str(self.cmb_model.currentData() or "").strip()
         if sel_m:
@@ -1116,21 +1283,28 @@ class SettingsDialog(QDialog):
         updated["thinking_mode"] = bool(self.chk_think.isChecked())
         updated["thinking_level"] = str(self.cmb_think_lvl.currentData() or "medium")
         updated["gemini_web_search_enabled"] = bool(self.chk_web_search.isChecked())
-        updated["guideline_profile"] = str(self.cmb_gl_profile.currentData() or "it_eu")
+        updated["guideline_profile"] = str(self.cmb_gl_profile.currentData() or "auto")
         updated["guideline_conflict_mode"] = str(self.cmb_gl_conflict.currentData() or "local_priority")
-        updated["ui_language"] = str(self.cmb_ui_lang.currentData() or "it")
+        updated["ui_language"] = str(self.cmb_ui_lang.currentData() or "auto")
         updated["question_language"] = str(self.cmb_q_lang.currentData() or "auto")
         updated["theme_mode"] = str(self.cmb_theme.currentData() or "auto")
         updated["ui_scale"] = str(self.cmb_ui_scale.currentData() or "normal")
         updated["browser_toolbar_button"] = bool(self.chk_browser_btn.isChecked())
         updated["browser_shortcut"] = self.inp_shortcut.text().strip() or "Ctrl+Shift+K"
         updated["open_access_media_enabled"] = bool(self.chk_media_def.isChecked())
+        updated["single_key_shortcuts"] = bool(self.chk_single_key_shortcuts.isChecked())
+        updated["default_card_filter"] = str(self.cmb_card_filter.currentData() or "all")
+        updated["exclude_suspended"] = bool(self.chk_exclude_suspended.isChecked())
 
-        save_settings(updated)
-        SERVICES.notify_settings_changed()
+        ai_changed = (
+            updated["gemini_api_key"] != old_key
+            or str(updated.get("selected_model") or "").strip() != old_model
+        )
+        saved = save_settings(updated)
+        SERVICES.notify_settings_changed(ai_changed=ai_changed)
         tooltip(
             tr(
-                updated["ui_language"],
+                saved["ui_language"],
                 it="Impostazioni ClinSym salvate.",
                 en="ClinSym settings saved.",
                 es="Ajustes de ClinSym guardados.",

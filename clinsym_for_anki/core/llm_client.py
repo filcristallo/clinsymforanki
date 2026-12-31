@@ -12,9 +12,13 @@ Google Gemini API Client for ClinSym for Anki (Zero external dependencies):
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import hashlib
 import json
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -22,6 +26,52 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 from .http_client import HttpConnectionError, HttpSession, redact_secrets
+from .i18n import DEFAULT_LANGUAGE, normalize_lang, tr
+
+
+def _strip_prefix(s: str, prefix: str) -> str:
+    return s[len(prefix) :] if s.startswith(prefix) else s
+
+
+def _api_key_fingerprint(key: str) -> str:
+    clean = str(key or "").strip()
+    if not clean:
+        return ""
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()[:16]
+
+
+def _parse_retry_after(resp: Any) -> float | None:
+    if resp is None or not hasattr(resp, "get_header"):
+        return None
+    raw = str(resp.get_header("retry-after", "") or "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+        if val > 0:
+            return max(0.01, min(30.0, val))
+        return None
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        if delta > 0:
+            return max(0.01, min(30.0, delta))
+    except Exception:
+        pass
+    return None
+
+
+_SHARED_CACHE_LOCK = threading.RLock()
+_SHARED_MODELS_CACHE: dict[str, tuple[float, bool, list[str], Optional[str]]] = {}
+_SHARED_THINKING_CACHE: dict[str, dict[str, bool]] = {}
+
+
+class LLMRequestCancelledError(RuntimeError):
+    """Raised when an in-flight LLM/embedding request is cancelled via stop_event."""
 
 
 GEMINI_PREFIX = "gemini::"
@@ -85,6 +135,70 @@ def strip_thinking_blocks(text: str) -> str:
     return cleaned.strip()
 
 
+def _strip_trailing_commas_outside_strings(text: str) -> str:
+    """Remove trailing commas before `}` or `]` strictly outside JSON string literals."""
+    out: list[str] = []
+    n = len(text)
+    in_str = False
+    escape = False
+    i = 0
+    while i < n:
+        ch = text[i]
+        if escape:
+            out.append(ch)
+            escape = False
+            i += 1
+            continue
+        if in_str:
+            out.append(ch)
+            if ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _try_parse_json_dict(candidate: str) -> dict[str, Any] | None:
+    if not candidate:
+        return None
+    for variant in (candidate, _strip_trailing_commas_outside_strings(candidate)):
+        for strict_flag in (True, False):
+            try:
+                parsed = json.loads(variant, strict=strict_flag)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+    candidate_single_line = re.sub(
+        r"[\x00-\x08\x0b\x0c\x0e-\x1f]",
+        " ",
+        _strip_trailing_commas_outside_strings(candidate),
+    )
+    try:
+        parsed = json.loads(candidate_single_line, strict=False)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    return None
+
+
 def extract_json_safely(raw_text: str) -> dict[str, Any]:
     cleaned = strip_thinking_blocks(raw_text)
     for strict_flag in (True, False):
@@ -97,25 +211,22 @@ def extract_json_safely(raw_text: str) -> dict[str, Any]:
         except Exception:
             pass
 
-    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE)
-    if fence_match:
-        candidate = fence_match.group(1)
-        for strict_flag in (True, False):
-            try:
-                parsed = json.loads(candidate, strict=strict_flag)
-                if isinstance(parsed, dict):
-                    return parsed
-            except Exception:
-                pass
-        cleaned = candidate
+    for fence_match in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE):
+        parsed_f = _try_parse_json_dict(fence_match.group(1))
+        if parsed_f is not None:
+            return parsed_f
 
-    start_idx = cleaned.find("{")
-    if start_idx != -1:
+    search_pos = 0
+    n_clean = len(cleaned)
+    while search_pos < n_clean:
+        start_idx = cleaned.find("{", search_pos)
+        if start_idx == -1:
+            break
         depth = 0
         in_str = False
         escape = False
         end_idx = -1
-        for i in range(start_idx, len(cleaned)):
+        for i in range(start_idx, n_clean):
             ch = cleaned[i]
             if escape:
                 escape = False
@@ -135,21 +246,10 @@ def extract_json_safely(raw_text: str) -> dict[str, Any]:
                         end_idx = i
                         break
         candidate = cleaned[start_idx : end_idx + 1] if end_idx != -1 else cleaned[start_idx:]
-        candidate_fixed = re.sub(r",\s*([}\]])", r"\1", candidate)
-        for strict_flag in (True, False):
-            try:
-                parsed = json.loads(candidate_fixed, strict=strict_flag)
-                if isinstance(parsed, dict):
-                    return parsed
-            except Exception:
-                pass
-        candidate_single_line = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", candidate_fixed)
-        try:
-            parsed = json.loads(candidate_single_line, strict=False)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            pass
+        parsed_obj = _try_parse_json_dict(candidate)
+        if parsed_obj is not None:
+            return parsed_obj
+        search_pos = (end_idx + 1) if end_idx != -1 else (start_idx + 1)
 
     raise ValueError(
         f"Invalid structured JSON response from Gemini model. Detail: {cleaned[:260]}"
@@ -220,7 +320,7 @@ _STEP1_HDR_LINE_RE = re.compile(
 
 
 def _humanize_bare_domain(domain: str) -> str:
-    d = str(domain or "").lower().removeprefix("www.").rstrip("/").strip()
+    d = _strip_prefix(str(domain or "").lower(), "www.").rstrip("/").strip()
     if not d:
         return ""
     if d in _MEDICAL_DOMAIN_LABELS:
@@ -260,12 +360,12 @@ def _extract_grounding_sources(candidate: dict[str, Any], raw_text: str = "") ->
         if url in by_url:
             continue
 
-        domain = str(web.get("domain") or "").strip().lower().removeprefix("www.").rstrip("/")
+        domain = _strip_prefix(str(web.get("domain") or "").strip().lower(), "www.").rstrip("/")
         if "vertexaisearch.cloud.google.com" in domain:
             domain = ""
         if not domain:
             try:
-                h = str(urlparse(url).hostname or "").strip().lower().removeprefix("www.")
+                h = _strip_prefix(str(urlparse(url).hostname or "").strip().lower(), "www.")
                 if h and "vertexaisearch.cloud.google.com" not in h:
                     domain = h
             except Exception:
@@ -274,10 +374,10 @@ def _extract_grounding_sources(candidate: dict[str, Any], raw_text: str = "") ->
         raw_title = " ".join(str(web.get("title") or "").split()).strip()
         title = re.sub(r"[\[\]]+", "", raw_title).strip()
         if not domain and title and re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", title.lower()):
-            domain = title.lower().removeprefix("www.")
+            domain = _strip_prefix(title.lower(), "www.")
         if not title or "vertexaisearch.cloud.google.com" in title.lower():
             title = _humanize_bare_domain(domain) or "Google Web Search"
-        elif domain and title.lower().removeprefix("www.").rstrip("/") == domain:
+        elif domain and _strip_prefix(title.lower(), "www.").rstrip("/") == domain:
             human = _humanize_bare_domain(domain)
             title = human or domain
 
@@ -407,9 +507,15 @@ class LLMClient:
         else:
             self.gemini_api_key = str(gemini_api_key).strip()
         self._lock = threading.RLock()
+        self._tls = threading.local()
+        self.ui_language = DEFAULT_LANGUAGE
         self._session = HttpSession()
         self._thinking_support_cache: dict[str, bool] = {}
         self._gemini_models_cache: tuple[float, str, bool, list[str], Optional[str]] = (0.0, "", False, [], None)
+
+    @property
+    def last_finish_reason(self) -> str:
+        return str(getattr(self._tls, "last_finish_reason", "") or "")
 
     @property
     def has_gemini_key(self) -> bool:
@@ -418,8 +524,13 @@ class LLMClient:
 
     def invalidate_status_caches(self) -> None:
         with self._lock:
+            fp = _api_key_fingerprint(self.gemini_api_key)
             self._thinking_support_cache.clear()
             self._gemini_models_cache = (0.0, "", False, [], None)
+        if fp:
+            with _SHARED_CACHE_LOCK:
+                _SHARED_MODELS_CACHE.pop(fp, None)
+                _SHARED_THINKING_CACHE.pop(fp, None)
 
     def close(self) -> None:
         try:
@@ -432,6 +543,7 @@ class LLMClient:
             default_think=bool(settings.get("thinking_mode", False)),
             default_thinking_level=str(settings.get("thinking_level") or "medium"),
             gemini_api_key=str(settings.get("gemini_api_key") or ""),
+            ui_language=str(settings.get("ui_language") or DEFAULT_LANGUAGE),
         )
 
     def configure(
@@ -439,17 +551,24 @@ class LLMClient:
         default_think: Optional[bool] = None,
         default_thinking_level: Optional[str] = None,
         gemini_api_key: Optional[str] = None,
+        ui_language: Optional[str] = None,
     ) -> None:
         with self._lock:
             if default_think is not None:
                 self.default_think = bool(default_think)
             if default_thinking_level in THINKING_LEVELS:
                 self.default_thinking_level = str(default_thinking_level)
+            if ui_language is not None:
+                self.ui_language = normalize_lang(ui_language)
             if gemini_api_key is not None:
                 clean_k = str(gemini_api_key).strip()
                 if clean_k != self.gemini_api_key:
                     self.gemini_api_key = clean_k
                     self._gemini_models_cache = (0.0, "", False, [], None)
+
+    def _ui_lang(self) -> str:
+        with self._lock:
+            return self.ui_language
 
     def _snapshot_config(self) -> tuple[str, bool, str]:
         with self._lock:
@@ -467,9 +586,20 @@ class LLMClient:
         with self._lock:
             if g_id in self._thinking_support_cache:
                 return self._thinking_support_cache[g_id]
+            fp = _api_key_fingerprint(self.gemini_api_key)
+        if fp:
+            with _SHARED_CACHE_LOCK:
+                shared_t = _SHARED_THINKING_CACHE.get(fp)
+                if shared_t and g_id in shared_t:
+                    val = shared_t[g_id]
+                    with self._lock:
+                        self._thinking_support_cache[g_id] = val
+                    return val
         ver = _parse_gemini_version(g_id)
-        # Only Gemini 2.5+ models accept configurable thinkingConfig; 2.0-thinking rejects thinkingBudget
-        supported = ver >= 2.5
+        # Only Gemini 2.5+ models and unversioned *-latest aliases accept configurable thinkingConfig;
+        # 2.0-thinking / 1.5 / 1.0 reject thinkingBudget
+        is_modern_latest = g_id.endswith("-latest") and not any(old in g_id for old in ("1.0", "1.5", "2.0"))
+        supported = ver >= 2.5 or is_modern_latest
         with self._lock:
             self._thinking_support_cache[g_id] = supported
         return supported
@@ -480,9 +610,22 @@ class LLMClient:
             if not key:
                 return {"online": False, "models": [], "error": None}
             now = time.time()
+            fp = _api_key_fingerprint(key)
             c_ts, c_key, c_ok, c_models, c_err = self._gemini_models_cache
             if not force_refresh and c_key == key and (now - c_ts) < 120.0:
                 return {"online": c_ok, "models": list(c_models), "error": c_err}
+        if not force_refresh and fp:
+            with _SHARED_CACHE_LOCK:
+                shared_entry = _SHARED_MODELS_CACHE.get(fp)
+                if shared_entry is not None:
+                    s_ts, s_ok, s_models, s_err = shared_entry
+                    if (now - s_ts) < 120.0:
+                        with self._lock:
+                            self._gemini_models_cache = (s_ts, key, s_ok, list(s_models), s_err)
+                            shared_t = _SHARED_THINKING_CACHE.get(fp)
+                            if shared_t:
+                                self._thinking_support_cache.update(shared_t)
+                        return {"online": s_ok, "models": list(s_models), "error": s_err}
 
         discovered: list[str] = []
         thinking_updates: dict[str, bool] = {}
@@ -514,6 +657,14 @@ class LLMClient:
                     payload = resp.json()
                 except Exception as exc:
                     err_msg = self._redact(f"Invalid JSON from Gemini API: {exc}", key_override=key)
+                    with self._lock:
+                        self._gemini_models_cache = (time.time(), key, False, [], err_msg)
+                    return {"online": False, "models": [], "error": err_msg}
+                if not isinstance(payload, dict):
+                    err_msg = self._redact(
+                        f"Unexpected JSON root from Gemini API ({type(payload).__name__})",
+                        key_override=key,
+                    )
                     with self._lock:
                         self._gemini_models_cache = (time.time(), key, False, [], err_msg)
                     return {"online": False, "models": [], "error": err_msg}
@@ -555,22 +706,40 @@ class LLMClient:
                 if dm not in ordered:
                     ordered.append(dm)
 
+            now_done = time.time()
             with self._lock:
                 self._thinking_support_cache.update(thinking_updates)
-                self._gemini_models_cache = (time.time(), key, True, ordered, None)
+                self._gemini_models_cache = (now_done, key, True, ordered, None)
+            if fp:
+                with _SHARED_CACHE_LOCK:
+                    _SHARED_MODELS_CACHE[fp] = (now_done, True, list(ordered), None)
+                    _SHARED_THINKING_CACHE.setdefault(fp, {}).update(thinking_updates)
             return {"online": True, "models": list(ordered), "error": None}
         except Exception as exc:
             err_s = self._redact(exc, key_override=key)
+            now_err = time.time()
             with self._lock:
-                self._gemini_models_cache = (time.time(), key, False, [], err_s)
+                self._gemini_models_cache = (now_err, key, False, [], err_s)
+            if fp:
+                with _SHARED_CACHE_LOCK:
+                    _SHARED_MODELS_CACHE[fp] = (now_err, False, [], err_s)
             return {"online": False, "models": [], "error": err_s}
 
     def check_status(self, timeout: float = 4.0, force_refresh: bool = False) -> dict[str, Any]:
         key, _, _ = self._snapshot_config()
+        lang = self._ui_lang()
+        missing_key_err = tr(
+            lang,
+            it="Chiave API mancante",
+            en="API key missing",
+            es="Falta la clave API",
+            fr="Clé API manquante",
+            de="API-Schlüssel fehlt",
+        )
         gem_status = (
             self.check_gemini_status(force_refresh=force_refresh, timeout=min(max(timeout, 2.0), 5.0))
             if key
-            else {"online": False, "models": [], "error": "API key missing"}
+            else {"online": False, "models": [], "error": missing_key_err}
         )
         gem_online = bool(gem_status.get("online"))
         gem_models: list[str] = list(gem_status.get("models") or [])
@@ -599,6 +768,21 @@ class LLMClient:
                 return norm_pref
         return chat_models[0]
 
+    @staticmethod
+    def _check_stop(stop_event: threading.Event | None) -> None:
+        if stop_event is not None and stop_event.is_set():
+            raise LLMRequestCancelledError("Google Gemini request cancelled.")
+
+    @staticmethod
+    def _sleep_interruptible(delay: float, stop_event: threading.Event | None) -> None:
+        if delay <= 0:
+            return
+        if stop_event is not None:
+            if stop_event.wait(delay):
+                raise LLMRequestCancelledError("Google Gemini request cancelled.")
+        else:
+            time.sleep(delay)
+
     def embed_texts(
         self,
         texts: list[str],
@@ -606,55 +790,100 @@ class LLMClient:
         batch_size: int = 32,
         progress_callback: Optional[Callable[[int, int], None]] = None,
         timeout: float = 120.0,
+        stop_event: threading.Event | None = None,
     ) -> list[list[float]]:
-        _ = model
+        self._check_stop(stop_event)
         if not texts:
             return []
         key, _, _ = self._snapshot_config()
+        lang = self._ui_lang()
         if not key:
-            raise RuntimeError("Missing Google Gemini API key for semantic indexing.")
+            raise RuntimeError(
+                tr(
+                    lang,
+                    it="Chiave API Google Gemini mancante per l'indicizzazione semantica.",
+                    en="Missing Google Gemini API key for semantic indexing.",
+                    es="Falta la clave API de Google Gemini para la indexación semántica.",
+                    fr="Clé API Google Gemini manquante pour l'indexation sémantique.",
+                    de="Fehlender Google Gemini API-Schlüssel für die semantische Indizierung.",
+                )
+            )
         all_vectors: list[list[float]] = []
         total = len(texts)
-        emb_models = ("gemini-embedding-001", "text-embedding-004")
-        chosen = emb_models[0]
+        chosen = strip_gemini_prefix(model) or "gemini-embedding-001"
+        expected_dim = 768
         auth_headers = {"x-goog-api-key": key}
         t_val = max(3.0, float(timeout))
+        overall_deadline = time.monotonic() + t_val
+        max_attempts = 4
 
         for start in range(0, total, batch_size):
+            self._check_stop(stop_event)
             batch = texts[start : start + batch_size]
             resp = None
-            for attempt in range(3):
+            for attempt in range(max_attempts):
+                self._check_stop(stop_event)
+                rem = overall_deadline - time.monotonic()
+                if rem <= 1.0:
+                    raise RuntimeError(
+                        tr(
+                            lang,
+                            it="Tempo massimo superato per la richiesta Gemini Embeddings.",
+                            en="Gemini Embeddings request deadline exceeded.",
+                            es="Tiempo máximo superado para la solicitud de Gemini Embeddings.",
+                            fr="Délai dépassé pour la requête Gemini Embeddings.",
+                            de="Zeitüberschreitung bei der Gemini-Embeddings-Anfrage.",
+                        )
+                    )
                 reqs = [
                     {
                         "model": f"models/{chosen}",
                         "content": {"parts": [{"text": t[:6000]}]},
                         **(
-                            {"outputDimensionality": 768}
-                            if chosen == emb_models[0]
+                            {"outputDimensionality": expected_dim}
+                            if chosen == "gemini-embedding-001"
                             else {}
                         ),
                     }
                     for t in batch
                 ]
+                post_kw: dict[str, Any] = {
+                    "headers": auth_headers,
+                    "json": {"requests": reqs},
+                    "timeout": min(t_val, rem),
+                    "require_https": True,
+                    "allowed_hosts": GEMINI_ALLOWED_HOSTS,
+                    "allow_redirects": False,
+                }
+                if stop_event is not None:
+                    post_kw["stop_event"] = stop_event
                 try:
                     resp = self._session.post(
                         f"{GEMINI_API_BASE}/models/{chosen}:batchEmbedContents",
-                        headers=auth_headers,
-                        json={"requests": reqs},
-                        timeout=t_val,
-                        require_https=True,
-                        allowed_hosts=GEMINI_ALLOWED_HOSTS,
-                        allow_redirects=False,
+                        **post_kw,
                     )
+                except HttpConnectionError as exc:
+                    self._check_stop(stop_event)
+                    if getattr(self._session, "_closed", False):
+                        raise HttpConnectionError(self._redact(exc, key_override=key)) from exc
+                    if attempt < max_attempts - 1:
+                        delay = 0.5 * (2**attempt) + random.uniform(0.0, 0.25)
+                        rem_after = overall_deadline - time.monotonic()
+                        if rem_after > delay + 1.5:
+                            self._sleep_interruptible(delay, stop_event)
+                            continue
+                    raise HttpConnectionError(self._redact(exc, key_override=key)) from exc
                 except Exception as exc:
+                    self._check_stop(stop_event)
                     raise RuntimeError(self._redact(exc, key_override=key)) from exc
 
-                if resp.status_code == 404 and chosen == emb_models[0]:
-                    chosen = emb_models[1]
-                    continue
-                if resp.status_code in (429, 503) and attempt < 2:
-                    time.sleep(0.8 * (2**attempt))
-                    continue
+                if resp.status_code in (429, 500, 503, 504) and attempt < max_attempts - 1:
+                    retry_after = _parse_retry_after(resp)
+                    delay = retry_after if retry_after is not None else (0.5 * (2**attempt) + random.uniform(0.0, 0.25))
+                    rem_after = overall_deadline - time.monotonic()
+                    if rem_after > delay + 1.0:
+                        self._sleep_interruptible(delay, stop_event)
+                        continue
                 break
 
             assert resp is not None
@@ -666,16 +895,25 @@ class LLMClient:
                 data = resp.json()
             except Exception as exc:
                 raise RuntimeError(self._redact(f"Invalid JSON from Gemini Embeddings: {exc}", key_override=key)) from exc
+            if not isinstance(data, dict):
+                raise RuntimeError(
+                    self._redact(
+                        f"Invalid JSON root from Gemini Embeddings ({type(data).__name__}).",
+                        key_override=key,
+                    )
+                )
 
             embs = data.get("embeddings") or []
             if len(embs) != len(batch):
                 raise RuntimeError("Gemini Embeddings returned an unexpected vector count.")
             for emb_obj in embs:
+                if not isinstance(emb_obj, dict):
+                    raise RuntimeError("Gemini Embeddings returned an invalid vector entry.")
                 vals = [float(x) for x in (emb_obj.get("values") or [])]
-                if len(vals) > 768:
-                    vals = vals[:768]
-                elif len(vals) < 768:
-                    vals.extend([0.0] * (768 - len(vals)))
+                if len(vals) != expected_dim:
+                    raise RuntimeError(
+                        f"Gemini Embeddings returned unexpected vector dimension {len(vals)} (expected {expected_dim})."
+                    )
                 all_vectors.append(vals)
             if progress_callback:
                 progress_callback(min(start + len(batch), total), total)
@@ -685,6 +923,12 @@ class LLMClient:
         """Select the fastest available Gemini Flash-Lite multimodal model for thumbnail vision reranking."""
         with self._lock:
             cached_models = list(self._gemini_models_cache[3])
+            fp = _api_key_fingerprint(self.gemini_api_key)
+        if not cached_models and fp:
+            with _SHARED_CACHE_LOCK:
+                shared_entry = _SHARED_MODELS_CACHE.get(fp)
+                if shared_entry is not None and shared_entry[1] and shared_entry[2]:
+                    cached_models = list(shared_entry[2])
         if cached_models:
             for pref in ("gemini::gemini-2.5-flash-lite", "gemini::gemini-flash-lite-latest", "gemini::gemini-2.0-flash-lite"):
                 if pref in cached_models:
@@ -696,7 +940,7 @@ class LLMClient:
                 if "flash" in m.lower():
                     return m
         clean_active = strip_gemini_prefix(active_model)
-        if clean_active:
+        if clean_active and "flash-lite" in clean_active.lower():
             return f"gemini::{clean_active}"
         return "gemini::gemini-2.5-flash-lite"
 
@@ -714,10 +958,23 @@ class LLMClient:
         timeout: int = 90,
         max_output_tokens: Optional[int] = None,
         extra_user_parts: list[dict[str, Any]] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> tuple[str, list[dict[str, str]]]:
+        self._check_stop(stop_event)
+        self._tls.last_finish_reason = ""
         key, def_think, def_lvl = self._snapshot_config()
+        lang = self._ui_lang()
         if not key:
-            raise RuntimeError("Google Gemini API key not configured in Settings.")
+            raise RuntimeError(
+                tr(
+                    lang,
+                    it="Chiave API Google Gemini non configurata nelle Impostazioni.",
+                    en="Google Gemini API key not configured in Settings.",
+                    es="La clave API de Google Gemini no está configurada en Ajustes.",
+                    fr="Clé API Google Gemini non configurée dans Paramètres.",
+                    de="Google Gemini API-Schlüssel ist nicht in den Einstellungen konfiguriert.",
+                )
+            )
         gem_model = strip_gemini_prefix(model_id) or DEFAULT_GEMINI_MODELS[0]
         ver = _parse_gemini_version(gem_model)
 
@@ -795,27 +1052,41 @@ class LLMClient:
             resp_local = None
             transient_retries = 0
             for _attempt in range(6):
+                self._check_stop(stop_event)
                 remaining = overall_deadline - time.monotonic()
                 if remaining <= 2.0:
-                    raise RuntimeError("Google Gemini request deadline exceeded.")
-                rem = min(float(timeout), remaining)
-                try:
-                    resp_local = self._session.post(
-                        url,
-                        headers=auth_headers,
-                        json=req_body,
-                        timeout=rem,
-                        require_https=True,
-                        allowed_hosts=GEMINI_ALLOWED_HOSTS,
-                        allow_redirects=False,
+                    raise RuntimeError(
+                        tr(
+                            lang,
+                            it="Tempo massimo superato per la richiesta Google Gemini.",
+                            en="Google Gemini request deadline exceeded.",
+                            es="Tiempo máximo superado para la solicitud a Google Gemini.",
+                            fr="Délai dépassé pour la requête Google Gemini.",
+                            de="Zeitüberschreitung bei der Google-Gemini-Anfrage.",
+                        )
                     )
+                rem = min(float(timeout), remaining)
+                post_kw: dict[str, Any] = {
+                    "headers": auth_headers,
+                    "json": req_body,
+                    "timeout": rem,
+                    "require_https": True,
+                    "allowed_hosts": GEMINI_ALLOWED_HOSTS,
+                    "allow_redirects": False,
+                }
+                if stop_event is not None:
+                    post_kw["stop_event"] = stop_event
+                try:
+                    resp_local = self._session.post(url, **post_kw)
                 except HttpConnectionError as exc:
+                    self._check_stop(stop_event)
                     if transient_retries < 2 and (overall_deadline - time.monotonic()) > 8.0:
                         transient_retries += 1
-                        time.sleep(1.0 * transient_retries)
+                        self._sleep_interruptible(1.0 * transient_retries, stop_event)
                         continue
-                    raise RuntimeError(self._redact(exc, key_override=key)) from exc
+                    raise HttpConnectionError(self._redact(exc, key_override=key)) from exc
                 except Exception as exc:
+                    self._check_stop(stop_event)
                     raise RuntimeError(self._redact(exc, key_override=key)) from exc
 
                 if resp_local.status_code in (429, 500, 503, 504) and transient_retries < 2 and (overall_deadline - time.monotonic()) > 8.0:
@@ -829,7 +1100,7 @@ class LLMClient:
                         retry_after = 0.0
                     delay = retry_after or (1.0 if transient_retries == 1 else 2.2)
                     if (overall_deadline - time.monotonic()) > delay + 4.0:
-                        time.sleep(delay)
+                        self._sleep_interruptible(delay, stop_event)
                         continue
 
                 if resp_local.status_code != 400:
@@ -881,11 +1152,61 @@ class LLMClient:
         try:
             data = resp.json()
         except Exception as exc:
-            raise RuntimeError(self._redact(f"Invalid JSON from Google Gemini API: {exc}", key_override=key)) from exc
+            raise RuntimeError(
+                self._redact(
+                    tr(
+                        lang,
+                        it=f"JSON non valido dall'API Google Gemini: {exc}",
+                        en=f"Invalid JSON from Google Gemini API: {exc}",
+                        es=f"JSON no válido de la API de Google Gemini: {exc}",
+                        fr=f"JSON invalide renvoyé par l'API Google Gemini : {exc}",
+                        de=f"Ungültiges JSON von der Google-Gemini-API: {exc}",
+                    ),
+                    key_override=key,
+                )
+            ) from exc
+
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                self._redact(
+                    tr(
+                        lang,
+                        it=f"Risposta JSON inattesa dall'API Google Gemini ({type(data).__name__}).",
+                        en=f"Unexpected JSON root from Google Gemini API ({type(data).__name__}).",
+                        es=f"Raíz JSON inesperada de la API de Google Gemini ({type(data).__name__}).",
+                        fr=f"Racine JSON inattendue de l'API Google Gemini ({type(data).__name__}).",
+                        de=f"Unerwartetes JSON-Root-Objekt von der Google-Gemini-API ({type(data).__name__}).",
+                    ),
+                    key_override=key,
+                )
+            )
 
         candidates = data.get("candidates") or []
         if not candidates:
-            raise RuntimeError(self._redact(f"No candidate returned by Google Gemini API: {str(data)[:240]}", key_override=key))
+            prompt_fb = data.get("promptFeedback") if isinstance(data.get("promptFeedback"), dict) else {}
+            block_reason = str(prompt_fb.get("blockReason") or "").strip().upper()
+            if block_reason:
+                self._tls.last_finish_reason = block_reason
+                raise RuntimeError(
+                    tr(
+                        lang,
+                        it=f"Gemini ha bloccato la richiesta ({block_reason}). Riprova o riformula il quesito clinico.",
+                        en=f"Gemini blocked the prompt ({block_reason}). Retry or rephrase the clinical request.",
+                        es=f"Gemini bloqueó la solicitud ({block_reason}). Inténtalo de nuevo o reformula la consulta clínica.",
+                        fr=f"Gemini a bloqué la requête ({block_reason}). Réessayez ou reformulez la demande clinique.",
+                        de=f"Gemini hat die Anfrage blockiert ({block_reason}). Bitte erneut versuchen oder umformulieren.",
+                    )
+                )
+            raise RuntimeError(
+                tr(
+                    lang,
+                    it="Nessun candidato restituito dall'API Google Gemini. Riprova tra qualche istante.",
+                    en="No candidate returned by Google Gemini API. Please retry in a moment.",
+                    es="La API de Google Gemini no devolvió candidatos. Inténtalo de nuevo en unos instantes.",
+                    fr="Aucun candidat renvoyé par l'API Google Gemini. Réessayez dans un instant.",
+                    de="Kein Kandidat von der Google-Gemini-API zurückgegeben. Bitte kurz erneut versuchen.",
+                )
+            )
         first_cand = candidates[0] if isinstance(candidates[0], dict) else {}
         parts = ((first_cand.get("content") or {}).get("parts")) or []
         visible = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")]
@@ -908,24 +1229,60 @@ class LLMClient:
             if resp2.status_code < 400:
                 try:
                     data2 = resp2.json()
-                    cands2 = data2.get("candidates") or []
-                    if cands2 and isinstance(cands2[0], dict):
-                        first_cand = cands2[0]
-                        finish_reason = str(first_cand.get("finishReason") or "").upper()
-                        parts = ((first_cand.get("content") or {}).get("parts")) or []
-                        visible = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")]
+                    if isinstance(data2, dict):
+                        cands2 = data2.get("candidates") or []
+                        if cands2 and isinstance(cands2[0], dict):
+                            first_cand = cands2[0]
+                            finish_reason = str(first_cand.get("finishReason") or "").upper()
+                            parts = ((first_cand.get("content") or {}).get("parts")) or []
+                            visible = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")]
                 except Exception:
                     pass
 
         if not any(t.strip() for t in visible):
             if finish_reason in ("SAFETY", "PROHIBITED_CONTENT", "RECITATION", "BLOCKLIST"):
-                raise RuntimeError(f"Gemini blocked the response ({finish_reason}). Retry or rephrase the clinical prompt.")
+                raise RuntimeError(
+                    tr(
+                        lang,
+                        it=f"Gemini ha bloccato la risposta ({finish_reason}). Riprova o riformula la richiesta clinica.",
+                        en=f"Gemini blocked the response ({finish_reason}). Retry or rephrase the clinical prompt.",
+                        es=f"Gemini bloqueó la respuesta ({finish_reason}). Inténtalo de nuevo o reformula la consulta clínica.",
+                        fr=f"Gemini a bloqué la réponse ({finish_reason}). Réessayez ou reformulez la demande clinique.",
+                        de=f"Gemini hat die Antwort blockiert ({finish_reason}). Bitte erneut versuchen oder umformulieren.",
+                    )
+                )
+            reason_txt = finish_reason or tr(
+                lang,
+                it="budget token esaurito",
+                en="token budget exhausted",
+                es="presupuesto de tokens agotado",
+                fr="budget de jetons épuisé",
+                de="Token-Budget erschöpft",
+            )
             raise RuntimeError(
-                f"Gemini returned an empty response ({finish_reason or 'token budget exhausted'}). Retry or lower Thinking Level."
+                tr(
+                    lang,
+                    it=f"Gemini ha restituito una risposta vuota ({reason_txt}). Riprova o riduci il livello di ragionamento.",
+                    en=f"Gemini returned an empty response ({reason_txt}). Retry or lower Thinking Level.",
+                    es=f"Gemini devolvió una respuesta vacía ({reason_txt}). Inténtalo de nuevo o reduce el nivel de razonamiento.",
+                    fr=f"Gemini a renvoyé une réponse vide ({reason_txt}). Réessayez ou réduisez le niveau de raisonnement.",
+                    de=f"Gemini hat eine leere Antwort zurückgegeben ({reason_txt}). Bitte erneut versuchen oder Thinking-Level senken.",
+                )
             )
 
         # Concatenate parts without injecting artificial mid-sentence newlines (Gemini API splits text chunks across parts)
+        self._tls.last_finish_reason = finish_reason
         text_out = strip_thinking_blocks("".join(t for t in visible if t))
+        if finish_reason == "MAX_TOKENS" and not json_mode:
+            trunc_note = tr(
+                lang,
+                it="\n\n*[Risposta troncata per limite token — chiedi di continuare o riduci il livello di ragionamento.]*",
+                en="\n\n*[Response truncated due to token limit — ask to continue or lower Thinking Level.]*",
+                es="\n\n*[Respuesta truncada por límite de tokens — pide continuar o reduce el nivel de razonamiento.]*",
+                fr="\n\n*[Réponse tronquée en raison de la limite de jetons — demandez la suite ou réduisez le niveau de raisonnement.]*",
+                de="\n\n*[Antwort wegen Token-Limit abgeschnitten — bitte um Fortsetzung oder senke das Thinking-Level.]*",
+            )
+            text_out = f"{text_out}{trunc_note}"
         used_search = bool("tools" in body and use_google_search)
         grounded_sources = _extract_grounding_sources(first_cand, raw_text=text_out) if used_search else []
         return text_out, grounded_sources
@@ -940,6 +1297,7 @@ class LLMClient:
         thinking_level: Optional[str] = None,
         timeout: int = 45,
         max_output_tokens: Optional[int] = None,
+        stop_event: threading.Event | None = None,
     ) -> tuple[str, list[dict[str, str]]]:
         """Run Gemini with native Google Search Grounding and return `(answer_text, verified_web_sources)`."""
         return self._call_gemini(
@@ -952,6 +1310,7 @@ class LLMClient:
             thinking_level=thinking_level,
             timeout=timeout,
             max_output_tokens=max_output_tokens,
+            stop_event=stop_event,
         )
 
     def chat(
@@ -966,6 +1325,7 @@ class LLMClient:
         thinking_level: Optional[str] = None,
         timeout: int = 90,
         max_output_tokens: Optional[int] = None,
+        stop_event: threading.Event | None = None,
     ) -> str:
         text_out, _sources = self._call_gemini(
             model_id=model,
@@ -978,6 +1338,7 @@ class LLMClient:
             thinking_level=thinking_level,
             timeout=timeout,
             max_output_tokens=max_output_tokens,
+            stop_event=stop_event,
         )
         return text_out
 
@@ -991,7 +1352,9 @@ class LLMClient:
         response_schema: dict[str, Any] | None = None,
         timeout: int = 90,
         max_output_tokens: Optional[int] = None,
+        stop_event: threading.Event | None = None,
     ) -> dict[str, Any]:
+        self._check_stop(stop_event)
         t0 = time.monotonic()
         raw = self.chat(
             model=model,
@@ -1003,14 +1366,21 @@ class LLMClient:
             thinking_level=thinking_level,
             timeout=timeout,
             max_output_tokens=max_output_tokens,
+            stop_event=stop_event,
         )
         try:
             return extract_json_safely(raw)
         except ValueError:
-            elapsed = time.monotonic() - t0
-            rem_repair = max(12, min(32, int(timeout - elapsed)))
+            self._check_stop(stop_event)
+            remaining = float(timeout) - (time.monotonic() - t0)
+            if remaining < 5.0:
+                raise
+            rem_repair = min(32, max(5, int(remaining)))
+            raw_snip = raw or "(empty)"
+            if len(raw_snip) > 1800:
+                raw_snip = raw_snip[:1200] + "\n...[truncated]...\n" + raw_snip[-400:]
             repair_messages = messages + [
-                {"role": "assistant", "content": raw or "(empty)"},
+                {"role": "assistant", "content": raw_snip},
                 {
                     "role": "user",
                     "content": (
@@ -1028,6 +1398,7 @@ class LLMClient:
                 think=False,
                 timeout=rem_repair,
                 max_output_tokens=max_output_tokens,
+                stop_event=stop_event,
             )
             return extract_json_safely(repaired_raw)
 
@@ -1041,8 +1412,10 @@ class LLMClient:
         response_schema: dict[str, Any] | None = None,
         temperature: float = 0.0,
         timeout: int = 16,
+        stop_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Run fast multimodal vision JSON curation (e.g. Gemini Flash-Lite thumbnail reranking)."""
+        self._check_stop(stop_event)
         img_parts: list[dict[str, Any]] = []
         for idx, (mime, raw_bytes) in enumerate(images[:4]):
             if not raw_bytes or len(raw_bytes) > 1_500_000:
@@ -1071,5 +1444,6 @@ class LLMClient:
             think=False,
             timeout=timeout,
             extra_user_parts=img_parts,
+            stop_event=stop_event,
         )
         return extract_json_safely(raw)

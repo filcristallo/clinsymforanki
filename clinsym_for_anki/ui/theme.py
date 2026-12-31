@@ -50,7 +50,7 @@ def configure_tab_widget(tabs: Any) -> None:
         from aqt.qt import Qt  # type: ignore
 
         if hasattr(tabs, "setUsesScrollButtons"):
-            tabs.setUsesScrollButtons(False)
+            tabs.setUsesScrollButtons(True)
         em = getattr(Qt, "TextElideMode", Qt)
         elide_none = getattr(em, "ElideNone", None)
         if elide_none is not None and hasattr(tabs, "setElideMode"):
@@ -58,7 +58,7 @@ def configure_tab_widget(tabs: Any) -> None:
         tb = tabs.tabBar() if hasattr(tabs, "tabBar") else None
         if tb is not None:
             if hasattr(tb, "setUsesScrollButtons"):
-                tb.setUsesScrollButtons(False)
+                tb.setUsesScrollButtons(True)
             if hasattr(tb, "setExpanding"):
                 tb.setExpanding(False)
             if elide_none is not None and hasattr(tb, "setElideMode"):
@@ -88,8 +88,7 @@ def is_dark_mode(settings: dict[str, Any] | None = None) -> bool:
         from aqt.theme import theme_manager  # type: ignore
 
         if hasattr(theme_manager, "night_mode"):
-            if bool(theme_manager.night_mode):
-                return True
+            return bool(theme_manager.night_mode)
     except Exception:
         pass
 
@@ -267,6 +266,7 @@ def wrap_in_scroll_area(content_widget: Any) -> Any:
 def get_browser_pill_stylesheet(is_dark: bool) -> str:
     """Strictly scoped WCAG AA+ stylesheet for the single ClinSym button in the Anki Browser."""
     border_col = "#33AEBF" if is_dark else "#007A62"
+    focus_col = "#4ec0d0" if is_dark else "#1B6F7B"
     return f"""
     QPushButton#clinsymBrowserBtn {{
         background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #00C49A, stop:1 #008E72);
@@ -283,6 +283,9 @@ def get_browser_pill_stylesheet(is_dark: bool) -> str:
     }}
     QPushButton#clinsymBrowserBtn:pressed {{
         background: #008E72;
+    }}
+    QPushButton#clinsymBrowserBtn:focus {{
+        border: 2px solid {focus_col};
     }}
     """
 
@@ -340,6 +343,7 @@ def get_scoped_dialog_stylesheet(is_dark: bool, ui_scale: str = "normal") -> str
 
     # Dark ink on #33AEBF guarantees 6.78–7.13:1 WCAG AA+ in BOTH Light & Dark modes
     sel_text = "#0B1120"
+    focus_col = "#4ec0d0" if is_dark else "#1B6F7B"
     check_icon_file = ASSETS_DIR / "check_dark.svg"
     check_img_rule = f'image: url("{check_icon_file.as_posix()}");' if check_icon_file.is_file() else ""
     chevron_rule = f'image: url("{chevron_file.as_posix()}"); width: 12px; height: 12px;' if chevron_file.is_file() else ""
@@ -416,7 +420,7 @@ def get_scoped_dialog_stylesheet(is_dark: bool, ui_scale: str = "normal") -> str
         {chevron_rule}
     }}
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QListWidget:focus {{
-        border: 1.5px solid {accent};
+        border: 1.5px solid {focus_col};
     }}
     QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
         background-color: {disabled_bg};
@@ -456,9 +460,6 @@ def get_scoped_dialog_stylesheet(is_dark: bool, ui_scale: str = "normal") -> str
     QPushButton:hover {{
         background-color: {btn_hover};
         border-color: {accent};
-    }}
-    QPushButton:focus {{
-        border: 1.5px solid {accent};
     }}
     QPushButton:pressed {{
         background-color: {surface_alt};
@@ -509,6 +510,12 @@ def get_scoped_dialog_stylesheet(is_dark: bool, ui_scale: str = "normal") -> str
         background-color: {"#3B331B" if is_dark else "#FFECAD"};
         border-color: {"#FFE566" if is_dark else "#B58500"};
     }}
+    QPushButton:focus,
+    QPushButton[primary="true"]:focus,
+    QPushButton[danger="true"]:focus,
+    QPushButton[support="true"]:focus {{
+        border: 2px solid {focus_col};
+    }}
     QTabWidget::pane {{
         border: 1px solid {border};
         border-radius: 10px;
@@ -530,7 +537,10 @@ def get_scoped_dialog_stylesheet(is_dark: bool, ui_scale: str = "normal") -> str
     QTabBar::tab:selected {{
         background-color: {surface};
         color: {accent_text};
-        border-bottom: 2px solid {accent};
+        border-bottom: 2px solid {focus_col};
+    }}
+    QTabBar::tab:focus {{
+        border: 2px solid {focus_col};
     }}
     QCheckBox, QRadioButton {{
         color: {text};
@@ -549,11 +559,11 @@ def get_scoped_dialog_stylesheet(is_dark: bool, ui_scale: str = "normal") -> str
         background-color: {surface_alt};
     }}
     QCheckBox:focus::indicator {{
-        border-color: {accent};
+        border-color: {focus_col};
     }}
     QCheckBox::indicator:checked {{
         background-color: {accent};
-        border-color: {accent};
+        border-color: {focus_col};
         {check_img_rule}
     }}
     QCheckBox::indicator:disabled {{

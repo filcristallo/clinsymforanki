@@ -37,18 +37,21 @@ from ..core.i18n import (
 from ..core.llm_client import (
     GEMINI_PREFIX,
     LLMClient,
+    LLMRequestCancelledError,
     format_model_display_name,
     strip_gemini_prefix,
 )
+from ..core.logging_utils import log_exception
 from ..core.open_access_media import media_to_data_uri
 from ..core.patient_svg import render_patient_svg
 from ..core.session_manager import QBankSession
 from ..core.ssm_generator import (
     GenerationCancelledError,
     answer_ssm_tutor_chat,
+    answer_ssm_tutor_chat_with_sources,
     generate_ssm_question_from_cards,
 )
-from ..core.storage import load_settings, save_settings
+from ..core.storage import load_settings, save_settings, update_settings
 from ..core.visuals import compute_stability_label, get_report_ega_svg
 from . import SERVICES, get_services
 from .qbank_template import (
@@ -58,7 +61,7 @@ from .qbank_template import (
     build_initial_qbank_bootstrap_js,
     encode_safe_js_json,
 )
-from .theme import is_dark_mode, load_clinsym_icon, normalize_ui_scale
+from .theme import clamp_dialog_to_screen, is_dark_mode, load_clinsym_icon, normalize_ui_scale
 
 
 def _svg_to_data_uri(svg_markup: str) -> str:
@@ -79,6 +82,7 @@ def _safe_int(val: Any, default: int = 0) -> int:
 
 
 _SAFE_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 def _is_safe_external_url(url: str) -> bool:
@@ -87,13 +91,20 @@ def _is_safe_external_url(url: str) -> bool:
         return False
     try:
         parsed = urlparse(raw)
-        if parsed.scheme.lower() not in ("http", "https"):
+        if parsed.scheme.lower() != "https":
             return False
         if parsed.username is not None or parsed.password is not None:
             return False
-        _ = parsed.port  # Validates port range (raises ValueError on invalid/out-of-range port)
+        port = parsed.port  # Validates port range (raises ValueError on invalid/out-of-range port)
+        if port not in (None, 443):
+            return False
         host = (parsed.hostname or "").lower().rstrip(".")
-        if not host or "\\" in host or host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+        if (
+            not host
+            or "\\" in host
+            or host in ("localhost", "localhost.localdomain")
+            or host.endswith((".local", ".internal", ".localhost", ".localdomain"))
+        ):
             return False
         try:
             ip = ipaddress.ip_address(host)
@@ -116,8 +127,13 @@ def _is_safe_external_url(url: str) -> bool:
             return False
         except OSError:
             pass
-        # Require a multi-label public-style hostname with valid TLD (blocks single-label intranet hosts like 'metadata')
-        if "." not in host or not _SAFE_TLD_RE.fullmatch(host.rsplit(".", 1)[-1]):
+        # Require a multi-label public-style hostname with valid RFC 1123 LDH labels and valid TLD
+        if len(host) > 253 or "." not in host:
+            return False
+        labels = host.split(".")
+        if not all(_DNS_LABEL_RE.fullmatch(lbl) for lbl in labels):
+            return False
+        if not _SAFE_TLD_RE.fullmatch(labels[-1]):
             return False
         return True
     except Exception:
@@ -173,7 +189,7 @@ class _SingleQuestionWorker(QThread):
     def run(self) -> None:
         if self._stop_event.is_set():
             return
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
         llm: LLMClient | None = None
         try:
             api_key = str(self.settings.get("gemini_api_key") or "").strip()
@@ -271,7 +287,7 @@ class _SingleQuestionWorker(QThread):
             )
             if not self._stop_event.is_set():
                 self.slot_ready.emit(self.req_id, self.slot_index, q_data)
-        except GenerationCancelledError:
+        except (GenerationCancelledError, LLMRequestCancelledError):
             return
         except Exception as exc:
             self._emit_error(str(exc))
@@ -345,8 +361,8 @@ class _AIProbeWorker(QThread):
 
 
 class _TutorChatWorker(QThread):
-    # (req_id, str slot_key, user_msg, answer_txt) — NEVER pass 64-bit `id(obj)` through 32-bit `int` pyqtSignal!
-    reply_ready = pyqtSignal(int, str, str, str)
+    # (req_id, str slot_key, user_msg, answer_txt, verified_urls) — NEVER pass 64-bit `id(obj)` through 32-bit `int` pyqtSignal!
+    reply_ready = pyqtSignal(int, str, str, str, object)
 
     def __init__(
         self,
@@ -354,7 +370,7 @@ class _TutorChatWorker(QThread):
         slot_key: str,
         question: dict[str, Any],
         selected_letter: str | None,
-        history: list[dict[str, str]],
+        history: list[dict[str, Any]],
         user_message: str,
         settings: dict[str, Any],
         quiz_params: dict[str, Any],
@@ -383,12 +399,13 @@ class _TutorChatWorker(QThread):
     def run(self) -> None:
         if self._stop_event.is_set():
             return
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
         q_lang = resolve_question_language(
             self.question.get("question_language") or self.quiz_params.get("question_language", "auto"),
             ui_lang,
         )
         llm: LLMClient | None = None
+        verified_urls: list[str] = []
         try:
             api_key = str(self.settings.get("gemini_api_key") or "").strip()
             if not api_key:
@@ -423,7 +440,7 @@ class _TutorChatWorker(QThread):
                     allow_web = bool(self.settings.get("gemini_web_search_enabled", True)) and str(
                         self.quiz_params.get("source_mode", "hybrid")
                     ) == "hybrid"
-                    ans = answer_ssm_tutor_chat(
+                    ans, verified_urls = answer_ssm_tutor_chat_with_sources(
                         llm=llm,
                         model=model,
                         question=self.question,
@@ -434,7 +451,10 @@ class _TutorChatWorker(QThread):
                         use_web_search=allow_web,
                         guideline_profile=str(self.settings.get("guideline_profile", "it_eu")),
                         guideline_conflict_mode=str(self.settings.get("guideline_conflict_mode", "local_priority")),
+                        stop_event=self._stop_event,
                     )
+        except LLMRequestCancelledError:
+            return
         except Exception as exc:
             ans = tr(
                 ui_lang,
@@ -449,7 +469,7 @@ class _TutorChatWorker(QThread):
                 llm.close()
             self._llm = None
         if not self._stop_event.is_set():
-            self.reply_ready.emit(self.req_id, self.slot_key, self.user_message, str(ans or "").strip() or "—")
+            self.reply_ready.emit(self.req_id, self.slot_key, self.user_message, str(ans or "").strip() or "—", list(verified_urls))
             self.emitted = True
 
 
@@ -491,7 +511,7 @@ class ClinSymQBankWindow(QMainWindow):
         if icon is not None:
             self.setWindowIcon(icon)
         self.setMinimumSize(760, 560)
-        self.resize(1160, 820)
+        clamp_dialog_to_screen(self, 1160, 820)
 
         central = QWidget(self)
         layout = QVBoxLayout(central)
@@ -512,7 +532,7 @@ class ClinSymQBankWindow(QMainWindow):
         get_services(self.settings)
         SERVICES.register_window(self)
 
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
         slot_to_start: int | None = None
         if auto_generate_first and len(self.session.slots) == 0:
             ps = self.session.get_pool_stats()
@@ -606,13 +626,18 @@ class ClinSymQBankWindow(QMainWindow):
         except Exception:
             pass
 
-    def refresh_from_settings(self) -> None:
+    def refresh_from_settings(self, ai_changed: bool = False) -> None:
         if self._closing:
             return
+        old_key = str((self.settings or {}).get("gemini_api_key") or "").strip()
+        old_model = str((self.settings or {}).get("selected_model") or "").strip()
         self.settings = load_settings()
+        new_key = str((self.settings or {}).get("gemini_api_key") or "").strip()
+        new_model = str((self.settings or {}).get("selected_model") or "").strip()
         self.is_dark = is_dark_mode(self.settings)
         self._apply_webview_bg_color()
-        self._probe_ai_status()
+        if ai_changed or old_key != new_key or old_model != new_model:
+            self._probe_ai_status()
         self._push_state_to_web()
 
     def refresh_theme(self) -> None:
@@ -656,13 +681,28 @@ class ClinSymQBankWindow(QMainWindow):
             return
         self._probe_worker = None
         self._ai_status = dict(info)
-        self._push_state_to_web()
+        if self._web_ready:
+            self._eval_web_patch(
+                f"if (window.ClinSymApp) window.ClinSymApp.patchAiStatus({encode_safe_js_json(self._ai_status)});"
+            )
+        else:
+            self._push_state_to_web()
 
     def _is_generating(self) -> bool:
         return bool(self._gen_active)
 
-    def _build_active_question_payload(self, question: dict[str, Any], is_dark: bool, ui_lang: str = "it") -> dict[str, Any]:
+    def _build_active_question_payload(
+        self,
+        question: dict[str, Any],
+        is_dark: bool,
+        ui_lang: str = "it",
+        question_lang: str | None = None,
+    ) -> dict[str, Any]:
         q_copy = copy.deepcopy(question)
+        q_lang = resolve_question_language(
+            q_copy.get("question_language") or question_lang or "auto",
+            ui_lang,
+        )
         paz = q_copy.get("paziente") if isinstance(q_copy.get("paziente"), dict) else {}
         vit = q_copy.get("parametri_vitali") if isinstance(q_copy.get("parametri_vitali"), dict) else {}
         vign = q_copy.get("vignetta_clinica") if isinstance(q_copy.get("vignetta_clinica"), dict) else {}
@@ -679,7 +719,7 @@ class ClinSymQBankWindow(QMainWindow):
         for rep in q_copy.get("esami_effettuati") or []:
             if not isinstance(rep, dict):
                 continue
-            ega_raw = get_report_ega_svg(rep, is_dark=is_dark, lang=ui_lang)
+            ega_raw = get_report_ega_svg(rep, is_dark=is_dark, lang=q_lang)
             rep["_ega_svg_uri"] = _svg_to_data_uri(ega_raw) if ega_raw else ""
             raw_list = rep.get("open_access_media_list")
             if not isinstance(raw_list, list) or not raw_list:
@@ -714,14 +754,23 @@ class ClinSymQBankWindow(QMainWindow):
     def _build_webview_state(self) -> dict[str, Any]:
         is_dark = is_dark_mode(self.settings)
         self.is_dark = is_dark
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
         cur_idx = self.session.current_index
 
         slots_payload: list[dict[str, Any]] = []
         for s in self.session.slots:
             if s.index == cur_idx:
+                slot_q_lang = (
+                    (s.used_params or {}).get("question_language")
+                    or self.session.quiz_params.get("question_language", "auto")
+                )
                 q_copy = (
-                    self._build_active_question_payload(s.question, is_dark=is_dark, ui_lang=ui_lang)
+                    self._build_active_question_payload(
+                        s.question,
+                        is_dark=is_dark,
+                        ui_lang=ui_lang,
+                        question_lang=str(slot_q_lang or "auto"),
+                    )
                     if isinstance(s.question, dict)
                     else None
                 )
@@ -759,10 +808,15 @@ class ClinSymQBankWindow(QMainWindow):
             "title": self.session.title,
             "is_dark": is_dark,
             "ui_language": ui_lang,
+            "question_language_resolved": resolve_question_language(
+                self.session.quiz_params.get("question_language", "auto"),
+                ui_lang,
+            ),
             "ui_language_label": SUPPORTED_LANGUAGES[ui_lang]["label"],
             "ui_strings": get_qbank_ui_strings(ui_lang),
             "supported_languages": [{"code": k, "label": v["label"]} for k, v in SUPPORTED_LANGUAGES.items()],
             "ui_scale": normalize_ui_scale(self.settings.get("ui_scale", "normal")),
+            "single_key_shortcuts": bool(self.settings.get("single_key_shortcuts", True)),
             "current_index": cur_idx,
             "completed": self.session.completed,
             "is_generating": self._is_generating(),
@@ -773,7 +827,7 @@ class ClinSymQBankWindow(QMainWindow):
             "pool_stats": self.session.get_pool_stats(),
             "ai_status": dict(self._ai_status),
             "active_rag_docs": len(self.settings.get("active_doc_hashes") or []),
-            "summary": self.session.compute_summary(),
+            "summary": self.session.compute_summary(lang=ui_lang),
             "slots": slots_payload,
         }
         self._force_summary = False
@@ -842,7 +896,7 @@ class ClinSymQBankWindow(QMainWindow):
         if self._closing or req_id != self._gen_req_id or not self._gen_active:
             return
         self._stop_active_gen_worker()
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
         slot = self.session.get_slot(idx)
         if slot and slot.status in ("generating", "pending"):
             slot.status = "error"
@@ -870,7 +924,7 @@ class ClinSymQBankWindow(QMainWindow):
         self._gen_active = False
         slot = self.session.get_slot(idx) if idx >= 0 else None
         if slot and slot.status in ("generating", "pending"):
-            ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+            ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
             slot.status = "error"
             slot.error_message = tr(
                 ui_lang,
@@ -894,7 +948,7 @@ class ClinSymQBankWindow(QMainWindow):
 
         self.settings = load_settings()
         svc = get_services(self.settings)
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
 
         slot.status = "generating"
         slot.error_message = ""
@@ -970,7 +1024,7 @@ class ClinSymQBankWindow(QMainWindow):
             return
         slot = self.session.append_next_question_slot()
         if slot is None:
-            ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+            ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
             showWarning(
                 tr(
                     ui_lang,
@@ -993,7 +1047,11 @@ class ClinSymQBankWindow(QMainWindow):
         if slot:
             slot.status = "generating"
             slot.status_message = msg
-            self._push_state_to_web()
+            if idx != self.session.current_index:
+                return
+            self._eval_web_patch(
+                f"if (window.ClinSymApp) window.ClinSymApp.patchGenerationStatus({int(idx)}, {encode_safe_js_json(msg)});"
+            )
 
     def _on_slot_ready(self, req_id: int, idx: int, q_data: dict[str, Any]) -> None:
         if self._closing or req_id != self._gen_req_id or self._gen_worker is None:
@@ -1002,7 +1060,7 @@ class ClinSymQBankWindow(QMainWindow):
         self._gen_active = False
         self._gen_worker = None
         self._gen_slot_index = None
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
         slot = self.session.get_slot(idx)
         if slot:
             slot.status = "ready"
@@ -1037,7 +1095,14 @@ class ClinSymQBankWindow(QMainWindow):
             except Exception:
                 pass
 
-    def _on_tutor_reply(self, req_id: int, slot_key: str, question_txt: str, answer_txt: str) -> None:
+    def _on_tutor_reply(
+        self,
+        req_id: int,
+        slot_key: str,
+        question_txt: str,
+        answer_txt: str,
+        verified_urls: list[str] | None = None,
+    ) -> None:
         if self._closing or self._chat_active_req_ids.get(slot_key) != req_id:
             return
         self._chat_active_req_ids.pop(slot_key, None)
@@ -1046,7 +1111,17 @@ class ClinSymQBankWindow(QMainWindow):
         self._chat_workers.pop(slot_key, None)
         slot = self._slot_by_key(slot_key)
         if slot:
-            slot.tutor_chat.append({"q": question_txt, "a": answer_txt})
+            clean_urls: list[str] = []
+            if isinstance(verified_urls, list):
+                for raw_u in verified_urls:
+                    u_str = str(raw_u or "").strip()
+                    if u_str.startswith("https://") and not any(ch in u_str for ch in (" ", "\t", "\r", "\n")):
+                        if u_str not in clean_urls:
+                            clean_urls.append(u_str)
+            turn_entry: dict[str, Any] = {"q": question_txt, "a": answer_txt}
+            if clean_urls:
+                turn_entry["verified_urls"] = clean_urls
+            slot.tutor_chat.append(turn_entry)
             self._safe_save_session()
             self._eval_web_patch(
                 f"if (window.ClinSymApp) window.ClinSymApp.patchTutorChat({int(slot.index)}, "
@@ -1067,7 +1142,7 @@ class ClinSymQBankWindow(QMainWindow):
                 worker.finished.disconnect(self._on_tutor_finished_safety)
             except Exception:
                 pass
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
         err_ans = tr(
             ui_lang,
             it="La richiesta al Tutor clinico ha superato il tempo massimo di attesa (60 s). Riprova.",
@@ -1087,7 +1162,7 @@ class ClinSymQBankWindow(QMainWindow):
         if not slot_key or self._chat_active_req_ids.get(slot_key) != req_id:
             return
         user_msg = str(getattr(worker, "user_message", ""))
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
         err_ans = tr(
             ui_lang,
             it="Risposta interrotta in modo imprevisto. Riprova a inviare la domanda.",
@@ -1099,7 +1174,7 @@ class ClinSymQBankWindow(QMainWindow):
         self._on_tutor_reply(req_id, slot_key, user_msg, err_ans)
 
     def _open_notes_in_anki_browser(self, nids: list[int]) -> None:
-        ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
         clean_nids = [n for n in (_safe_int(x, 0) for x in nids) if n > 0]
         if not clean_nids:
             showInfo(
@@ -1152,9 +1227,7 @@ class ClinSymQBankWindow(QMainWindow):
         updates = {s_key: patch[k] for k, s_key in mapping.items() if k in patch}
         if updates:
             try:
-                latest = load_settings()
-                latest.update(updates)
-                self.settings = save_settings(latest)
+                self.settings = update_settings(updates)
             except OSError:
                 pass
 
@@ -1163,7 +1236,9 @@ class ClinSymQBankWindow(QMainWindow):
             return None
         try:
             return self._handle_bridge_cmd(cmd)
-        except Exception:
+        except Exception as exc:
+            action_name = str(cmd or "").split("::", 1)[0]
+            log_exception(f"qbank_window._on_bridge_cmd({action_name})", exc)
             return None
 
     def _handle_bridge_cmd(self, cmd: str) -> Any:
@@ -1228,20 +1303,11 @@ class ClinSymQBankWindow(QMainWindow):
         elif action == "cancel_generation":
             cur_gen_idx = self._gen_slot_index
             self._stop_active_gen_worker()
-            ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
             target_idx = cur_gen_idx if cur_gen_idx is not None else self.session.current_index
             slot = self.session.get_slot(target_idx)
             if slot and slot.status in ("generating", "pending"):
                 slot.status = "error"
-                slot.error_message = tr(
-                    ui_lang,
-                    it="Generazione annullata dall'utente.",
-                    en="Generation cancelled by user.",
-                    es="Generación cancelada por el usuario.",
-                    fr="Génération annulée par l'utilisateur.",
-                    de="Erstellung vom Benutzer abgebrochen.",
-                )
-                self._safe_save_session()
+                self.session.discard_error_slot(target_idx)
             self._push_state_to_web()
 
         elif action == "submit_answer":
@@ -1299,7 +1365,7 @@ class ClinSymQBankWindow(QMainWindow):
         elif action == "finish_session":
             if self._is_generating():
                 self._stop_active_gen_worker()
-            ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+            ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
             for s in self.session.slots:
                 if s.status in ("generating", "pending"):
                     s.status = "error"
@@ -1401,7 +1467,7 @@ class ClinSymQBankWindow(QMainWindow):
                 except Exception as exc:
                     if worker is not None:
                         SERVICES.untrack_background_thread(worker)
-                    ui_lang = normalize_lang(self.settings.get("ui_language", "it"))
+                    ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
                     self._on_tutor_reply(
                         chat_req_id,
                         slot_key,

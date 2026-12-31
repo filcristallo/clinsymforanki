@@ -16,11 +16,12 @@ from typing import Any
 import uuid
 
 from .card_extractor import ExtractedCard, filter_extracted_cards, is_card_suspended, pick_next_card_seed
-from .i18n import normalize_question_lang
+from .i18n import DEFAULT_LANGUAGE, is_singular, normalize_lang, normalize_question_lang, tr
 from .storage import (
     delete_session_snapshot,
     load_session_snapshot,
     save_session_snapshot,
+    session_pool_exists,
     session_snapshot_exists,
 )
 
@@ -41,7 +42,7 @@ DEFAULT_QUIZ_PARAMS: dict[str, Any] = {
 class SessionQuestionSlot:
     index: int
     status: str = "pending"  # pending | generating | ready | error
-    status_message: str = "Pronto per la generazione..."
+    status_message: str = ""
     error_message: str = ""
     seed_cards: list[dict[str, Any]] = field(default_factory=list)
     used_params: dict[str, Any] = field(default_factory=dict)
@@ -54,7 +55,7 @@ class SessionQuestionSlot:
     show_key_clues: bool = False
     show_attending_tip: bool = False
     user_highlights: list[Any] = field(default_factory=list)
-    tutor_chat: list[dict[str, str]] = field(default_factory=list)
+    tutor_chat: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _normalize_quiz_params(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -89,7 +90,7 @@ class QBankSession:
     def __init__(
         self,
         session_id: str | None = None,
-        title: str = "Sessione ClinSym",
+        title: str = "ClinSym Session",
         pool_cards: list[dict[str, Any]] | None = None,
         quiz_params: dict[str, Any] | None = None,
         used_nids: list[int] | None = None,
@@ -97,6 +98,7 @@ class QBankSession:
         created_at: float | None = None,
         current_index: int = 0,
         completed: bool = False,
+        ui_language: str = DEFAULT_LANGUAGE,
     ) -> None:
         self.session_id = session_id or f"sess_{int(time.time())}_{uuid.uuid4().hex[:6]}"
         self.title = title
@@ -107,6 +109,11 @@ class QBankSession:
         self.created_at = float(created_at or time.time())
         self.current_index = int(current_index)
         self.completed = bool(completed)
+        self.ui_language = normalize_lang(ui_language)
+        self._pool_persisted_id: str | None = None
+        self._pool_cards_cache: list[ExtractedCard] | None = None
+        self._pool_cards_cache_sig: tuple[int, int] | None = None
+        self._pool_stats_cache: dict[bool, tuple[int, int, dict[str, Any]]] = {}
 
     @classmethod
     def create_from_cards(
@@ -116,15 +123,36 @@ class QBankSession:
         settings: dict[str, Any] | None = None,
     ) -> "QBankSession":
         cfg = settings or {}
+        ui_lang = normalize_lang(cfg.get("ui_language", DEFAULT_LANGUAGE))
         decks = sorted({c.deck_name for c in cards if c.deck_name})
+        n_cards = len(cards)
+        card_w = (
+            tr(ui_lang, it="carta", en="card", es="tarjeta", fr="carte", de="Karte")
+            if is_singular(ui_lang, n_cards)
+            else tr(ui_lang, it="carte", en="cards", es="tarjetas", fr="cartes", de="Karten")
+        )
         if title and title.strip():
             auto_title = title.strip()
         elif len(decks) == 1:
             auto_title = decks[0].split("::")[-1]
         elif len(decks) > 1:
-            auto_title = f"{len(decks)} mazzi ({len(cards)} carte)"
+            auto_title = tr(
+                ui_lang,
+                it=f"{len(decks)} mazzi ({n_cards} {card_w})",
+                en=f"{len(decks)} decks ({n_cards} {card_w})",
+                es=f"{len(decks)} mazos ({n_cards} {card_w})",
+                fr=f"{len(decks)} paquets ({n_cards} {card_w})",
+                de=f"{len(decks)} Stapel ({n_cards} {card_w})",
+            )
         else:
-            auto_title = f"Sessione ClinSym ({len(cards)} carte)"
+            auto_title = tr(
+                ui_lang,
+                it=f"Sessione ClinSym ({n_cards} {card_w})",
+                en=f"ClinSym Session ({n_cards} {card_w})",
+                es=f"Sesión ClinSym ({n_cards} {card_w})",
+                fr=f"Session ClinSym ({n_cards} {card_w})",
+                de=f"ClinSym-Sitzung ({n_cards} {card_w})",
+            )
 
         params = {
             "card_filter": str(cfg.get("default_card_filter", "all")),
@@ -144,29 +172,75 @@ class QBankSession:
             slots=[],
             current_index=0,
             completed=False,
+            ui_language=ui_lang,
         )
 
     def get_pool_extracted_cards(self) -> list[ExtractedCard]:
-        return [ExtractedCard.from_dict(d) for d in self.pool_cards]
+        sig = (id(self.pool_cards), len(self.pool_cards))
+        if self._pool_cards_cache is None or self._pool_cards_cache_sig != sig:
+            self._pool_cards_cache = [ExtractedCard.from_dict(d) for d in self.pool_cards]
+            self._pool_cards_cache_sig = sig
+            self._pool_stats_cache.clear()
+        return self._pool_cards_cache
 
     def get_pool_stats(self) -> dict[str, int]:
         cards = self.get_pool_extracted_cards()
-        f_mode = str(self.quiz_params.get("card_filter", "all"))
+        f_mode = str(self.quiz_params.get("card_filter", "all") or "all").lower()
         excl_susp = bool(self.quiz_params.get("exclude_suspended", True))
-        suspended_count = sum(1 for c in cards if is_card_suspended(c))
-        base_cards = [c for c in cards if not is_card_suspended(c)] if excl_susp else list(cards)
-        matching = filter_extracted_cards(cards, f_mode, exclude_suspended=excl_susp)
+        if f_mode == "unsuspended":
+            excl_susp = True
+            f_mode = "all"
+        sig = (id(self.pool_cards), len(self.pool_cards))
+        cached_entry = self._pool_stats_cache.get(excl_susp)
+        if cached_entry is not None and cached_entry[0] == sig[0] and cached_entry[1] == sig[1]:
+            base = cached_entry[2]
+        else:
+            suspended_count = 0
+            all_nids: list[int] = []
+            lapsed_nids: list[int] = []
+            new_learning_nids: list[int] = []
+            mature_nids: list[int] = []
+            for c in cards:
+                is_s = is_card_suspended(c)
+                if is_s:
+                    suspended_count += 1
+                    if excl_susp:
+                        continue
+                all_nids.append(c.nid)
+                if c.lapses > 0 or any("da_ripassare" in t.lower() or "leech" in t.lower() for t in c.tags):
+                    lapsed_nids.append(c.nid)
+                if c.card_state in ("new", "learning"):
+                    new_learning_nids.append(c.nid)
+                if c.card_state in ("mature", "young"):
+                    mature_nids.append(c.nid)
+            base = {
+                "total_raw": len(cards),
+                "suspended_count": suspended_count,
+                "total": len(all_nids),
+                "lapsed": len(lapsed_nids),
+                "new_learning": len(new_learning_nids),
+                "mature": len(mature_nids),
+                "nids_by_mode": {
+                    "all": all_nids,
+                    "lapsed": lapsed_nids,
+                    "new_learning": new_learning_nids,
+                    "mature": mature_nids,
+                },
+            }
+            self._pool_stats_cache[excl_susp] = (sig[0], sig[1], base)
+
+        matching_nids = base["nids_by_mode"].get(f_mode, base["nids_by_mode"]["all"])
         used_set = set(self.used_nids)
-        remaining = sum(1 for c in matching if c.nid not in used_set)
+        remaining = sum(1 for nid in matching_nids if nid not in used_set)
         return {
-            "total_raw": len(cards),
-            "suspended_count": suspended_count,
-            "total": len(base_cards),
-            "matching": len(matching),
+            "total_raw": base["total_raw"],
+            "suspended_count": base["suspended_count"],
+            "total": base["total"],
+            "matching": len(matching_nids),
             "remaining": remaining,
-            "lapsed": len(filter_extracted_cards(cards, "lapsed", exclude_suspended=excl_susp)),
-            "new_learning": len(filter_extracted_cards(cards, "new_learning", exclude_suspended=excl_susp)),
-            "mature": len(filter_extracted_cards(cards, "mature", exclude_suspended=excl_susp)),
+            "lapsed": base["lapsed"],
+            "new_learning": base["new_learning"],
+            "mature": base["mature"],
         }
 
     def update_quiz_params(self, patch: dict[str, Any]) -> None:
@@ -195,7 +269,7 @@ class QBankSession:
         if self.slots:
             self.save()
 
-    def append_next_question_slot(self, seed: int | None = None) -> SessionQuestionSlot | None:
+    def append_next_question_slot(self, seed: int | None = None, lang: str | None = None) -> SessionQuestionSlot | None:
         """Create and append ONE new question slot using the current live `quiz_params`."""
         all_cards = self.get_pool_extracted_cards()
         if not all_cards:
@@ -220,11 +294,19 @@ class QBankSession:
             if c.nid not in self.used_nids:
                 self.used_nids.append(c.nid)
 
+        eff_lang = normalize_lang(lang or self.ui_language)
         new_idx = len(self.slots)
         slot = SessionQuestionSlot(
             index=new_idx,
             status="pending",
-            status_message="Preparazione del quesito clinico...",
+            status_message=tr(
+                eff_lang,
+                it="Preparazione del quesito clinico...",
+                en="Preparing clinical question...",
+                es="Preparando pregunta clínica...",
+                fr="Préparation de la question clinique...",
+                de="Klinische Frage wird vorbereitet...",
+            ),
             seed_cards=[c.to_dict() for c in chosen],
             used_params=dict(self.quiz_params),
         )
@@ -354,7 +436,32 @@ class QBankSession:
         self.completed = True
         self.save()
 
-    def compute_summary(self) -> dict[str, Any]:
+    def compute_summary(self, lang: str | None = None) -> dict[str, Any]:
+        eff_lang = normalize_lang(lang or self.ui_language)
+        spec_fallback = tr(
+            eff_lang,
+            it="Medicina Clinica",
+            en="Clinical Medicine",
+            es="Medicina Clínica",
+            fr="Médecine Clinique",
+            de="Klinische Medizin",
+        )
+        gen_fallback = tr(
+            eff_lang,
+            it="In generazione",
+            en="Generating",
+            es="Generando",
+            fr="En génération",
+            de="Wird erstellt",
+        )
+        case_word = tr(
+            eff_lang,
+            it="Caso",
+            en="Case",
+            es="Caso",
+            fr="Cas",
+            de="Fall",
+        )
         total = len(self.slots)
         answered = 0
         correct = 0
@@ -366,7 +473,7 @@ class QBankSession:
         missed_questions: list[dict[str, Any]] = []
 
         for s in self.slots:
-            spec = str((s.question or {}).get("specialita") or "Medicina Clinica") if s.question else "In generazione"
+            spec = str((s.question or {}).get("specialita") or spec_fallback) if s.question else gen_fallback
             if s.submitted and s.selected_letter:
                 answered += 1
                 st_row = by_specialty.setdefault(spec, {"total": 0, "correct": 0, "wrong": 0})
@@ -389,7 +496,7 @@ class QBankSession:
                     missed_questions.append(
                         {
                             "index": s.index,
-                            "title": str((s.question or {}).get("titolo_catalogo") or f"Caso #{s.index + 1}"),
+                            "title": str((s.question or {}).get("titolo_catalogo") or f"{case_word} #{s.index + 1}"),
                             "specialty": spec,
                             "selected": s.selected_letter,
                             "correct": str((s.question or {}).get("correct_letter") or ""),
@@ -426,11 +533,10 @@ class QBankSession:
             "missed_questions": missed_questions,
         }
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self, *, include_pool: bool = True) -> dict[str, Any]:
+        out: dict[str, Any] = {
             "session_id": self.session_id,
             "title": self.title,
-            "pool_cards": self.pool_cards,
             "quiz_params": self.quiz_params,
             "used_nids": self.used_nids,
             "source_cards_count": len(self.pool_cards),
@@ -441,13 +547,27 @@ class QBankSession:
             "summary_meta": self.compute_summary(),
             "items": [asdict(s) for s in self.slots],
         }
+        if include_pool:
+            out["pool_cards"] = self.pool_cards
+        elif self.pool_cards:
+            out["pool_external"] = True
+        return out
 
     def save(self, *, only_if_persisted_or_nonempty: bool = False, raise_on_io_error: bool = False) -> None:
         if only_if_persisted_or_nonempty:
             if not self.slots or not session_snapshot_exists(self.session_id):
                 return
+        need_pool = bool(self.pool_cards) and (
+            self._pool_persisted_id != self.session_id or not session_pool_exists(self.session_id)
+        )
         try:
-            save_session_snapshot(self.session_id, self.to_dict())
+            save_session_snapshot(
+                self.session_id,
+                self.to_dict(include_pool=need_pool),
+                write_pool=need_pool,
+            )
+            if self.pool_cards:
+                self._pool_persisted_id = self.session_id
         except OSError:
             if raise_on_io_error:
                 raise
@@ -503,11 +623,23 @@ class QBankSession:
                             if fld in ("pres", "eo") and 0 <= st_i < en_i <= 30000:
                                 hl_clean.append({"field": fld, "start": st_i, "end": en_i, "text": str(x.get("text") or "")[:160]})
                 raw_chat = it.get("tutor_chat")
-                chat_clean = (
-                    [{"q": str(c.get("q") or ""), "a": str(c.get("a") or "")} for c in raw_chat if isinstance(c, dict)]
-                    if isinstance(raw_chat, list)
-                    else []
-                )
+                chat_clean: list[dict[str, Any]] = []
+                if isinstance(raw_chat, list):
+                    for c in raw_chat:
+                        if not isinstance(c, dict):
+                            continue
+                        entry: dict[str, Any] = {"q": str(c.get("q") or ""), "a": str(c.get("a") or "")}
+                        raw_vurls = c.get("verified_urls")
+                        if isinstance(raw_vurls, list):
+                            vurls: list[str] = []
+                            for raw_u in raw_vurls:
+                                u_str = str(raw_u or "").strip()
+                                if u_str.startswith("https://") and not any(ch in u_str for ch in (" ", "\t", "\r", "\n")):
+                                    if u_str not in vurls:
+                                        vurls.append(u_str)
+                            if vurls:
+                                entry["verified_urls"] = vurls
+                        chat_clean.append(entry)
                 raw_seeds = it.get("seed_cards")
                 seeds_clean = [sc for sc in raw_seeds if isinstance(sc, dict)] if isinstance(raw_seeds, list) else []
                 raw_up = it.get("used_params")
@@ -570,9 +702,9 @@ class QBankSession:
 
             raw_sid = "".join(c for c in str(raw.get("session_id") or "") if c.isalnum() or c in ("_", "-"))[:64]
             safe_sid = raw_sid or "".join(c for c in str(session_id or "") if c.isalnum() or c in ("_", "-"))[:64]
-            return cls(
+            loaded = cls(
                 session_id=safe_sid or "clinsym_session",
-                title=str(raw.get("title") or "Sessione ClinSym"),
+                title=str(raw.get("title") or "ClinSym Session"),
                 pool_cards=pool_cards,
                 quiz_params=raw.get("quiz_params") if isinstance(raw.get("quiz_params"), dict) else {},
                 used_nids=used_nids,
@@ -581,5 +713,8 @@ class QBankSession:
                 current_index=cur_idx,
                 completed=bool(raw.get("completed", False)),
             )
+            if pool_cards and session_pool_exists(loaded.session_id):
+                loaded._pool_persisted_id = loaded.session_id
+            return loaded
         except Exception:
             return None

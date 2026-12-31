@@ -2,7 +2,7 @@
     "python.testing.unittestArgs": [
         "-v",
         "-s",
-        "./clinsym_for_anki",
+        "./tests",
         "-p",
         "test_*.py"
     ],

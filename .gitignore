@@ -1,0 +1,24 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# macOS / OS metadata
+.DS_Store
+Thumbs.db
+
+# Built Anki add-on packages (distribute via GitHub Releases)
+*.ankiaddon
+
+# Runtime user data & local caches (never commit user settings, API keys, or local DBs)
+clinsym_for_anki/user_files/*
+!clinsym_for_anki/user_files/.gitkeep
+clinsym_for_anki/meta.json
+meta.json
+
+# Secrets & local environment files
+.env
+.env.*
+*.key
+*.pem

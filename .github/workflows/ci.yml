@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'release/**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.9', '3.11', '3.12']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify repository hygiene
+        run: |
+          python -B -c "
+          import subprocess, sys
+          tracked = subprocess.check_output(['git', 'ls-files'], text=True).splitlines()
+          bad = [
+              f for f in tracked
+              if f.endswith('.pyc')
+              or f.endswith('.DS_Store')
+              or f.endswith('.ankiaddon')
+              or f.endswith('/meta.json') or f == 'meta.json'
+              or f in ('clinsym_for_anki/user_files/settings.json', 'clinsym_for_anki/settings.json', 'settings.json')
+              or (f.startswith('clinsym_for_anki/user_files/') and f != 'clinsym_for_anki/user_files/.gitkeep')
+          ]
+          if bad:
+              print('Forbidden tracked files found:', bad, file=sys.stderr)
+              sys.exit(1)
+          print(f'Repository hygiene OK ({len(tracked)} tracked files).')
+          "
+
+      - name: Run unit tests with warnings enabled
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          QT_QPA_PLATFORM: offscreen
+        run: python -B -W always -m unittest discover -s tests -v
+
+      - name: Build and verify .ankiaddon package
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -B scripts/build_addon.py
+          python -B -c "
+          import zipfile
+          with zipfile.ZipFile('ClinSym_for_Anki.ankiaddon', 'r') as zf:
+              assert zf.testzip() is None, 'Corrupt zip entry detected'
+              names = zf.namelist()
+              assert 'LICENSE' in names, 'Missing LICENSE inside .ankiaddon'
+              assert len(zf.read('LICENSE')) >= 34000, 'LICENSE inside .ankiaddon is incomplete'
+              forbidden = [n for n in names if n.endswith('.pyc') or n.endswith('.DS_Store') or n.startswith('user_files/') or n.endswith('meta.json') or n.endswith('settings.json')]
+              assert not forbidden, f'Forbidden files inside .ankiaddon: {forbidden}'
+              print(f'Package verification OK ({len(names)} files).')
+          "

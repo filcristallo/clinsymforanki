@@ -22,7 +22,7 @@
 - **Rich Clinical Case Presentation**:
   - Multiparameter vital signs monitor (`BP`, `HR`, `SpO₂`, `RR`, `Temp`, `GCS`) with stability status.
   - Procedural vector patient illustration adapted to clinical posture, care setting, demographics, clinical signs, oxygen therapy, and bedside monitoring.
-  - Case-relevant lab panels with reference ranges, multilingual **Arterial Blood Gas (ABG / EGA)** visual range charts, and anti-spoiler **Open-Access clinical imaging** (Wikimedia Commons & NIH/NLM Open-i) with automatic **dual-view pairing** (e.g., PA/AP + lateral chest X-rays) and full Creative Commons attribution.
+  - Case-relevant lab panels with reference ranges, multilingual **Arterial Blood Gas (ABG / EGA)** visual range charts, and anti-spoiler **Open-Access clinical imaging** (Wikimedia Commons, Wikipedia & NIH/NLM Open-i) with automatic **dual-view pairing** (e.g., PA/AP + lateral chest X-rays) and full Creative Commons attribution.
 - **Full Study Control**:
   - Card state filters (`All`, `Lapsed only`, `New & learning`, `Review / mature`) paired with an independent **`Exclude suspended cards`** toggle (enabled by default).
   - **5 full languages** (`English`, `Italiano`, `Español`, `Français`, `Deutsch`) with separate UI language and live-switchable question language.
@@ -45,7 +45,7 @@
 3. Restart Anki.
 
 ### Quick Setup
-1. Open **Tools → ClinSym → Settings**.
+1. Open **Tools → ClinSym → ClinSym Settings...**.
 2. Paste your **Google Gemini API Key** (you can get one from [Google AI Studio](https://aistudio.google.com/apikey)), click **Verify**, choose your preferred Gemini model, and save.
 3. Open **Browse**, select any cards (or right-click a deck/tag), and click **ClinSym** (or press `Cmd+Shift+K` on macOS / `Ctrl+Shift+K` on Windows & Linux).
 
@@ -57,7 +57,9 @@
 
 - ClinSym for Anki runs **no developer servers** and collects **zero analytics or telemetry**.
 - Your Google Gemini API key is stored **locally only** in `user_files/settings.json` (private `0600` permissions on POSIX systems, excluded from `meta.json` and preserved across AnkiWeb updates).
-- When generating questions or chatting with the AI Tutor, the text of your selected flashcards, relevant excerpts from your enabled local RAG documents, and your chat messages are sent directly from your computer to the **Google Gemini API** (`generativelanguage.googleapis.com`) under Google's API terms.
+- **Local RAG document indexing**: when a Google Gemini API key is configured, uploading or indexing a local RAG document (`PDF`, `DOCX`, `MD`, `TXT`) immediately sends the **full extracted text** of that document (and retroactively upgrades previously offline-indexed documents when re-indexed with a key configured) directly from your computer to the **Google Gemini Embeddings API** (`gemini-embedding-001` on `generativelanguage.googleapis.com`) to compute semantic search vectors.
+- **Question generation & AI Tutor**: when generating questions or chatting with the AI Tutor, the text of your selected flashcards, relevant excerpts retrieved from your enabled local RAG documents, and your chat messages are sent directly from your computer to the **Google Gemini API** (`generativelanguage.googleapis.com`) under Google's API terms.
+- **Google AI Studio free vs. paid API keys & patient privacy**: under Google's Gemini API terms, requests made with a **free-tier** API key may be used by Google to improve its products, whereas **paid (billing-enabled)** API keys follow Google's paid data-handling terms. **Never upload documents or select flashcards containing real patient-identifying data (PHI/PII).**
 - When Open-Access clinical imaging is enabled, anonymous clinical search queries (containing no personal data or raw flashcard text) are sent to **Wikimedia Commons**, **Wikipedia**, and **NIH/NLM Open-i**.
 
 ---
@@ -77,8 +79,8 @@ Clinical photographs, ECGs, and radiology images displayed in cases are retrieve
 ## Development & Testing
 
 ```bash
-# Run the automated unit & regression test suite
-python3 -W always -m unittest -v tests/test_clinsym_addon.py
+# Run the automated unit & regression test suite (optional: Node.js for JS SPA tests)
+python3 -W always -m unittest discover -s tests -v
 
 # Build the clean .ankiaddon package
 python3 scripts/build_addon.py

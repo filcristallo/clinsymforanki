@@ -30,11 +30,11 @@ from aqt.qt import (  # type: ignore
 )
 from aqt.utils import askUser, showInfo, showWarning, tooltip  # type: ignore
 
-from ..core.document_parser import MAX_DOCUMENT_BYTES
-from ..core.i18n import normalize_lang, tr
-from ..core.llm_client import LLMClient
+from ..core.document_parser import MAX_DOCUMENT_BYTES, ParsingCancelledError
+from ..core.i18n import is_singular, normalize_lang, tr
+from ..core.llm_client import LLMClient, LLMRequestCancelledError
 from ..core.rag_engine import LocalRAGEngine
-from ..core.storage import load_settings, save_settings
+from ..core.storage import load_settings, update_settings
 from . import SERVICES, get_services
 from .theme import (
     clamp_dialog_to_screen,
@@ -57,13 +57,14 @@ class _IndexWorker(QThread):
     finished_ok = pyqtSignal(list)
     failed = pyqtSignal(str)
 
-    def __init__(self, file_paths: list[str], rag: LocalRAGEngine, settings: dict[str, Any], lang: str = "it") -> None:
+    def __init__(self, file_paths: list[str], rag: LocalRAGEngine, settings: dict[str, Any], lang: str = "en") -> None:
         super().__init__()
         self.file_paths = list(file_paths)
         self.rag = rag
         self.settings = dict(settings)
         self.lang = normalize_lang(lang)
         self._stop_event = threading.Event()
+        self.indexed_hashes: list[str] = []
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -73,7 +74,11 @@ class _IndexWorker(QThread):
         try:
             probe = LLMClient()
             probe.configure_from_settings(self.settings)
+            if self._stop_event.is_set():
+                return
             st = probe.check_status(timeout=2.5)
+            if self._stop_event.is_set():
+                return
             embed_model = str(st.get("embed_model_name") or "bm25_only") if st.get("has_semantic_embed") else "bm25_only"
             indexed_hashes: list[str] = []
             total = max(len(self.file_paths), 1)
@@ -103,10 +108,21 @@ class _IndexWorker(QThread):
                         overall = int(((idx + frac) / total) * 100)
                         self.progress.emit(min(100, max(0, overall)), msg)
 
-                meta = self.rag.index_file(p.name, raw, embed_model=embed_model, status_callback=_cb)
-                indexed_hashes.append(str(meta["doc_hash"]))
+                meta = self.rag.index_file(
+                    p.name,
+                    raw,
+                    embed_model=embed_model,
+                    status_callback=_cb,
+                    stop_event=self._stop_event,
+                    lang=self.lang,
+                )
+                h_str = str(meta["doc_hash"])
+                indexed_hashes.append(h_str)
+                self.indexed_hashes.append(h_str)
             if not self._stop_event.is_set():
                 self.finished_ok.emit(indexed_hashes)
+        except (ParsingCancelledError, LLMRequestCancelledError):
+            return
         except Exception as exc:
             if not self._stop_event.is_set():
                 self.failed.emit(str(exc))
@@ -114,6 +130,11 @@ class _IndexWorker(QThread):
             if probe is not None:
                 try:
                     probe.close()
+                except Exception:
+                    pass
+            if hasattr(self.rag, "llm") and hasattr(self.rag.llm, "_session"):
+                try:
+                    self.rag.llm._session.close_current_thread_session()
                 except Exception:
                     pass
 
@@ -168,11 +189,26 @@ class SourcesDialog(QDialog):
         desc = QLabel(
             tr(
                 self.lang,
-                it="Carica sbobine, dispense, libri o linee guida locali. I documenti selezionati verranno consultati automaticamente insieme alle tue flashcard Anki durante la generazione dei quesiti.",
-                en="Upload local notes, textbooks, or guidelines. Checked documents are queried alongside your Anki flashcards when generating clinical questions.",
-                es="Sube apuntes, libros o guías clínicas locales. Los documentos activados se consultan junto con tus tarjetas Anki al generar preguntas.",
-                fr="Importez vos cours, manuels ou recommandations locales. Les documents cochés sont consultés avec vos cartes Anki lors de la génération.",
-                de="Lade eigene Skripte, Lehrbücher oder Leitlinien hoch. Aktivierte Dokumente werden zusammen mit deinen Anki-Karten abgefragt.",
+                it=(
+                    "Carica sbobine, dispense, libri o linee guida locali. I documenti selezionati verranno consultati automaticamente insieme alle tue flashcard Anki durante la generazione dei quesiti. "
+                    "Con chiave Gemini attiva, il testo integrale estratto viene inviato a Google Gemini Embeddings per l'indicizzazione semantica: non caricare documenti contenenti dati identificativi di pazienti reali (PHI/PII)."
+                ),
+                en=(
+                    "Upload local notes, textbooks, or guidelines. Checked documents are queried alongside your Anki flashcards when generating clinical questions. "
+                    "With a Gemini API key configured, the full extracted text is sent to Google Gemini Embeddings for semantic indexing: never upload documents containing real patient-identifying data (PHI/PII)."
+                ),
+                es=(
+                    "Sube apuntes, libros o guías clínicas locales. Los documentos activados se consultan junto con tus tarjetas Anki al generar preguntas. "
+                    "Con una clave de Gemini configurada, el texto íntegro extraído se envía a Google Gemini Embeddings para la indexación semántica: no subas documentos con datos identificativos de pacientes reales (PHI/PII)."
+                ),
+                fr=(
+                    "Importez vos cours, manuels ou recommandations locales. Les documents cochés sont consultés avec vos cartes Anki lors de la génération. "
+                    "Avec une clé API Gemini configurée, le texte intégral extrait est envoyé à Google Gemini Embeddings pour l'indexation sémantique : ne téléversez jamais de documents contenant des données identifiant des patients réels (PHI/PII)."
+                ),
+                de=(
+                    "Lade eigene Skripte, Lehrbücher oder Leitlinien hoch. Aktivierte Dokumente werden zusammen mit deinen Anki-Karten abgefragt. "
+                    "Mit konfiguriertem Gemini-API-Schlüssel wird der vollständige extrahierte Text zur semantischen Indexierung an Google Gemini Embeddings gesendet: lade niemals Dokumente mit identifizierbaren echten Patientendaten (PHI/PII) hoch."
+                ),
             )
         )
         set_expanding_label(desc)
@@ -203,10 +239,19 @@ class SourcesDialog(QDialog):
         self.btn_none = QPushButton(qt_text(tr(self.lang, it="Disattiva tutti", en="Disable all", es="Desactivar todos", fr="Tout désactiver", de="Alle deaktivieren")))
         self.btn_none.setMinimumHeight(self._ctrl_h)
         self.btn_none.clicked.connect(lambda: self._toggle_all(False))
-        top_bar.addStretch(1)
-        top_bar.addWidget(self.btn_all)
-        top_bar.addWidget(self.btn_none)
-        root.addLayout(top_bar)
+        if self._sf >= 1.15:
+            top_bar.addWidget(self.btn_upload, 1)
+            root.addLayout(top_bar)
+            toggle_bar = QHBoxLayout()
+            toggle_bar.addStretch(1)
+            toggle_bar.addWidget(self.btn_all)
+            toggle_bar.addWidget(self.btn_none)
+            root.addLayout(toggle_bar)
+        else:
+            top_bar.addStretch(1)
+            top_bar.addWidget(self.btn_all)
+            top_bar.addWidget(self.btn_none)
+            root.addLayout(top_bar)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setTextVisible(False)
@@ -236,6 +281,33 @@ class SourcesDialog(QDialog):
 
         self._reload_list()
 
+    def _update_row_size_hints(self) -> None:
+        vp = self.list_docs.viewport() if hasattr(self.list_docs, "viewport") else self.list_docs
+        vp_w = vp.width() if hasattr(vp, "width") else 0
+        target_w = max(320, vp_w - 8) if vp_w > 120 else 440
+        min_floor = max(int(round(72 * self._sf)), self._ctrl_h + int(round(34 * self._sf)))
+        for i in range(self.list_docs.count()):
+            item = self.list_docs.item(i)
+            if item is None:
+                continue
+            row_w = self.list_docs.itemWidget(item)
+            if row_w is None:
+                continue
+            row_w.resize(target_w, 0)
+            lay = row_w.layout()
+            if lay is not None:
+                lay.activate()
+            hint_h = row_w.sizeHint().height() if hasattr(row_w, "sizeHint") else 0
+            item.setSizeHint(QSize(0, max(hint_h + 8, min_floor)))
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._update_row_size_hints()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._update_row_size_hints()
+
     def _set_indexing_state(self, active: bool) -> None:
         self._indexing = active
         self.btn_upload.setEnabled(not active)
@@ -259,8 +331,7 @@ class SourcesDialog(QDialog):
         valid_hashes = {str(d["doc_hash"]) for d in docs}
         clean_active = [h for h in active_set if h in valid_hashes]
         if len(clean_active) != len(active_set):
-            self.settings["active_doc_hashes"] = clean_active
-            save_settings(self.settings)
+            self.settings = update_settings({"active_doc_hashes": clean_active})
 
         has_docs = len(docs) > 0
         self._has_docs = has_docs
@@ -299,8 +370,12 @@ class SourcesDialog(QDialog):
             row_l.setContentsMargins(6, 5, 6, 5)
             row_l.setSpacing(8)
 
+            raw_fn = str(d.get("filename") or "Document")
             chk = QCheckBox()
             chk.setChecked(dh in clean_active)
+            chk.setAccessibleName(
+                f"{tr(self.lang, it='Attiva documento', en='Enable document', es='Activar documento', fr='Activer le document', de='Dokument aktivieren')}: {raw_fn}"
+            )
             chk.toggled.connect(lambda checked, h=dh: self._on_doc_toggled(h, checked))
             row_l.addWidget(chk)
 
@@ -317,45 +392,63 @@ class SourcesDialog(QDialog):
             sz_safe = html.escape(str(d.get("cache_size_human") or ""))
             sub_px = max(11, int(round(11.5 * self._sf)))
             pg_w = tr(self.lang, it="pag.", en="p.", es="pág.", fr="p.", de="S.")
-            sec_w = tr(self.lang, it="sezioni", en="sections", es="secciones", fr="sections", de="Abschnitte")
-            cap_w = tr(self.lang, it="capitoli", en="chapters", es="capítulos", fr="chapitres", de="Kapitel")
+            sec_w = (
+                tr(self.lang, it="sezione", en="section", es="sección", fr="section", de="Abschnitt")
+                if is_singular(self.lang, num_chunks)
+                else tr(self.lang, it="sezioni", en="sections", es="secciones", fr="sections", de="Abschnitte")
+            )
+            cap_w = (
+                tr(self.lang, it="capitolo", en="chapter", es="capítulo", fr="chapitre", de="Kapitel")
+                if is_singular(self.lang, ch_cnt)
+                else tr(self.lang, it="capitoli", en="chapters", es="capítulos", fr="chapitres", de="Kapitel")
+            )
             lbl = QLabel(
                 f"<b>{fname_safe}</b><br>"
                 f"<span style='font-size:{sub_px}px;color:{muted_hex};'>{tot_pages} {pg_w} • "
                 f"{num_chunks} {sec_w} • {ch_cnt} {cap_w} • {emb_tag} ({sz_safe})</span>"
             )
             set_expanding_label(lbl)
-            lbl.setToolTip(
-                tr(
-                    self.lang,
-                    it="Parole chiave (BM25): indice testuale locale pronto anche offline.\nRicerca semantica (Gemini): attiva configurando la tua chiave API Gemini in Impostazioni.",
-                    en="Keyword search (BM25): instant local offline index.\nSemantic search (Gemini): enabled automatically when a Gemini API key is configured in Settings.",
-                    es="Palabras clave (BM25): índice textual local disponible sin conexión.\nBúsqueda semántica (Gemini): se activa automáticamente con tu clave API en Ajustes.",
-                    fr="Mots-clés (BM25) : index textuel local disponible hors ligne.\nRecherche sémantique (Gemini) : activée automatiquement avec une clé API dans Paramètres.",
-                    de="Stichwortsuche (BM25): lokaler Offline-Textindex.\nSemantische Suche (Gemini): automatisch aktiv mit hinterlegtem Gemini-API-Schlüssel.",
-                )
+            base_tip = tr(
+                self.lang,
+                it="Parole chiave (BM25): indice testuale locale pronto anche offline.\nRicerca semantica (Gemini): attiva configurando la tua chiave API Gemini in Impostazioni.",
+                en="Keyword search (BM25): instant local offline index.\nSemantic search (Gemini): enabled automatically when a Gemini API key is configured in Settings.",
+                es="Palabras clave (BM25): índice textual local disponible sin conexión.\nBúsqueda semántica (Gemini): se activa automáticamente con tu clave API en Ajustes.",
+                fr="Mots-clés (BM25) : index textuel local disponible hors ligne.\nRecherche sémantique (Gemini) : activée automatiquement avec une clé API dans Paramètres.",
+                de="Stichwortsuche (BM25): lokaler Offline-Textindex.\nSemantische Suche (Gemini): automatisch aktiv mit hinterlegtem Gemini-API-Schlüssel.",
             )
+            fb_reason = str(d.get("embed_fallback_reason") or "").strip()
+            if not is_vec and fb_reason:
+                fb_lbl = tr(
+                    self.lang,
+                    it="Motivo fallback BM25",
+                    en="BM25 fallback reason",
+                    es="Motivo de reserva BM25",
+                    fr="Motif du repli BM25",
+                    de="Grund für BM25-Fallback",
+                )
+                base_tip = f"{base_tip}\n{fb_lbl}: {fb_reason}"
+            lbl.setToolTip(base_tip)
             row_l.addWidget(lbl, 1)
 
             btn_h = self._ctrl_h
             if ch_cnt > 0:
-                btn_ch = QPushButton(
-                    qt_text(
-                        tr(
-                            self.lang,
-                            it=f"Capitoli ({ch_cnt})",
-                            en=f"Chapters ({ch_cnt})",
-                            es=f"Capítulos ({ch_cnt})",
-                            fr=f"Chapitres ({ch_cnt})",
-                            de=f"Kapitel ({ch_cnt})",
-                        )
-                    )
+                ch_lbl = tr(
+                    self.lang,
+                    it=f"Capitoli ({ch_cnt})",
+                    en=f"Chapters ({ch_cnt})",
+                    es=f"Capítulos ({ch_cnt})",
+                    fr=f"Chapitres ({ch_cnt})",
+                    de=f"Kapitel ({ch_cnt})",
                 )
+                btn_ch = QPushButton(qt_text(ch_lbl))
+                btn_ch.setAccessibleName(f"{ch_lbl}: {raw_fn}")
                 btn_ch.setMinimumHeight(btn_h)
                 btn_ch.clicked.connect(lambda _c=False, doc=d: self._show_chapters(doc))
                 row_l.addWidget(btn_ch)
 
-            btn_del = QPushButton(qt_text(tr(self.lang, it="Elimina", en="Delete", es="Eliminar", fr="Supprimer", de="Löschen")))
+            del_lbl = tr(self.lang, it="Elimina", en="Delete", es="Eliminar", fr="Supprimer", de="Löschen")
+            btn_del = QPushButton(qt_text(del_lbl))
+            btn_del.setAccessibleName(f"{del_lbl}: {raw_fn}")
             btn_del.setMinimumHeight(btn_h)
             btn_del.setProperty("danger", "true")
             btn_del.clicked.connect(lambda _c=False, h=dh, fn=str(d.get("filename") or ""): self._delete_doc(h, fn))
@@ -378,9 +471,8 @@ class SourcesDialog(QDialog):
             cur.append(doc_hash)
         elif not active and doc_hash in cur:
             cur = [h for h in cur if h != doc_hash]
-        self.settings["active_doc_hashes"] = cur
-        save_settings(self.settings)
-        SERVICES.notify_settings_changed()
+        self.settings = update_settings({"active_doc_hashes": cur})
+        SERVICES.notify_settings_changed(ai_changed=False)
 
     def _toggle_all(self, enable: bool) -> None:
         if self._indexing:
@@ -388,9 +480,9 @@ class SourcesDialog(QDialog):
         svc = get_services()
         assert svc.rag
         docs = svc.rag.list_cached_documents()
-        self.settings["active_doc_hashes"] = [str(d["doc_hash"]) for d in docs] if enable else []
-        save_settings(self.settings)
-        SERVICES.notify_settings_changed()
+        new_active = [str(d["doc_hash"]) for d in docs] if enable else []
+        self.settings = update_settings({"active_doc_hashes": new_active})
+        SERVICES.notify_settings_changed(ai_changed=False)
         self._reload_list()
 
     def _show_chapters(self, doc: dict[str, Any]) -> None:
@@ -430,9 +522,8 @@ class SourcesDialog(QDialog):
         assert svc.rag
         svc.rag.delete_cached_document(doc_hash)
         cur = [h for h in (self.settings.get("active_doc_hashes") or []) if h != doc_hash]
-        self.settings["active_doc_hashes"] = cur
-        save_settings(self.settings)
-        SERVICES.notify_settings_changed()
+        self.settings = update_settings({"active_doc_hashes": cur})
+        SERVICES.notify_settings_changed(ai_changed=False)
         self._reload_list()
         tooltip(
             tr(
@@ -509,10 +600,9 @@ class SourcesDialog(QDialog):
         for h in new_hashes:
             if h not in cur:
                 cur.append(h)
-        self.settings["active_doc_hashes"] = cur
-        save_settings(self.settings)
+        self.settings = update_settings({"active_doc_hashes": cur})
         self._reload_list()
-        SERVICES.notify_settings_changed()
+        SERVICES.notify_settings_changed(ai_changed=False)
         n = len(new_hashes)
         msg = (
             tr(
@@ -536,10 +626,22 @@ class SourcesDialog(QDialog):
         tooltip(msg, parent=self)
 
     def _on_index_err(self, err: str) -> None:
+        partial_hashes = list(getattr(self._worker, "indexed_hashes", []) or [])
         self._worker = None
         if self._closing:
             return
         self._set_indexing_state(False)
+        if partial_hashes:
+            cur = list(self.settings.get("active_doc_hashes") or [])
+            changed = False
+            for h in partial_hashes:
+                if h not in cur:
+                    cur.append(h)
+                    changed = True
+            if changed:
+                self.settings = update_settings({"active_doc_hashes": cur})
+            SERVICES.notify_settings_changed(ai_changed=False)
+        self._reload_list()
         showWarning(
             tr(
                 self.lang,

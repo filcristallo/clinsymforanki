@@ -77,6 +77,8 @@ from clinsym_for_anki.core.ssm_generator import (
 from clinsym_for_anki.core.storage import (
     HISTORY_FILE,
     MAX_STORED_SESSIONS,
+    MEDIA_CACHE_DIR,
+    RAG_CACHE_DIR,
     SESSIONS_DIR,
     SETTINGS_FILE,
     clear_all_sessions,
@@ -143,6 +145,16 @@ class FakeCollection:
 
 
 class TestClinSymForAnki(unittest.TestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        for fp in (SETTINGS_FILE, HISTORY_FILE):
+            if fp.exists():
+                fp.unlink(missing_ok=True)
+        for dp in (SESSIONS_DIR, RAG_CACHE_DIR, MEDIA_CACHE_DIR):
+            if dp.exists():
+                shutil.rmtree(dp, ignore_errors=True)
+            dp.mkdir(parents=True, exist_ok=True)
+
     def test_strip_html_and_cloze(self):
         raw = "<div>La <b>{{c1::Sindrome di Wiskott-Aldrich::X-linked}}</b> si manifesta con {{c2::piastrinopenia microcitica}}.[sound:clip.mp3]</div>"
         clean = strip_anki_html(raw)
@@ -425,9 +437,11 @@ class TestClinSymForAnki(unittest.TestCase):
         reply = answer_ssm_tutor_chat(fake_llm, "gemini::gemini-2.5-flash", q, None, [], "Perché il potassio scende?", use_web_search=True)
         self.assertIn("Na+/K+", reply)
 
-        # Multi-deck session title does NOT show only 1 deck name!
+        # Multi-deck session title does NOT show only 1 deck name and respects ui_language!
         sess = QBankSession.create_from_cards([card1, card2, card3_susp], settings=settings)
-        self.assertIn("2 mazzi", sess.title)
+        self.assertIn("2 decks", sess.title)
+        sess_it = QBankSession.create_from_cards([card1, card2, card3_susp], settings={**settings, "ui_language": "it"})
+        self.assertIn("2 mazzi", sess_it.title)
         self.assertTrue(sess.quiz_params["exclude_suspended"])
         self.assertEqual(sess.get_pool_stats()["suspended_count"], 1)
         self.assertEqual(sess.get_pool_stats()["total"], 2)  # Excludes suspended by default!
@@ -741,13 +755,14 @@ class TestClinSymForAnki(unittest.TestCase):
                     if node.attr == "setStyleSheet" and isinstance(node.value, ast.Name) and node.value.id in ("QApplication", "app"):
                         self.fail(f"Forbidden global QApplication.setStyleSheet in {py_file}")
 
-        if shutil.which("node"):
-            js = re.sub(r"</?script[^>]*>", "", QBANK_SCRIPT_JS).strip()
-            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=True) as tf:
-                tf.write(js)
-                tf.flush()
-                proc = subprocess.run(["node", "--check", tf.name], capture_output=True, text=True)
-                self.assertEqual(proc.returncode, 0, f"JS syntax error: {proc.stderr}")
+    @unittest.skipUnless(shutil.which("node"), "Node.js required")
+    def test_embedded_qbank_js_syntax_node(self):
+        js = re.sub(r"</?script[^>]*>", "", QBANK_SCRIPT_JS).strip()
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=True) as tf:
+            tf.write(js)
+            tf.flush()
+            proc = subprocess.run(["node", "--check", tf.name], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, f"JS syntax error: {proc.stderr}")
 
     def test_mocked_anki_hooks_and_strict_pyqt6_enums(self):
         import enum
@@ -894,6 +909,8 @@ class TestClinSymForAnki(unittest.TestCase):
             fake_app = MagicMock()
             fake_app.palette.return_value = fake_pal
             fake_qt.QApplication.instance = staticmethod(lambda: fake_app)
+            self.assertFalse(theme_mod.is_dark_mode({"theme_mode": "auto"}))
+            fake_theme.theme_manager = object()
             self.assertTrue(theme_mod.is_dark_mode({"theme_mode": "auto"}))
             fake_pal.color.assert_called_once_with(_ColorRole.Window)
 
@@ -1264,6 +1281,9 @@ class TestClinSymForAnki(unittest.TestCase):
             "opzioni": [
                 {"testo": "Embolia polmonare", "corretta": True, "spiegazione": "Quadro tipico."},
                 {"testo": "Asma bronchiale", "corretta": False, "spiegazione": "No."},
+                {"testo": "Pneumotorace spontaneo", "corretta": False, "spiegazione": "No."},
+                {"testo": "Polmonite comunitaria", "corretta": False, "spiegazione": "No."},
+                {"testo": "Scompenso cardiaco acuto", "corretta": False, "spiegazione": "No."},
             ],
             "sintesi_diagnostico_terapeutica": "Angio-TC polmonare e anticoagulazione.",
             "perla_clinica": "Valuta probabilità clinica con score di Wells.",
@@ -1439,67 +1459,6 @@ class TestClinSymForAnki(unittest.TestCase):
         self.assertNotIn("openLightbox(\\'", QBANK_SCRIPT_JS)
         self.assertNotIn("&lt;&gt;", QBANK_SCRIPT_JS)
 
-        # Execute full Markdown, LaTeX, XSS sanitization, and zero-drift highlight renderer in real Node.js!
-        if shutil.which("node"):
-            js_slice = QBANK_SCRIPT_JS[QBANK_SCRIPT_JS.index("function esc(") : QBANK_SCRIPT_JS.index("function vitalSeverity(")]
-            js_test = r"""
-            function ico(n) { return "[EXT]"; }
-            """ + js_slice + r"""
-            // Markdown headings, bold, italic, bullets, hr, links, table & XSS defense
-            const md = renderMarkdown(
-              "### Opzione A: *\"Testo\"*\n* **Perché è errata:** Vedi [Linee guida ESC](https://www.escardio.org/Guidelines?a=1&b=2) e [Bad](javascript:alert(1)).\n---\n1. Punto uno con $\\alpha_1$ e $\\frac{a}{b}$\n\n<img src=x onerror=alert(1)>"
-            );
-            if (!md.includes("md-h3")) { console.error("Missing h3:", md); process.exit(2); }
-            if (!md.includes("<strong>Perché è errata:</strong>")) { console.error("Missing bold:", md); process.exit(3); }
-            if (!md.includes("<ul") || !md.includes("<ol") || !md.includes("<hr")) { console.error("Missing list/hr:", md); process.exit(4); }
-            if (!md.includes('data-url="https://www.escardio.org/Guidelines?a=1&amp;b=2"')) { console.error("Missing link:", md); process.exit(5); }
-            if (md.includes('data-url="javascript:') || md.includes("<img") || !md.includes("&lt;img src=x onerror=alert(1)&gt;")) { console.error("XSS leak:", md); process.exit(6); }
-            if (!md.includes("α") || !md.includes("<sub>1</sub>") || !md.includes("m-frac")) { console.error("Missing LaTeX:", md); process.exit(7); }
-
-            // Currency literal $50 to $100 must NOT be treated as LaTeX math
-            const cur = renderInlineMarkdown("Costo $50 to $100 e recettore $\\beta_2$ con $P \\ge 20$");
-            if (!cur.includes("$50 to $100")) { console.error("Currency mangled:", cur); process.exit(8); }
-            if (!cur.includes("β") || !cur.includes("≥")) { console.error("Math missing:", cur); process.exit(9); }
-
-            // Zero-drift highlight alignment around LaTeX atoms incl. \frac/\sqrt + mhchem \ce + nested bold/italic/code + URL \u0000 protection + pipe table
-            const rawVignette = "Paziente con QTc = $\\frac{QT}{\\sqrt{RR}}$ e febbre elevata.";
-            const renderedPlain = "Paziente con QTc = QT√RR e febbre elevata.";
-            const targetWord = "febbre elevata";
-            const start = renderedPlain.indexOf(targetWord);
-            const hlHtml = applyCluesAndHighlights(rawVignette, [], false, [{field: "pres", start: start, end: start + targetWord.length}], "pres");
-            if (!hlHtml.includes("<mark class=\"user-hl\">febbre elevata</mark>")) {
-              console.error("Zero-drift highlight failed:", hlHtml);
-              process.exit(10);
-            }
-            const chem = renderInlineMarkdown("$\\ce{H2O}$, $\\ce{HCO3-}$, $\\ce{Ca^2+}$, $\\ce{Ca2+}$, $\\ce{Fe3+}$");
-            if (!chem.includes("H<sub>2</sub>O") || !chem.includes("HCO<sub>3</sub><sup>−</sup>") || !chem.includes("Ca<sup>2+</sup>") || !chem.includes("Fe<sup>3+</sup>")) {
-              console.error("mhchem \\ce failed:", chem);
-              process.exit(11);
-            }
-            const nested = renderInlineMarkdown("[**ESC** with `code`](https://example.com) and \"*quoted*\" and **bold *italic***");
-            if (nested.includes("\u0000") || !nested.includes("<strong>ESC</strong>") || !nested.includes("<code class=\"md-code\">code</code>") || !nested.includes("<em>quoted</em>") || !nested.includes("<strong>bold <em>italic</em></strong>")) {
-              console.error("Nested markdown/quoted italic failed:", nested);
-              process.exit(12);
-            }
-            const urlAttr = renderInlineMarkdown("[guideline](https://example.com/$a$/x) [c](https://example.com/`a`)");
-            if (urlAttr.includes('data-url="https://example.com/<') || urlAttr.includes("\u0000")) {
-              console.error("URL stash attribute breakout:", urlAttr);
-              process.exit(13);
-            }
-            const tblNoBlank = renderMarkdown("Intro\n| A | B |\n|---|---|\n| 1 | 2 |");
-            if (!tblNoBlank.includes("<table class=\"md-table\">")) {
-              console.error("Pipe table without blank line failed:", tblNoBlank);
-              process.exit(14);
-            }
-            const nestedList = renderMarkdown("* **Terapia:**\n  * Prima linea\n    * Sottopunto\n  * Seconda linea\n* **Chirurgia:**\n  1. Opzione 1\n  2. Opzione 2");
-            if (!nestedList.includes("<li><strong>Terapia:</strong><ul class=\"md-list\"><li>Prima linea<ul class=\"md-list\"><li>Sottopunto</li></ul></li><li>Seconda linea</li></ul></li><li><strong>Chirurgia:</strong><ol class=\"md-list\"><li>Opzione 1</li><li>Opzione 2</li></ol></li>")) {
-              console.error("Nested list hierarchy failed:", nestedList);
-              process.exit(15);
-            }
-            """
-            p = subprocess.run(["node", "-e", js_test], capture_output=True, text=True)
-            self.assertEqual(p.returncode, 0, f"Markdown/LaTeX/Highlight Node test failed: {p.stderr}")
-
         # 5. PDF nested parens + ] in TJ + BT..ET containing 'ET' in medical words (PET-TC, DIABETE MELLITO) + malformed bfrange + encrypted PDF + Strict OOXML DOCX
         nested_stream = zlib.compress(
             b"BT /F1 12 Tf (Patient (age 54) with (STEMI)) Tj [(Ref [12-16]) -200 (normal)] TJ ET\n"
@@ -1609,6 +1568,68 @@ class TestClinSymForAnki(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 validate_http_url(bad_u, require_https=True)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required")
+    def test_qbank_markdown_latex_highlight_node(self):
+        # Execute full Markdown, LaTeX, XSS sanitization, and zero-drift highlight renderer in real Node.js!
+        js_slice = QBANK_SCRIPT_JS[QBANK_SCRIPT_JS.index("function esc(") : QBANK_SCRIPT_JS.index("function vitalSeverity(")]
+        js_test = r"""
+        function ico(n) { return "[EXT]"; }
+        """ + js_slice + r"""
+        // Markdown headings, bold, italic, bullets, hr, links, table & XSS defense
+        const md = renderMarkdown(
+          "### Opzione A: *\"Testo\"*\n* **Perché è errata:** Vedi [Linee guida ESC](https://www.escardio.org/Guidelines?a=1&b=2) e [Bad](javascript:alert(1)).\n---\n1. Punto uno con $\\alpha_1$ e $\\frac{a}{b}$\n\n<img src=x onerror=alert(1)>"
+        );
+        if (!md.includes("md-h3")) { console.error("Missing h3:", md); process.exit(2); }
+        if (!md.includes("<strong>Perché è errata:</strong>")) { console.error("Missing bold:", md); process.exit(3); }
+        if (!md.includes("<ul") || !md.includes("<ol") || !md.includes("<hr")) { console.error("Missing list/hr:", md); process.exit(4); }
+        if (!md.includes('data-url="https://www.escardio.org/Guidelines?a=1&amp;b=2"')) { console.error("Missing link:", md); process.exit(5); }
+        if (md.includes('data-url="javascript:') || md.includes("<img") || !md.includes("&lt;img src=x onerror=alert(1)&gt;")) { console.error("XSS leak:", md); process.exit(6); }
+        if (!md.includes("α") || !md.includes("<sub>1</sub>") || !md.includes("m-frac")) { console.error("Missing LaTeX:", md); process.exit(7); }
+
+        // Currency literal $50 to $100 must NOT be treated as LaTeX math
+        const cur = renderInlineMarkdown("Costo $50 to $100 e recettore $\\beta_2$ con $P \\ge 20$");
+        if (!cur.includes("$50 to $100")) { console.error("Currency mangled:", cur); process.exit(8); }
+        if (!cur.includes("β") || !cur.includes("≥")) { console.error("Math missing:", cur); process.exit(9); }
+
+        // Zero-drift highlight alignment around LaTeX atoms incl. \frac/\sqrt + mhchem \ce + nested bold/italic/code + URL \u0000 protection + pipe table
+        const rawVignette = "Paziente con QTc = $\\frac{QT}{\\sqrt{RR}}$ e febbre elevata.";
+        const renderedPlain = "Paziente con QTc = QT√RR e febbre elevata.";
+        const targetWord = "febbre elevata";
+        const start = renderedPlain.indexOf(targetWord);
+        const hlHtml = applyCluesAndHighlights(rawVignette, [], false, [{field: "pres", start: start, end: start + targetWord.length}], "pres");
+        if (!hlHtml.includes("<mark class=\"user-hl\">febbre elevata</mark>")) {
+          console.error("Zero-drift highlight failed:", hlHtml);
+          process.exit(10);
+        }
+        const chem = renderInlineMarkdown("$\\ce{H2O}$, $\\ce{HCO3-}$, $\\ce{Ca^2+}$, $\\ce{Ca2+}$, $\\ce{Fe3+}$");
+        if (!chem.includes("H<sub>2</sub>O") || !chem.includes("HCO<sub>3</sub><sup>−</sup>") || !chem.includes("Ca<sup>2+</sup>") || !chem.includes("Fe<sup>3+</sup>")) {
+          console.error("mhchem \\ce failed:", chem);
+          process.exit(11);
+        }
+        const nested = renderInlineMarkdown("[**ESC** with `code`](https://example.com) and \"*quoted*\" and **bold *italic***");
+        if (nested.includes("\u0000") || !nested.includes("<strong>ESC</strong>") || !nested.includes("<code class=\"md-code\">code</code>") || !nested.includes("<em>quoted</em>") || !nested.includes("<strong>bold <em>italic</em></strong>")) {
+          console.error("Nested markdown/quoted italic failed:", nested);
+          process.exit(12);
+        }
+        const urlAttr = renderInlineMarkdown("[guideline](https://example.com/$a$/x) [c](https://example.com/`a`)");
+        if (urlAttr.includes('data-url="https://example.com/<') || urlAttr.includes("\u0000")) {
+          console.error("URL stash attribute breakout:", urlAttr);
+          process.exit(13);
+        }
+        const tblNoBlank = renderMarkdown("Intro\n| A | B |\n|---|---|\n| 1 | 2 |");
+        if (!tblNoBlank.includes("<table class=\"md-table\">")) {
+          console.error("Pipe table without blank line failed:", tblNoBlank);
+          process.exit(14);
+        }
+        const nestedList = renderMarkdown("* **Terapia:**\n  * Prima linea\n    * Sottopunto\n  * Seconda linea\n* **Chirurgia:**\n  1. Opzione 1\n  2. Opzione 2");
+        if (!nestedList.includes("<li><strong>Terapia:</strong><ul class=\"md-list\"><li>Prima linea<ul class=\"md-list\"><li>Sottopunto</li></ul></li><li>Seconda linea</li></ul></li><li><strong>Chirurgia:</strong><ol class=\"md-list\"><li>Opzione 1</li><li>Opzione 2</li></ol></li>")) {
+          console.error("Nested list hierarchy failed:", nestedList);
+          process.exit(15);
+        }
+        """
+        p = subprocess.run(["node", "-e", js_test], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, f"Markdown/LaTeX/Highlight Node test failed: {p.stderr}")
 
     def test_svg_engine_and_ega_overhaul_regressions(self):
         import xml.etree.ElementTree as ET

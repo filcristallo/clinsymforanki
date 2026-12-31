@@ -8,8 +8,11 @@ reusable canonical pattern cache with LRU bound, and safe base64 data-URI export
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 import html
 import json
@@ -31,6 +34,36 @@ from .storage import (
     format_bytes_human,
     get_directory_size_bytes,
 )
+
+
+def _path_is_relative_to(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
+
+
+def _parse_retry_after_sec(resp: Any, default_sec: float = 45.0) -> float:
+    raw = ""
+    if resp is not None and hasattr(resp, "get_header"):
+        raw = str(resp.get_header("retry-after", "") or "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return max(5.0, min(300.0, val))
+        except ValueError:
+            try:
+                dt = parsedate_to_datetime(raw)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                delta = (dt - datetime.now(timezone.utc)).total_seconds()
+                if delta > 0:
+                    return max(5.0, min(300.0, delta))
+            except Exception:
+                pass
+    return default_sec
 
 
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
@@ -512,8 +545,57 @@ class OpenAccessMediaProvider:
         self.queries_dir = self.cache_dir / "queries"
         self._lock = threading.RLock()
         self._commons_cooldown_until = 0.0
+        self._openi_cooldown_until = 0.0
+        self._tls = threading.local()
         self._neg_mem_cache: dict[str, float] = {}
         self._session = HttpSession(default_headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+
+    def _reset_transient_error(self) -> None:
+        self._tls.transient_error = False
+
+    def _mark_transient_error(self) -> None:
+        self._tls.transient_error = True
+
+    def _had_transient_error(self) -> bool:
+        return bool(getattr(self._tls, "transient_error", False))
+
+    def _handle_http_error_status(self, resp: Any, source: str) -> None:
+        status = int(getattr(resp, "status_code", 0) or 0)
+        if status in (429, 503):
+            cooldown = _parse_retry_after_sec(resp, default_sec=45.0)
+            until = time.time() + cooldown
+            with self._lock:
+                if source == "openi":
+                    self._openi_cooldown_until = max(self._openi_cooldown_until, until)
+                else:
+                    self._commons_cooldown_until = max(self._commons_cooldown_until, until)
+            self._mark_transient_error()
+        elif status >= 500:
+            self._mark_transient_error()
+
+    def _save_image_bytes(self, image_url: str, data: bytes, *, min_bytes: int = 500) -> str | None:
+        clean_url = str(image_url or "").strip()
+        if not clean_url.startswith("https://"):
+            return None
+        if not data or len(data) < min_bytes or len(data) > _MAX_MEDIA_URI_BYTES:
+            return None
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            ext = ".png"
+        elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            ext = ".webp"
+        elif data[:2] == b"\xff\xd8":
+            ext = ".jpg"
+        else:
+            return None
+        url_hash = hashlib.sha256(clean_url.encode("utf-8")).hexdigest()[:24]
+        out_path = self.images_dir / f"{url_hash}{ext}"
+        try:
+            with self._lock:
+                self._ensure_dirs()
+                atomic_write_bytes(out_path, data)
+            return str(out_path)
+        except Exception:
+            return None
 
     def _ensure_dirs(self) -> None:
         self.images_dir.mkdir(parents=True, exist_ok=True)
@@ -534,6 +616,7 @@ class OpenAccessMediaProvider:
     def clear_local_cache(self) -> None:
         with self._lock:
             self._neg_mem_cache.clear()
+            clear_data_uri_mem_cache()
             if self.cache_dir.exists():
                 shutil.rmtree(self.cache_dir, ignore_errors=True)
 
@@ -544,11 +627,11 @@ class OpenAccessMediaProvider:
         try:
             base = self.images_dir.resolve()
             p = Path(raw_lp).resolve()
-            if p.is_relative_to(base) and p.is_file():
+            if _path_is_relative_to(p, base) and p.is_file():
                 return p
             # Portable fallback if user moved Anki profile / add-on folder
             alt = (self.images_dir / Path(raw_lp).name).resolve()
-            if alt.is_relative_to(base) and alt.is_file():
+            if _path_is_relative_to(alt, base) and alt.is_file():
                 return alt
         except Exception:
             pass
@@ -687,25 +770,11 @@ class OpenAccessMediaProvider:
                 headers={"User-Agent": USER_AGENT, "Accept": "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"},
             )
             if resp.status_code != 200:
+                self._handle_http_error_status(resp, "openi" if "openi.nlm.nih.gov" in clean_url else "commons")
                 return None
-            data = resp.content
-            if not data or len(data) < 1500 or len(data) > _MAX_MEDIA_URI_BYTES:
-                return None
-            # Validate strictly by magic bytes (never trust spoofed Content-Type headers)
-            if data[:8] == b"\x89PNG\r\n\x1a\n":
-                ext = ".png"
-            elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-                ext = ".webp"
-            elif data[:2] == b"\xff\xd8":
-                ext = ".jpg"
-            else:
-                return None
-            out_path = self.images_dir / f"{url_hash}{ext}"
-            with self._lock:
-                self._ensure_dirs()
-                atomic_write_bytes(out_path, data)
-            return str(out_path)
+            return self._save_image_bytes(clean_url, resp.content, min_bytes=1500)
         except Exception:
+            self._mark_transient_error()
             return None
 
     def _parse_commons_pages(self, pages: list[dict[str, Any]], leads: set[str] | None = None) -> list[dict[str, Any]]:
@@ -763,6 +832,10 @@ class OpenAccessMediaProvider:
                     clean.append(s)
         if not clean:
             return []
+        with self._lock:
+            if time.time() < self._commons_cooldown_until:
+                self._mark_transient_error()
+                return []
         try:
             r = self._session.get(
                 COMMONS_API_URL,
@@ -776,15 +849,21 @@ class OpenAccessMediaProvider:
                 allowed_hosts=MEDIA_ALLOWED_HOSTS,
             )
             if r.status_code != 200:
+                self._handle_http_error_status(r, "commons")
                 return []
             return self._parse_commons_pages((r.json().get("query") or {}).get("pages") or [], leads=leads)
         except Exception:
+            self._mark_transient_error()
             return []
 
     def _search_wikipedia_images(self, wiki_title: str, modality: str = "", timeout: float = 5.0) -> list[dict[str, Any]]:
         clean_t = " ".join(str(wiki_title or "").split()).strip()
         if not clean_t:
             return []
+        with self._lock:
+            if time.time() < self._commons_cooldown_until:
+                self._mark_transient_error()
+                return []
         try:
             r = self._session.get(
                 ENWIKI_API_URL,
@@ -798,9 +877,11 @@ class OpenAccessMediaProvider:
                 allowed_hosts=MEDIA_ALLOWED_HOSTS,
             )
             if r.status_code != 200:
+                self._handle_http_error_status(r, "wiki")
                 return []
             pages = [pg for pg in ((r.json().get("query") or {}).get("pages") or []) if not pg.get("missing")]
         except Exception:
+            self._mark_transient_error()
             return []
 
         files: list[str] = []
@@ -821,8 +902,11 @@ class OpenAccessMediaProvider:
         return self._fetch_commons_by_titles(files[:14], leads=leads, timeout=timeout)
 
     def _search_commons(self, query: str, limit: int = 8, timeout: float = 5.0) -> list[dict[str, Any]]:
+        if not query.strip():
+            return []
         with self._lock:
-            if time.time() < self._commons_cooldown_until or not query.strip():
+            if time.time() < self._commons_cooldown_until:
+                self._mark_transient_error()
                 return []
         try:
             r = self._session.get(
@@ -838,19 +922,26 @@ class OpenAccessMediaProvider:
                 allowed_hosts=MEDIA_ALLOWED_HOSTS,
             )
             if r.status_code != 200:
+                self._handle_http_error_status(r, "commons")
                 return []
             payload = r.json()
             if "too-busy" in str((payload.get("error") or {}).get("code") or "").lower():
                 with self._lock:
-                    self._commons_cooldown_until = time.time() + 45.0
+                    self._commons_cooldown_until = max(self._commons_cooldown_until, time.time() + 45.0)
+                self._mark_transient_error()
                 return []
             return self._parse_commons_pages((payload.get("query") or {}).get("pages") or [])
         except Exception:
+            self._mark_transient_error()
             return []
 
     def _search_openi(self, query: str, modality: str = "", limit: int = 5, timeout: float = 4.5) -> list[dict[str, Any]]:
         if not query.strip():
             return []
+        with self._lock:
+            if time.time() < self._openi_cooldown_until:
+                self._mark_transient_error()
+                return []
         it_map = {"xray": "x", "ct": "c", "mri": "m", "ultrasound": "u", "clinical_photo": "ph", "microscopy": "mc"}
         params: dict[str, Any] = {"query": query.strip(), "m": 1, "n": limit, "coll": "pmc"}
         if modality in it_map:
@@ -864,9 +955,11 @@ class OpenAccessMediaProvider:
                 allowed_hosts=MEDIA_ALLOWED_HOSTS,
             )
             if r.status_code != 200:
+                self._handle_http_error_status(r, "openi")
                 return []
             items = r.json().get("list") or []
         except Exception:
+            self._mark_transient_error()
             return []
 
         results: list[dict[str, Any]] = []
@@ -927,11 +1020,17 @@ class OpenAccessMediaProvider:
             return -1.0
 
         bonus = 0.0
+
+        def _stem_matches(stem: str, text: str) -> bool:
+            if len(stem) <= 3:
+                return bool(re.search(rf"\b{re.escape(stem)}\b", text))
+            return stem in text
+
         for grp in req_concepts:
             stems = [s.strip().lower() for s in grp if str(s).strip()]
             if stems:
-                if any(st in blob for st in stems):
-                    if any(st in title_low for st in stems):
+                if any(_stem_matches(st, blob) for st in stems):
+                    if any(_stem_matches(st, title_low) for st in stems):
                         bonus += 12.0
                 else:
                     return -1.0
@@ -957,6 +1056,7 @@ class OpenAccessMediaProvider:
                 headers={"User-Agent": USER_AGENT, "Accept": "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"},
             )
             if resp.status_code != 200:
+                self._handle_http_error_status(resp, "openi" if "openi.nlm.nih.gov" in clean_url else "commons")
                 return None
             data = resp.content
             if not data or len(data) < 500 or len(data) > 1_500_000:
@@ -988,6 +1088,7 @@ class OpenAccessMediaProvider:
         lang: str = "it",
         stop_event: Any = None,
         deadline: float | None = None,
+        prefetched_bytes: dict[str, bytes] | None = None,
     ) -> tuple[bool, list[tuple[float, dict[str, Any], str]], set[str]]:
         """
         Multimodal Vision Reranking via Gemini Flash-Lite on up to 4 stratified thumbnails:
@@ -1087,31 +1188,54 @@ class OpenAccessMediaProvider:
         max_pick = 2 if (wants_multi or modality in ("xray", "ct", "mri", "ultrasound")) else 1
         views_hint = ", ".join(desired_views) if desired_views else "best complementary views if available"
         vision_timeout = 12 if deadline is None else max(3, min(12, int(deadline - time.monotonic() - 1.0)))
+        sys_p = (
+            "You are a strict board-exam medical imaging curator evaluating candidate thumbnails for a clinical MCQ. "
+            "Inspect EACH candidate image visually:\n"
+            "1. REJECT (do not include, or set has_spoiler_or_arrows=true / matches_pathology=false) any image containing "
+            "arrows, circled findings, text diagnosis labels/spoilers, cartoon diagrams/schematics, blurry/unusable crops, "
+            "or an unrelated pathology/modality.\n"
+            "2. Pick at most 1 clean diagnostic image, OR 2 clean images ONLY if they clearly show genuinely complementary "
+            "projections/views of the SAME condition (e.g., frontal PA/AP + lateral X-ray, axial + coronal CT, FLAIR + DWI MRI). "
+            "Never pick two redundant identical views.\n"
+            "3. Set view_tag to one of: frontal, lateral, decubitus, axial, coronal, sagittal, flair, dwi, t1, t2, longitudinal, transverse, doppler, or empty string."
+        )
+        usr_p = (
+            f"Target exam: {exam_title} (modality: {modality})\n"
+            f"Target pathology/finding: {pathology_hint or exam_title}\n"
+            f"Desired views (max {max_pick}): {views_hint}\n"
+            "Candidates:\n" + "\n".join(cand_meta_lines)
+        )
         try:
-            res = llm_client.chat_vision_json(
-                model=vision_model,
-                system_prompt=(
-                    "You are a strict board-exam medical imaging curator evaluating candidate thumbnails for a clinical MCQ. "
-                    "Inspect EACH candidate image visually:\n"
-                    "1. REJECT (do not include, or set has_spoiler_or_arrows=true / matches_pathology=false) any image containing "
-                    "arrows, circled findings, text diagnosis labels/spoilers, cartoon diagrams/schematics, blurry/unusable crops, "
-                    "or an unrelated pathology/modality.\n"
-                    "2. Pick at most 1 clean diagnostic image, OR 2 clean images ONLY if they clearly show genuinely complementary "
-                    "projections/views of the SAME condition (e.g., frontal PA/AP + lateral X-ray, axial + coronal CT, FLAIR + DWI MRI). "
-                    "Never pick two redundant identical views.\n"
-                    "3. Set view_tag to one of: frontal, lateral, decubitus, axial, coronal, sagittal, flair, dwi, t1, t2, longitudinal, transverse, doppler, or empty string."
-                ),
-                user_prompt=(
-                    f"Target exam: {exam_title} (modality: {modality})\n"
-                    f"Target pathology/finding: {pathology_hint or exam_title}\n"
-                    f"Desired views (max {max_pick}): {views_hint}\n"
-                    "Candidates:\n" + "\n".join(cand_meta_lines)
-                ),
-                images=vision_images,
-                response_schema=schema,
-                temperature=0.0,
-                timeout=vision_timeout,
-            )
+            try:
+                res = llm_client.chat_vision_json(
+                    model=vision_model,
+                    system_prompt=sys_p,
+                    user_prompt=usr_p,
+                    images=vision_images,
+                    response_schema=schema,
+                    temperature=0.0,
+                    timeout=vision_timeout,
+                )
+            except Exception as first_exc:
+                can_retry_404 = (
+                    "404" in str(first_exc)
+                    and llm_model
+                    and vision_model != llm_model
+                    and (stop_event is None or not stop_event.is_set())
+                    and (deadline is None or (deadline - time.monotonic()) >= 3.0)
+                )
+                if not can_retry_404:
+                    raise
+                rem_t = 12 if deadline is None else max(3, min(12, int(deadline - time.monotonic() - 1.0)))
+                res = llm_client.chat_vision_json(
+                    model=llm_model,
+                    system_prompt=sys_p,
+                    user_prompt=usr_p,
+                    images=vision_images,
+                    response_schema=schema,
+                    temperature=0.0,
+                    timeout=rem_t,
+                )
             if not isinstance(res, dict) or "selected" not in res or not isinstance(res["selected"], list):
                 return False, [], set()
             picked: list[tuple[float, dict[str, Any], str]] = []
@@ -1127,7 +1251,7 @@ class OpenAccessMediaProvider:
                     continue
                 if 0 <= li < len(downloaded) and li not in used_idx:
                     used_idx.add(li)
-                    _oi, sc, cand, _m, _b = downloaded[li]
+                    _oi, sc, cand, _m, raw_b = downloaded[li]
                     raw_vt = str(item.get("view_tag") or "").strip().lower()
                     if raw_vt in ("pa", "ap", "front", "anteroposterior", "posteroanterior"):
                         raw_vt = "frontal"
@@ -1140,6 +1264,10 @@ class OpenAccessMediaProvider:
                         if not same_pmc and not _is_complementary_pair(first_vt, vt, modality):
                             continue
                     picked.append((sc, cand, vt))
+                    if prefetched_bytes is not None:
+                        u_cand = str(cand.get("image_url") or "")
+                        if u_cand:
+                            prefetched_bytes[u_cand] = raw_b
                 if len(picked) >= max_pick:
                     break
             inspected_urls = {str(d[2].get("image_url") or "") for d in downloaded}
@@ -1162,6 +1290,8 @@ class OpenAccessMediaProvider:
         pathology_hint: str = "",
         stop_event: Any = None,
         deadline: float | None = None,
+        prefetched_bytes: dict[str, bytes] | None = None,
+        vision_used_out: list[bool] | None = None,
     ) -> tuple[list[tuple[float, dict[str, Any], str]], set[str]]:
         """
         Select 1 primary image OR 2 complementary projections/views of the same exam:
@@ -1185,8 +1315,11 @@ class OpenAccessMediaProvider:
                 lang=lang,
                 stop_event=stop_event,
                 deadline=deadline,
+                prefetched_bytes=prefetched_bytes,
             )
             if vision_used:
+                if vision_used_out is not None:
+                    vision_used_out.append(True)
                 return vision_picked, vision_rejected
 
         if modality not in ("xray", "ct", "mri", "ultrasound") or len(scored) == 1:
@@ -1314,6 +1447,8 @@ class OpenAccessMediaProvider:
             return []
 
         scored.sort(key=lambda x: x[0], reverse=True)
+        prefetched_bytes: dict[str, bytes] = {}
+        vision_used_out: list[bool] = []
         chosen, vision_rejected_urls = self._select_candidates_for_exam(
             scored=scored,
             modality=modality,
@@ -1326,7 +1461,10 @@ class OpenAccessMediaProvider:
             pathology_hint=q_main or secret_diagnosis,
             stop_event=stop_event,
             deadline=deadline,
+            prefetched_bytes=prefetched_bytes,
+            vision_used_out=vision_used_out,
         )
+        vision_was_used = bool(vision_used_out)
 
         out: list[dict[str, Any]] = []
         tried_urls: set[str] = set(vision_rejected_urls) | {str(c.get("image_url") or "") for _, c, _ in chosen}
@@ -1338,11 +1476,14 @@ class OpenAccessMediaProvider:
             if cand_u in emitted_urls:
                 continue
             tried_urls.add(cand_u)
-            lp = self._download_image(cand_u, timeout=_rem(6.0))
+            if cand_u in prefetched_bytes:
+                lp = self._save_image_bytes(cand_u, prefetched_bytes[cand_u], min_bytes=500)
+            else:
+                lp = self._download_image(cand_u, timeout=_rem(6.0))
             chosen_sc, chosen_cand = sc, cand
             substituted = False
-            # Fallback to next scored candidate with matching/complementary view if primary download fails
-            if not lp:
+            # Fallback to next scored candidate ONLY when Vision reranking did not filter candidates
+            if not lp and not vision_was_used:
                 for alt_sc, alt_c in scored:
                     if _timed_out():
                         break
@@ -1546,6 +1687,7 @@ class OpenAccessMediaProvider:
         if hit:
             return self._personalize_cached_items(cached, base_cap, secret_diagnosis, lang=lang)
 
+        self._reset_transient_error()
         items = self._resolve_plan_multi(
             plan,
             secret_diagnosis=secret_diagnosis,
@@ -1577,7 +1719,7 @@ class OpenAccessMediaProvider:
             (stop_event is not None and stop_event.is_set())
             or (deadline is not None and time.monotonic() > deadline)
         )
-        if items or not aborted:
+        if items or (not aborted and not self._had_transient_error()):
             self._save_cached_pattern(ckey, items)
         return items
 
@@ -1640,6 +1782,7 @@ class OpenAccessMediaProvider:
         if hit:
             return self._personalize_cached_items(cached, base_cap, secret_diagnosis, lang=lang)
 
+        self._reset_transient_error()
         items = self._resolve_plan_multi(
             plan,
             secret_diagnosis=secret_diagnosis,
@@ -1666,14 +1809,23 @@ class OpenAccessMediaProvider:
             (stop_event is not None and stop_event.is_set())
             or (deadline is not None and time.monotonic() > deadline)
         )
-        if items or not aborted_pe:
+        if items or (not aborted_pe and not self._had_transient_error()):
             self._save_cached_pattern(ckey, items)
         return items
 
 
 _DATA_URI_LOCK = threading.Lock()
-_DATA_URI_MEM_CACHE: dict[tuple[str, int], str] = {}
+_DATA_URI_MEM_CACHE: "OrderedDict[tuple[str, int], str]" = OrderedDict()
+_DATA_URI_CACHE_BYTES: int = 0
+_DATA_URI_MAX_CACHE_BYTES: int = 24 * 1024 * 1024
 _MAX_MEDIA_URI_BYTES = int(2.5 * 1024 * 1024)
+
+
+def clear_data_uri_mem_cache() -> None:
+    global _DATA_URI_CACHE_BYTES
+    with _DATA_URI_LOCK:
+        _DATA_URI_MEM_CACHE.clear()
+        _DATA_URI_CACHE_BYTES = 0
 
 
 def media_to_data_uri(media: dict[str, Any] | None, *, allowed_dir: Path | None = None) -> str:
@@ -1681,6 +1833,7 @@ def media_to_data_uri(media: dict[str, Any] | None, *, allowed_dir: Path | None 
     Convert a verified cached image file inside `open_media_cache/images/` to a base64 data URI.
     Confines path strictly inside the cache directory (with portable basename fallback), checks size, and verifies magic bytes.
     """
+    global _DATA_URI_CACHE_BYTES
     if not isinstance(media, dict):
         return ""
     lp = str(media.get("local_path") or "").strip()
@@ -1689,9 +1842,9 @@ def media_to_data_uri(media: dict[str, Any] | None, *, allowed_dir: Path | None 
     try:
         base_dir = (allowed_dir or (MEDIA_CACHE_DIR / "images")).resolve()
         p = Path(lp).resolve()
-        if not p.is_relative_to(base_dir) or not p.is_file():
+        if not _path_is_relative_to(p, base_dir) or not p.is_file():
             alt = (base_dir / Path(lp).name).resolve()
-            if alt.is_relative_to(base_dir) and alt.is_file():
+            if _path_is_relative_to(alt, base_dir) and alt.is_file():
                 p = alt
             else:
                 return ""
@@ -1701,8 +1854,9 @@ def media_to_data_uri(media: dict[str, Any] | None, *, allowed_dir: Path | None 
         cache_key = (str(p), int(st.st_mtime_ns))
         with _DATA_URI_LOCK:
             cached = _DATA_URI_MEM_CACHE.get(cache_key)
-        if cached is not None:
-            return cached
+            if cached is not None:
+                _DATA_URI_MEM_CACHE.move_to_end(cache_key)
+                return cached
         data = p.read_bytes()
         if data[:8] == b"\x89PNG\r\n\x1a\n":
             mime = "image/png"
@@ -1714,10 +1868,19 @@ def media_to_data_uri(media: dict[str, Any] | None, *, allowed_dir: Path | None 
             return ""
         b64 = base64.b64encode(data).decode("ascii")
         uri = f"data:{mime};base64,{b64}"
+        uri_len = len(uri)
         with _DATA_URI_LOCK:
-            if len(_DATA_URI_MEM_CACHE) > 64:
-                _DATA_URI_MEM_CACHE.clear()
-            _DATA_URI_MEM_CACHE[cache_key] = uri
+            if uri_len <= _DATA_URI_MAX_CACHE_BYTES:
+                if cache_key in _DATA_URI_MEM_CACHE:
+                    _DATA_URI_CACHE_BYTES -= len(_DATA_URI_MEM_CACHE.pop(cache_key))
+                while _DATA_URI_MEM_CACHE and (
+                    _DATA_URI_CACHE_BYTES + uri_len > _DATA_URI_MAX_CACHE_BYTES
+                    or len(_DATA_URI_MEM_CACHE) >= 64
+                ):
+                    _, evicted = _DATA_URI_MEM_CACHE.popitem(last=False)
+                    _DATA_URI_CACHE_BYTES = max(0, _DATA_URI_CACHE_BYTES - len(evicted))
+                _DATA_URI_MEM_CACHE[cache_key] = uri
+                _DATA_URI_CACHE_BYTES += uri_len
         return uri
     except Exception:
         return ""

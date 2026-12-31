@@ -16,6 +16,29 @@ from xml.sax.saxutils import escape as xml_escape
 from .i18n import normalize_lang, tr
 
 
+# Single source of truth for clinical vital sign severity thresholds (shared by visuals.py, patient_svg.py, qbank_template.py)
+VITAL_THRESHOLDS: dict[str, dict[str, float]] = {
+    "pa_sistolica": {"crit_low": 90.0, "warn_low": 100.0, "warn_high": 150.0, "crit_high": 180.0},
+    "pa_diastolica": {"crit_low": 50.0, "warn_low": 55.0, "warn_high": 100.0, "crit_high": 115.0},
+    "fc": {"crit_low": 45.0, "warn_low": 55.0, "warn_high": 105.0, "crit_high": 130.0},
+    "spo2": {"crit_low": 89.0, "warn_low": 94.0},
+    "fr": {"crit_low": 10.0, "warn_low": 12.0, "warn_high": 21.0, "crit_high": 26.0},
+    "tc": {"crit_low": 35.0, "warn_low": 36.0, "warn_high": 38.0, "crit_high": 40.5},
+    "gcs": {"crit_low": 12.0, "warn_low": 15.0},
+}
+
+# Physiological clamping bounds for LLM-generated vital signs
+VITAL_PHYSIOLOGICAL_BOUNDS: dict[str, tuple[float, float]] = {
+    "pa_sistolica": (30.0, 300.0),
+    "pa_diastolica": (15.0, 200.0),
+    "fc": (20.0, 260.0),
+    "fr": (4.0, 70.0),
+    "spo2": (40.0, 100.0),
+    "tc": (24.0, 44.0),
+    "gcs": (3.0, 15.0),
+}
+
+
 def _safe_num(val: Any, default: float) -> float:
     try:
         if val is None or isinstance(val, bool):
@@ -57,13 +80,35 @@ def compute_stability_label(vital_signs: dict[str, Any], lang: str = "it") -> tu
     """Return `(localized_label, tone)` where tone in {'green', 'amber', 'red'}."""
     l = normalize_lang(lang)
     pas = _safe_num(vital_signs.get("pa_sistolica"), 120.0)
+    pad = _safe_num(vital_signs.get("pa_diastolica"), 78.0)
     fc = _safe_num(vital_signs.get("fc"), 78.0)
     spo2 = _safe_num(vital_signs.get("spo2"), 97.0)
     fr = _safe_num(vital_signs.get("fr"), 16.0)
     gcs = _safe_num(vital_signs.get("gcs"), 15.0)
     tc = _safe_num(vital_signs.get("tc"), 36.7)
 
-    if pas < 90 or pas >= 180 or fc > 130 or fc < 45 or spo2 <= 89 or fr > 26 or gcs <= 12:
+    vt_pas = VITAL_THRESHOLDS["pa_sistolica"]
+    vt_pad = VITAL_THRESHOLDS["pa_diastolica"]
+    vt_fc = VITAL_THRESHOLDS["fc"]
+    vt_spo2 = VITAL_THRESHOLDS["spo2"]
+    vt_fr = VITAL_THRESHOLDS["fr"]
+    vt_tc = VITAL_THRESHOLDS["tc"]
+    vt_gcs = VITAL_THRESHOLDS["gcs"]
+
+    if (
+        pas < vt_pas["crit_low"]
+        or pas >= vt_pas["crit_high"]
+        or pad < vt_pad["crit_low"]
+        or pad >= vt_pad["crit_high"]
+        or fc > vt_fc["crit_high"]
+        or fc < vt_fc["crit_low"]
+        or spo2 <= vt_spo2["crit_low"]
+        or fr > vt_fr["crit_high"]
+        or fr < vt_fr["crit_low"]
+        or tc < vt_tc["crit_low"]
+        or tc >= vt_tc["crit_high"]
+        or gcs <= vt_gcs["crit_low"]
+    ):
         return tr(
             l,
             it="INSTABILE • CRITICO",
@@ -72,7 +117,20 @@ def compute_stability_label(vital_signs: dict[str, Any], lang: str = "it") -> tu
             fr="INSTABLE • CRITIQUE",
             de="INSTABIL • KRITISCH",
         ), "red"
-    if pas < 100 or pas >= 150 or fc > 105 or fc < 55 or spo2 <= 94 or fr > 21 or tc >= 38.0 or gcs < 15:
+    if (
+        pas < vt_pas["warn_low"]
+        or pas >= vt_pas["warn_high"]
+        or pad < vt_pad["warn_low"]
+        or pad >= vt_pad["warn_high"]
+        or fc > vt_fc["warn_high"]
+        or fc < vt_fc["warn_low"]
+        or spo2 <= vt_spo2["warn_low"]
+        or fr > vt_fr["warn_high"]
+        or fr < vt_fr["warn_low"]
+        or tc < vt_tc["warn_low"]
+        or tc >= vt_tc["warn_high"]
+        or gcs < vt_gcs["warn_low"]
+    ):
         return tr(
             l,
             it="ATTENZIONE • VALORI ALTERATI",
@@ -114,6 +172,16 @@ def _extract_float_from_table(
     return None
 
 
+def _parse_optional_gas_mmhg(val: Any, unit_hint: str = "") -> float | None:
+    parsed = _parse_optional_num(val)
+    if parsed is None:
+        return None
+    raw_u = f"{val if isinstance(val, str) else ''} {unit_hint}".lower()
+    if "kpa" in raw_u:
+        return round(parsed * 7.50062, 1)
+    return parsed
+
+
 def render_ega_svg(
     dati_grafico: dict[str, Any] | None = None,
     valori_tabella: list[dict[str, Any]] | None = None,
@@ -123,53 +191,50 @@ def render_ega_svg(
     """
     Generate a crisp, localized SVG range chart for Arterial Blood Gas (EGA / ABG):
     pH, PaCO2, PaO2, HCO3-, Base Excess, Lactate.
+    Omits missing (`None`) parameters instead of fabricating normal defaults.
     """
     l = normalize_lang(lang)
     dg = dati_grafico if isinstance(dati_grafico, dict) else {}
     tbl = valori_tabella if isinstance(valori_tabella, list) else []
+    dg_unit_hint = f"{dg.get('ega_unit') or ''} {dg.get('unit') or ''}"
 
-    ph_raw = _parse_optional_num(dg.get("ega_ph"))
-    if ph_raw is None:
-        ph_raw = _extract_float_from_table(tbl, (r"\bph\b",))
-    ph = ph_raw if ph_raw is not None else 7.40
+    ph = _parse_optional_num(dg.get("ega_ph"))
+    if ph is None:
+        ph = _extract_float_from_table(tbl, (r"\bph\b",))
 
-    paco2_raw = _parse_optional_num(dg.get("ega_paco2"))
-    if paco2_raw is None:
-        paco2_raw = _extract_float_from_table(tbl, (r"\b(?:paco2|pco2|paco₂|pco₂)\b",), convert_kpa_to_mmhg=True)
-    paco2 = paco2_raw if paco2_raw is not None else 40.0
+    paco2 = _parse_optional_gas_mmhg(dg.get("ega_paco2"), dg_unit_hint)
+    if paco2 is None:
+        paco2 = _extract_float_from_table(tbl, (r"\b(?:paco2|pco2|paco₂|pco₂)\b",), convert_kpa_to_mmhg=True)
 
-    pao2_raw = _parse_optional_num(dg.get("ega_pao2"))
-    if pao2_raw is None:
-        pao2_raw = _extract_float_from_table(
+    pao2 = _parse_optional_gas_mmhg(dg.get("ega_pao2"), dg_unit_hint)
+    if pao2 is None:
+        pao2 = _extract_float_from_table(
             tbl,
             (r"\b(?:pao2|po2|pao₂|po₂)\b(?!\s*/\s*fio)",),
             exclude_patterns=(r"\b(?:rapporto|ratio|p/f|pf)\b", r"pao[2₂]\s*/\s*fio"),
             convert_kpa_to_mmhg=True,
         )
-    pao2 = pao2_raw if pao2_raw is not None else 92.0
 
-    hco3_raw = _parse_optional_num(dg.get("ega_hco3"))
-    if hco3_raw is None:
-        hco3_raw = _extract_float_from_table(tbl, (r"\b(?:hco3|hco₃|bicarbonat\w*)\b",))
-    hco3 = hco3_raw if hco3_raw is not None else 24.0
+    hco3 = _parse_optional_num(dg.get("ega_hco3"))
+    if hco3 is None:
+        hco3 = _extract_float_from_table(tbl, (r"\b(?:hco3|hco₃|bicarbonat\w*)\b",))
 
-    be_raw = _parse_optional_num(dg.get("ega_be"))
-    if be_raw is None:
-        be_raw = _extract_float_from_table(
+    be = _parse_optional_num(dg.get("ega_be"))
+    if be is None:
+        be = _extract_float_from_table(
             tbl,
             (r"\b(?:be|sbe|be\s*\((?:ecf|b)\)|base\s*excess|eccesso\s+(?:di\s+)?basi|exceso\s+de\s+bases|exc[èe]s\s+de\s+base|basen[üu]berschuss)\b",),
         )
-    be_calc = round((hco3 - 24.4) + (2.3 * 14.0 + 7.7) * (ph - 7.40), 1)
-    be = be_raw if be_raw is not None else be_calc
+    if be is None and ph is not None and hco3 is not None:
+        be = round((hco3 - 24.4) + (2.3 * 14.0 + 7.7) * (ph - 7.40), 1)
 
-    lac_raw = _parse_optional_num(dg.get("ega_lattati"))
-    if lac_raw is None:
-        lac_raw = _extract_float_from_table(
+    lac = _parse_optional_num(dg.get("ega_lattati"))
+    if lac is None:
+        lac = _extract_float_from_table(
             tbl,
             (r"\b(?:lattat\w*|lactat\w*|laktat\w*|lac)\b",),
             exclude_patterns=(r"\bldh\b", r"deidrogenas\w*|dehydrogenas\w*"),
         )
-    lac = lac_raw if lac_raw is not None else 1.2
 
     lbl_be = tr(l, it="Base Excess (BE)", en="Base Excess (BE)", es="Exceso de bases (BE)", fr="Excès de base (BE)", de="Basenüberschuss (BE)")
     lbl_lac = tr(l, it="Lattati", en="Lactate", es="Lactato", fr="Lactates", de="Laktat")
@@ -178,7 +243,7 @@ def render_ega_svg(
 
     # (name, val, unit, vmin, vmax, n_low, n_high, c_low, c_high, fmt, ref_lbl)
     # Note: Lactate has no critical low threshold (c_low=-1.0); PaO2 hyperoxia on O2 is amber warning, not red critical (c_high=999.0).
-    params = [
+    all_specs = [
         ("pH", ph, "", 7.05, 7.65, 7.35, 7.45, 7.25, 7.55, "{:.2f}", "[7.35–7.45]"),
         ("PaCO₂", paco2, "mmHg", 15.0, 85.0, 35.0, 45.0, 22.0, 60.0, "{:.1f}", "[35–45]"),
         ("PaO₂", pao2, "mmHg", 35.0, 150.0, 80.0, 100.0, 60.0, 999.0, "{:.1f}", "[80–100]"),
@@ -186,6 +251,9 @@ def render_ega_svg(
         (lbl_be, be, "mEq/L", -18.0, 14.0, -2.0, 2.0, -8.0, 8.0, "{:+.1f}", "[-2–+2]"),
         (lbl_lac, lac, "mmol/L", 0.0, 10.0, 0.0, 2.0, -1.0, 4.0, "{:.1f}", "[≤2.0]"),
     ]
+    params = [row for row in all_specs if row[1] is not None]
+    if not params:
+        return ""
 
     bg = "#202020" if is_dark else "#FFFFFF"
     border = "#45464B" if is_dark else "#E3E4E7"
