@@ -1297,7 +1297,11 @@ Generate a complete JSON object with EXACTLY these keys:
         seen_src_urls.add(u)
         w_title = str(ws.get("title") or "").strip()
         w_domain = str(ws.get("domain") or "").strip()
-        if w_title.lower().removeprefix("www.") == w_domain.lower().removeprefix("www."):
+        w_title_l = w_title.lower()
+        w_domain_l = w_domain.lower()
+        w_title_norm = w_title_l[4:] if w_title_l.startswith("www.") else w_title_l
+        w_domain_norm = w_domain_l[4:] if w_domain_l.startswith("www.") else w_domain_l
+        if w_title_norm == w_domain_norm:
             w_domain = ""
         sources_meta.append(
             {

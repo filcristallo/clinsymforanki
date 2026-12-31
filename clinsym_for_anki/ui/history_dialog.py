@@ -208,22 +208,25 @@ class HistoryDialog(QDialog):
                 row_l.addWidget(lbl, 1)
 
                 btn_h = self._ctrl_h
-                btn_open = QPushButton(
-                    qt_text(
-                        tr(self.lang, it="Rivedi", en="Review", es="Revisar", fr="Revoir", de="Ansehen")
-                        if completed
-                        else tr(self.lang, it="Riprendi", en="Resume", es="Reanudar", fr="Reprendre", de="Fortsetzen")
-                    )
+                raw_title = str(e.get("title") or "ClinSym")
+                open_lbl = (
+                    tr(self.lang, it="Rivedi", en="Review", es="Revisar", fr="Revoir", de="Ansehen")
+                    if completed
+                    else tr(self.lang, it="Riprendi", en="Resume", es="Reanudar", fr="Reprendre", de="Fortsetzen")
                 )
+                btn_open = QPushButton(qt_text(open_lbl))
+                btn_open.setAccessibleName(f"{open_lbl}: {raw_title}")
                 btn_open.setMinimumHeight(btn_h)
                 btn_open.setProperty("primary", "true" if not completed else "false")
                 btn_open.clicked.connect(lambda _c=False, s_id=sid: self._open_session(s_id))
                 row_l.addWidget(btn_open)
 
-                btn_del = QPushButton(qt_text(tr(self.lang, it="Elimina", en="Delete", es="Eliminar", fr="Supprimer", de="Löschen")))
+                del_lbl = tr(self.lang, it="Elimina", en="Delete", es="Eliminar", fr="Supprimer", de="Löschen")
+                btn_del = QPushButton(qt_text(del_lbl))
+                btn_del.setAccessibleName(f"{del_lbl}: {raw_title}")
                 btn_del.setMinimumHeight(btn_h)
                 btn_del.setProperty("danger", "true")
-                btn_del.clicked.connect(lambda _c=False, s_id=sid, ttl=str(e.get("title") or "ClinSym"): self._delete_session(s_id, ttl))
+                btn_del.clicked.connect(lambda _c=False, s_id=sid, ttl=raw_title: self._delete_session(s_id, ttl))
                 row_l.addWidget(btn_del)
 
                 row_w.ensurePolished()

@@ -7,6 +7,7 @@ and supports AMBOSS-style filtering & smart sampling for Qbank sessions.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass, field
 import html
 import random
@@ -265,6 +266,8 @@ def extract_cards_from_anki_collection(
 
     extracted: list[ExtractedCard] = []
     by_nid: dict[int, ExtractedCard] = {}
+    deck_name_cache: dict[int, str] = {}
+    model_cache: dict[Any, tuple[str, list[str]]] = {}
 
     for cid in resolved_cids:
         try:
@@ -272,25 +275,6 @@ def extract_cards_from_anki_collection(
             note = card.note()
             nid = int(note.id)
 
-            # Deck name resolution across Anki 2.1.50 - 25.x
-            deck_name = ""
-            try:
-                deck_name = str(col.decks.name(card.did))
-            except Exception:
-                deck_name = "Default"
-
-            model = note.note_type() if hasattr(note, "note_type") else note.model()
-            model_name = str((model or {}).get("name") or "Basic")
-            field_names = [str(f.get("name") or f"Field{i}") for i, f in enumerate((model or {}).get("flds") or [])]
-            field_values = list(note.fields)
-
-            front, back, extra, clozes, full_text = _extract_fields_structured(
-                field_names, field_values, card_ord=int(getattr(card, "ord", 0))
-            )
-            if not full_text or len(full_text.strip()) < 6:
-                continue
-
-            tags = [str(t) for t in (getattr(note, "tags", None) or [])]
             lapses = int(getattr(card, "lapses", 0) or 0)
             reps = int(getattr(card, "reps", 0) or 0)
             ivl = int(getattr(card, "ivl", 0) or 0)
@@ -300,8 +284,24 @@ def extract_cards_from_anki_collection(
             is_bur = queue in (-2, -3)
             c_state = classify_card_state(queue, ctype, ivl, lapses)
 
+            mid = getattr(note, "mid", None)
+            if mid is not None and mid in model_cache:
+                model_name, field_names = model_cache[mid]
+            else:
+                model = note.note_type() if hasattr(note, "note_type") else note.model()
+                model_name = str((model or {}).get("name") or "Basic")
+                field_names = [str(f.get("name") or f"Field{i}") for i, f in enumerate((model or {}).get("flds") or [])]
+                if mid is not None:
+                    model_cache[mid] = (model_name, field_names)
+
             if deduplicate_notes and nid in by_nid:
                 existing = by_nid[nid]
+                field_values = list(note.fields)
+                if any("{{c" in str(v or "") for v in field_values):
+                    raw_map = {fn: str(fv or "") for fn, fv in zip(field_names, field_values)}
+                    clozes = extract_cloze_targets(raw_map, active_ord=int(getattr(card, "ord", 0)))
+                else:
+                    clozes = []
                 added_clozes: list[str] = []
                 for ct in clozes:
                     if ct not in existing.cloze_targets:
@@ -337,6 +337,27 @@ def extract_cards_from_anki_collection(
                 existing.is_suspended = existing.is_suspended and is_susp
                 existing.is_buried = existing.is_buried and is_bur
                 continue
+
+            # Deck name resolution across Anki 2.1.50 - 25.x (memoized by did)
+            did = getattr(card, "did", None)
+            if did in deck_name_cache:
+                deck_name = deck_name_cache[did]
+            else:
+                try:
+                    deck_name = str(col.decks.name(did))
+                except Exception:
+                    deck_name = "Default"
+                if did is not None:
+                    deck_name_cache[did] = deck_name
+
+            field_values = list(note.fields)
+            front, back, extra, clozes, full_text = _extract_fields_structured(
+                field_names, field_values, card_ord=int(getattr(card, "ord", 0))
+            )
+            if not full_text or len(full_text.strip()) < 6:
+                continue
+
+            tags = [str(t) for t in (getattr(note, "tags", None) or [])]
 
             item = ExtractedCard(
                 cid=int(cid),
@@ -421,19 +442,21 @@ def build_question_seeds(
         chosen_primary = pool[:n_q]
     else:
         # "spread": round-robin across decks/topic_hints so the Qbank session covers all selected subjects!
-        buckets: dict[str, list[ExtractedCard]] = {}
+        raw_buckets: dict[str, list[ExtractedCard]] = {}
         for c in pool:
             b_key = c.deck_name or c.topic_hint or "default"
-            buckets.setdefault(b_key, []).append(c)
-        for b_list in buckets.values():
+            raw_buckets.setdefault(b_key, []).append(c)
+        buckets: dict[str, deque[ExtractedCard]] = {}
+        for bk, b_list in raw_buckets.items():
             rng.shuffle(b_list)
+            buckets[bk] = deque(b_list)
         b_keys = list(buckets.keys())
         rng.shuffle(b_keys)
         chosen_primary: list[ExtractedCard] = []
         while len(chosen_primary) < n_q and any(buckets.values()):
             for bk in b_keys:
                 if buckets[bk] and len(chosen_primary) < n_q:
-                    chosen_primary.append(buckets[bk].pop(0))
+                    chosen_primary.append(buckets[bk].popleft())
 
     # If user requested more questions than unique cards, cycle cleanly
     idx_cyc = 0

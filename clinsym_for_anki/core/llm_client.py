@@ -12,9 +12,13 @@ Google Gemini API Client for ClinSym for Anki (Zero external dependencies):
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import hashlib
 import json
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -22,6 +26,47 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 from .http_client import HttpConnectionError, HttpSession, redact_secrets
+
+
+def _strip_prefix(s: str, prefix: str) -> str:
+    return s[len(prefix) :] if s.startswith(prefix) else s
+
+
+def _api_key_fingerprint(key: str) -> str:
+    clean = str(key or "").strip()
+    if not clean:
+        return ""
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()[:16]
+
+
+def _parse_retry_after(resp: Any) -> float | None:
+    if resp is None or not hasattr(resp, "get_header"):
+        return None
+    raw = str(resp.get_header("retry-after", "") or "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+        if val > 0:
+            return max(0.01, min(30.0, val))
+        return None
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        if delta > 0:
+            return max(0.01, min(30.0, delta))
+    except Exception:
+        pass
+    return None
+
+
+_SHARED_CACHE_LOCK = threading.RLock()
+_SHARED_MODELS_CACHE: dict[str, tuple[float, bool, list[str], Optional[str]]] = {}
+_SHARED_THINKING_CACHE: dict[str, dict[str, bool]] = {}
 
 
 class LLMRequestCancelledError(RuntimeError):
@@ -224,7 +269,7 @@ _STEP1_HDR_LINE_RE = re.compile(
 
 
 def _humanize_bare_domain(domain: str) -> str:
-    d = str(domain or "").lower().removeprefix("www.").rstrip("/").strip()
+    d = _strip_prefix(str(domain or "").lower(), "www.").rstrip("/").strip()
     if not d:
         return ""
     if d in _MEDICAL_DOMAIN_LABELS:
@@ -264,12 +309,12 @@ def _extract_grounding_sources(candidate: dict[str, Any], raw_text: str = "") ->
         if url in by_url:
             continue
 
-        domain = str(web.get("domain") or "").strip().lower().removeprefix("www.").rstrip("/")
+        domain = _strip_prefix(str(web.get("domain") or "").strip().lower(), "www.").rstrip("/")
         if "vertexaisearch.cloud.google.com" in domain:
             domain = ""
         if not domain:
             try:
-                h = str(urlparse(url).hostname or "").strip().lower().removeprefix("www.")
+                h = _strip_prefix(str(urlparse(url).hostname or "").strip().lower(), "www.")
                 if h and "vertexaisearch.cloud.google.com" not in h:
                     domain = h
             except Exception:
@@ -278,10 +323,10 @@ def _extract_grounding_sources(candidate: dict[str, Any], raw_text: str = "") ->
         raw_title = " ".join(str(web.get("title") or "").split()).strip()
         title = re.sub(r"[\[\]]+", "", raw_title).strip()
         if not domain and title and re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", title.lower()):
-            domain = title.lower().removeprefix("www.")
+            domain = _strip_prefix(title.lower(), "www.")
         if not title or "vertexaisearch.cloud.google.com" in title.lower():
             title = _humanize_bare_domain(domain) or "Google Web Search"
-        elif domain and title.lower().removeprefix("www.").rstrip("/") == domain:
+        elif domain and _strip_prefix(title.lower(), "www.").rstrip("/") == domain:
             human = _humanize_bare_domain(domain)
             title = human or domain
 
@@ -422,8 +467,13 @@ class LLMClient:
 
     def invalidate_status_caches(self) -> None:
         with self._lock:
+            fp = _api_key_fingerprint(self.gemini_api_key)
             self._thinking_support_cache.clear()
             self._gemini_models_cache = (0.0, "", False, [], None)
+        if fp:
+            with _SHARED_CACHE_LOCK:
+                _SHARED_MODELS_CACHE.pop(fp, None)
+                _SHARED_THINKING_CACHE.pop(fp, None)
 
     def close(self) -> None:
         try:
@@ -471,9 +521,20 @@ class LLMClient:
         with self._lock:
             if g_id in self._thinking_support_cache:
                 return self._thinking_support_cache[g_id]
+            fp = _api_key_fingerprint(self.gemini_api_key)
+        if fp:
+            with _SHARED_CACHE_LOCK:
+                shared_t = _SHARED_THINKING_CACHE.get(fp)
+                if shared_t and g_id in shared_t:
+                    val = shared_t[g_id]
+                    with self._lock:
+                        self._thinking_support_cache[g_id] = val
+                    return val
         ver = _parse_gemini_version(g_id)
-        # Only Gemini 2.5+ models accept configurable thinkingConfig; 2.0-thinking rejects thinkingBudget
-        supported = ver >= 2.5
+        # Only Gemini 2.5+ models and unversioned *-latest aliases accept configurable thinkingConfig;
+        # 2.0-thinking / 1.5 / 1.0 reject thinkingBudget
+        is_modern_latest = g_id.endswith("-latest") and not any(old in g_id for old in ("1.0", "1.5", "2.0"))
+        supported = ver >= 2.5 or is_modern_latest
         with self._lock:
             self._thinking_support_cache[g_id] = supported
         return supported
@@ -484,9 +545,22 @@ class LLMClient:
             if not key:
                 return {"online": False, "models": [], "error": None}
             now = time.time()
+            fp = _api_key_fingerprint(key)
             c_ts, c_key, c_ok, c_models, c_err = self._gemini_models_cache
             if not force_refresh and c_key == key and (now - c_ts) < 120.0:
                 return {"online": c_ok, "models": list(c_models), "error": c_err}
+        if not force_refresh and fp:
+            with _SHARED_CACHE_LOCK:
+                shared_entry = _SHARED_MODELS_CACHE.get(fp)
+                if shared_entry is not None:
+                    s_ts, s_ok, s_models, s_err = shared_entry
+                    if (now - s_ts) < 120.0:
+                        with self._lock:
+                            self._gemini_models_cache = (s_ts, key, s_ok, list(s_models), s_err)
+                            shared_t = _SHARED_THINKING_CACHE.get(fp)
+                            if shared_t:
+                                self._thinking_support_cache.update(shared_t)
+                        return {"online": s_ok, "models": list(s_models), "error": s_err}
 
         discovered: list[str] = []
         thinking_updates: dict[str, bool] = {}
@@ -559,14 +633,23 @@ class LLMClient:
                 if dm not in ordered:
                     ordered.append(dm)
 
+            now_done = time.time()
             with self._lock:
                 self._thinking_support_cache.update(thinking_updates)
-                self._gemini_models_cache = (time.time(), key, True, ordered, None)
+                self._gemini_models_cache = (now_done, key, True, ordered, None)
+            if fp:
+                with _SHARED_CACHE_LOCK:
+                    _SHARED_MODELS_CACHE[fp] = (now_done, True, list(ordered), None)
+                    _SHARED_THINKING_CACHE.setdefault(fp, {}).update(thinking_updates)
             return {"online": True, "models": list(ordered), "error": None}
         except Exception as exc:
             err_s = self._redact(exc, key_override=key)
+            now_err = time.time()
             with self._lock:
-                self._gemini_models_cache = (time.time(), key, False, [], err_s)
+                self._gemini_models_cache = (now_err, key, False, [], err_s)
+            if fp:
+                with _SHARED_CACHE_LOCK:
+                    _SHARED_MODELS_CACHE[fp] = (now_err, False, [], err_s)
             return {"online": False, "models": [], "error": err_s}
 
     def check_status(self, timeout: float = 4.0, force_refresh: bool = False) -> dict[str, Any]:
@@ -627,7 +710,6 @@ class LLMClient:
         timeout: float = 120.0,
         stop_event: threading.Event | None = None,
     ) -> list[list[float]]:
-        _ = model
         self._check_stop(stop_event)
         if not texts:
             return []
@@ -636,17 +718,18 @@ class LLMClient:
             raise RuntimeError("Missing Google Gemini API key for semantic indexing.")
         all_vectors: list[list[float]] = []
         total = len(texts)
-        emb_models = ("gemini-embedding-001", "text-embedding-004")
-        chosen = emb_models[0]
+        chosen = strip_gemini_prefix(model) or "gemini-embedding-001"
+        expected_dim = 768
         auth_headers = {"x-goog-api-key": key}
         t_val = max(3.0, float(timeout))
         overall_deadline = time.monotonic() + t_val
+        max_attempts = 4
 
         for start in range(0, total, batch_size):
             self._check_stop(stop_event)
             batch = texts[start : start + batch_size]
             resp = None
-            for attempt in range(3):
+            for attempt in range(max_attempts):
                 self._check_stop(stop_event)
                 rem = overall_deadline - time.monotonic()
                 if rem <= 1.0:
@@ -656,8 +739,8 @@ class LLMClient:
                         "model": f"models/{chosen}",
                         "content": {"parts": [{"text": t[:6000]}]},
                         **(
-                            {"outputDimensionality": 768}
-                            if chosen == emb_models[0]
+                            {"outputDimensionality": expected_dim}
+                            if chosen == "gemini-embedding-001"
                             else {}
                         ),
                     }
@@ -680,18 +763,24 @@ class LLMClient:
                     )
                 except HttpConnectionError as exc:
                     self._check_stop(stop_event)
+                    if getattr(self._session, "_closed", False):
+                        raise HttpConnectionError(self._redact(exc, key_override=key)) from exc
+                    if attempt < max_attempts - 1:
+                        delay = 0.5 * (2**attempt) + random.uniform(0.0, 0.25)
+                        rem_after = overall_deadline - time.monotonic()
+                        if rem_after > delay + 1.5:
+                            self._sleep_interruptible(delay, stop_event)
+                            continue
                     raise HttpConnectionError(self._redact(exc, key_override=key)) from exc
                 except Exception as exc:
                     self._check_stop(stop_event)
                     raise RuntimeError(self._redact(exc, key_override=key)) from exc
 
-                if resp.status_code == 404 and chosen == emb_models[0]:
-                    chosen = emb_models[1]
-                    continue
-                if resp.status_code in (429, 503) and attempt < 2:
-                    delay = 0.8 * (2**attempt)
+                if resp.status_code in (429, 500, 503, 504) and attempt < max_attempts - 1:
+                    retry_after = _parse_retry_after(resp)
+                    delay = retry_after if retry_after is not None else (0.5 * (2**attempt) + random.uniform(0.0, 0.25))
                     rem_after = overall_deadline - time.monotonic()
-                    if rem_after > delay + 1.5:
+                    if rem_after > delay + 1.0:
                         self._sleep_interruptible(delay, stop_event)
                         continue
                 break
@@ -705,16 +794,20 @@ class LLMClient:
                 data = resp.json()
             except Exception as exc:
                 raise RuntimeError(self._redact(f"Invalid JSON from Gemini Embeddings: {exc}", key_override=key)) from exc
+            if not isinstance(data, dict):
+                raise RuntimeError("Invalid JSON root from Gemini Embeddings.")
 
             embs = data.get("embeddings") or []
             if len(embs) != len(batch):
                 raise RuntimeError("Gemini Embeddings returned an unexpected vector count.")
             for emb_obj in embs:
+                if not isinstance(emb_obj, dict):
+                    raise RuntimeError("Gemini Embeddings returned an invalid vector entry.")
                 vals = [float(x) for x in (emb_obj.get("values") or [])]
-                if len(vals) > 768:
-                    vals = vals[:768]
-                elif len(vals) < 768:
-                    vals.extend([0.0] * (768 - len(vals)))
+                if len(vals) != expected_dim:
+                    raise RuntimeError(
+                        f"Gemini Embeddings returned unexpected vector dimension {len(vals)} (expected {expected_dim})."
+                    )
                 all_vectors.append(vals)
             if progress_callback:
                 progress_callback(min(start + len(batch), total), total)
@@ -724,6 +817,12 @@ class LLMClient:
         """Select the fastest available Gemini Flash-Lite multimodal model for thumbnail vision reranking."""
         with self._lock:
             cached_models = list(self._gemini_models_cache[3])
+            fp = _api_key_fingerprint(self.gemini_api_key)
+        if not cached_models and fp:
+            with _SHARED_CACHE_LOCK:
+                shared_entry = _SHARED_MODELS_CACHE.get(fp)
+                if shared_entry is not None and shared_entry[1] and shared_entry[2]:
+                    cached_models = list(shared_entry[2])
         if cached_models:
             for pref in ("gemini::gemini-2.5-flash-lite", "gemini::gemini-flash-lite-latest", "gemini::gemini-2.0-flash-lite"):
                 if pref in cached_models:
@@ -735,7 +834,7 @@ class LLMClient:
                 if "flash" in m.lower():
                     return m
         clean_active = strip_gemini_prefix(active_model)
-        if clean_active:
+        if clean_active and "flash-lite" in clean_active.lower():
             return f"gemini::{clean_active}"
         return "gemini::gemini-2.5-flash-lite"
 

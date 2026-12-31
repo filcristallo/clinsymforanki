@@ -27,6 +27,7 @@ import unicodedata
 
 from .document_parser import ParsedDocument, ParsingCancelledError, compute_bytes_hash, parse_document
 from .llm_client import LLMClient, LLMRequestCancelledError
+from .logging_utils import log_exception
 from .storage import (
     RAG_CACHE_DIR,
     atomic_write_bytes,
@@ -34,6 +35,14 @@ from .storage import (
     format_bytes_human,
     get_directory_size_bytes,
 )
+
+
+def _path_is_relative_to(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
 
 
 _DOC_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
@@ -490,8 +499,8 @@ class LocalRAGEngine:
                 return qv
         except (ParsingCancelledError, LLMRequestCancelledError):
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            log_exception("rag_engine._embed_query", exc)
         return None
 
     @staticmethod
@@ -499,8 +508,10 @@ class LocalRAGEngine:
         low = str(model_name or "").strip().lower()
         if not low or low == "bm25_only":
             return "bm25"
-        if low.startswith("gemini::") or "gemini-embedding" in low or "text-embedding-004" in low:
-            return "gemini"
+        if "text-embedding-004" in low:
+            return "text-embedding-004"
+        if low.startswith("gemini::") or "gemini-embedding" in low:
+            return "gemini-embedding-001"
         return "other"
 
     @staticmethod
@@ -514,7 +525,7 @@ class LocalRAGEngine:
         clean = self._validate_doc_hash(doc_hash)
         folder = (self.cache_dir / f"{self.CACHE_VERSION}_{clean[:24]}").resolve()
         base = self.cache_dir.resolve()
-        if not folder.is_relative_to(base) or folder == base:
+        if not _path_is_relative_to(folder, base) or folder == base:
             raise ValueError("Percorso documento fuori dalla directory di cache consentita.")
         return folder
 
@@ -647,8 +658,8 @@ class LocalRAGEngine:
                                     meta = meta_up
                     except (ParsingCancelledError, LLMRequestCancelledError):
                         raise
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log_exception("rag_engine.index_file.upgrade_embeddings", exc)
                 if status_callback:
                     status_callback(1.0, f"Documento già indicizzato in cache: {filename}")
                 return meta
@@ -709,8 +720,9 @@ class LocalRAGEngine:
                     embeddings = []
             except (ParsingCancelledError, LLMRequestCancelledError):
                 raise
-            except Exception:
+            except Exception as exc:
                 _check_stop()
+                log_exception("rag_engine.index_file.embed_fallback_bm25", exc)
                 embeddings = []
                 used_embed_model = "bm25_only"
 

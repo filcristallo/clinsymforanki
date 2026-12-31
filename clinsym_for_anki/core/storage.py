@@ -19,6 +19,7 @@ import time
 from typing import Any
 
 from .i18n import normalize_lang, normalize_question_lang
+from .logging_utils import log_exception
 
 
 ADDON_ROOT = Path(__file__).resolve().parent.parent
@@ -266,8 +267,8 @@ def load_settings() -> dict[str, Any]:
                 data = json.loads(cfg_json.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     merged.update(data)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_exception("storage.load_settings.config_json", exc)
 
         am, pkg = _get_anki_addon_manager()
         if am is not None and pkg:
@@ -275,16 +276,23 @@ def load_settings() -> dict[str, Any]:
                 anki_cfg = am.getConfig(pkg)
                 if isinstance(anki_cfg, dict):
                     merged.update(_migrate_legacy_keys(anki_cfg))
-            except Exception:
-                pass
+            except Exception as exc:
+                log_exception("storage.load_settings.anki_config", exc)
 
         if SETTINGS_FILE.is_file():
             try:
                 uf_cfg = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 if isinstance(uf_cfg, dict):
                     merged.update(_migrate_legacy_keys(uf_cfg))
-            except Exception:
-                pass
+                else:
+                    raise ValueError(f"Expected dict in settings.json, got {type(uf_cfg).__name__}")
+            except Exception as exc:
+                try:
+                    bak_path = SETTINGS_FILE.with_name(f"{SETTINGS_FILE.name}.corrupt.bak")
+                    atomic_write_bytes(bak_path, SETTINGS_FILE.read_bytes(), mode=0o600)
+                except OSError:
+                    pass
+                log_exception("storage.load_settings.settings_file", exc)
 
         return _sanitize_settings(merged)
 
@@ -307,8 +315,8 @@ def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
                 meta_safe = dict(clean)
                 meta_safe["gemini_api_key"] = ""
                 am.writeConfig(pkg, meta_safe)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_exception("storage.save_settings.anki_write_config", exc)
         return clean
 
 

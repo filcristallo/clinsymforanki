@@ -28,6 +28,14 @@ TEXT_SCAN_SUFFIXES = {".py", ".json", ".md", ".txt", ".js", ".css", ".html", ".s
 _GEMINI_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b")
 
 
+def _path_is_relative_to(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
+
+
 def build_package() -> Path:
     if not ADDON_DIR.is_dir():
         raise FileNotFoundError(f"Add-on directory not found: {ADDON_DIR}")
@@ -51,7 +59,7 @@ def build_package() -> Path:
                 if path.is_dir():
                     continue
                 resolved = path.resolve()
-                if not resolved.is_relative_to(addon_root_resolved):
+                if not _path_is_relative_to(resolved, addon_root_resolved):
                     raise RuntimeError(f"Path escapes add-on directory: {path}")
                 rel = path.relative_to(ADDON_DIR)
                 if any(part in EXCLUDE_DIRS or part.startswith(".") for part in rel.parts):

@@ -109,6 +109,9 @@ class QBankSession:
         self.current_index = int(current_index)
         self.completed = bool(completed)
         self._pool_persisted_id: str | None = None
+        self._pool_cards_cache: list[ExtractedCard] | None = None
+        self._pool_cards_cache_sig: tuple[int, int] | None = None
+        self._pool_stats_cache: dict[bool, tuple[int, int, dict[str, Any]]] = {}
 
     @classmethod
     def create_from_cards(
@@ -149,26 +152,71 @@ class QBankSession:
         )
 
     def get_pool_extracted_cards(self) -> list[ExtractedCard]:
-        return [ExtractedCard.from_dict(d) for d in self.pool_cards]
+        sig = (id(self.pool_cards), len(self.pool_cards))
+        if self._pool_cards_cache is None or self._pool_cards_cache_sig != sig:
+            self._pool_cards_cache = [ExtractedCard.from_dict(d) for d in self.pool_cards]
+            self._pool_cards_cache_sig = sig
+            self._pool_stats_cache.clear()
+        return self._pool_cards_cache
 
     def get_pool_stats(self) -> dict[str, int]:
         cards = self.get_pool_extracted_cards()
-        f_mode = str(self.quiz_params.get("card_filter", "all"))
+        f_mode = str(self.quiz_params.get("card_filter", "all") or "all").lower()
         excl_susp = bool(self.quiz_params.get("exclude_suspended", True))
-        suspended_count = sum(1 for c in cards if is_card_suspended(c))
-        base_cards = [c for c in cards if not is_card_suspended(c)] if excl_susp else list(cards)
-        matching = filter_extracted_cards(cards, f_mode, exclude_suspended=excl_susp)
+        if f_mode == "unsuspended":
+            excl_susp = True
+            f_mode = "all"
+        sig = (id(self.pool_cards), len(self.pool_cards))
+        cached_entry = self._pool_stats_cache.get(excl_susp)
+        if cached_entry is not None and cached_entry[0] == sig[0] and cached_entry[1] == sig[1]:
+            base = cached_entry[2]
+        else:
+            suspended_count = 0
+            all_nids: list[int] = []
+            lapsed_nids: list[int] = []
+            new_learning_nids: list[int] = []
+            mature_nids: list[int] = []
+            for c in cards:
+                is_s = is_card_suspended(c)
+                if is_s:
+                    suspended_count += 1
+                    if excl_susp:
+                        continue
+                all_nids.append(c.nid)
+                if c.lapses > 0 or any("da_ripassare" in t.lower() or "leech" in t.lower() for t in c.tags):
+                    lapsed_nids.append(c.nid)
+                if c.card_state in ("new", "learning"):
+                    new_learning_nids.append(c.nid)
+                if c.card_state in ("mature", "young"):
+                    mature_nids.append(c.nid)
+            base = {
+                "total_raw": len(cards),
+                "suspended_count": suspended_count,
+                "total": len(all_nids),
+                "lapsed": len(lapsed_nids),
+                "new_learning": len(new_learning_nids),
+                "mature": len(mature_nids),
+                "nids_by_mode": {
+                    "all": all_nids,
+                    "lapsed": lapsed_nids,
+                    "new_learning": new_learning_nids,
+                    "mature": mature_nids,
+                },
+            }
+            self._pool_stats_cache[excl_susp] = (sig[0], sig[1], base)
+
+        matching_nids = base["nids_by_mode"].get(f_mode, base["nids_by_mode"]["all"])
         used_set = set(self.used_nids)
-        remaining = sum(1 for c in matching if c.nid not in used_set)
+        remaining = sum(1 for nid in matching_nids if nid not in used_set)
         return {
-            "total_raw": len(cards),
-            "suspended_count": suspended_count,
-            "total": len(base_cards),
-            "matching": len(matching),
+            "total_raw": base["total_raw"],
+            "suspended_count": base["suspended_count"],
+            "total": base["total"],
+            "matching": len(matching_nids),
             "remaining": remaining,
-            "lapsed": len(filter_extracted_cards(cards, "lapsed", exclude_suspended=excl_susp)),
-            "new_learning": len(filter_extracted_cards(cards, "new_learning", exclude_suspended=excl_susp)),
-            "mature": len(filter_extracted_cards(cards, "mature", exclude_suspended=excl_susp)),
+            "lapsed": base["lapsed"],
+            "new_learning": base["new_learning"],
+            "mature": base["mature"],
         }
 
     def update_quiz_params(self, patch: dict[str, Any]) -> None:

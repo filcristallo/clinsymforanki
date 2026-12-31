@@ -331,8 +331,12 @@ class SourcesDialog(QDialog):
             row_l.setContentsMargins(6, 5, 6, 5)
             row_l.setSpacing(8)
 
+            raw_fn = str(d.get("filename") or "Document")
             chk = QCheckBox()
             chk.setChecked(dh in clean_active)
+            chk.setAccessibleName(
+                f"{tr(self.lang, it='Attiva documento', en='Enable document', es='Activar documento', fr='Activer le document', de='Dokument aktivieren')}: {raw_fn}"
+            )
             chk.toggled.connect(lambda checked, h=dh: self._on_doc_toggled(h, checked))
             row_l.addWidget(chk)
 
@@ -371,23 +375,23 @@ class SourcesDialog(QDialog):
 
             btn_h = self._ctrl_h
             if ch_cnt > 0:
-                btn_ch = QPushButton(
-                    qt_text(
-                        tr(
-                            self.lang,
-                            it=f"Capitoli ({ch_cnt})",
-                            en=f"Chapters ({ch_cnt})",
-                            es=f"Capítulos ({ch_cnt})",
-                            fr=f"Chapitres ({ch_cnt})",
-                            de=f"Kapitel ({ch_cnt})",
-                        )
-                    )
+                ch_lbl = tr(
+                    self.lang,
+                    it=f"Capitoli ({ch_cnt})",
+                    en=f"Chapters ({ch_cnt})",
+                    es=f"Capítulos ({ch_cnt})",
+                    fr=f"Chapitres ({ch_cnt})",
+                    de=f"Kapitel ({ch_cnt})",
                 )
+                btn_ch = QPushButton(qt_text(ch_lbl))
+                btn_ch.setAccessibleName(f"{ch_lbl}: {raw_fn}")
                 btn_ch.setMinimumHeight(btn_h)
                 btn_ch.clicked.connect(lambda _c=False, doc=d: self._show_chapters(doc))
                 row_l.addWidget(btn_ch)
 
-            btn_del = QPushButton(qt_text(tr(self.lang, it="Elimina", en="Delete", es="Eliminar", fr="Supprimer", de="Löschen")))
+            del_lbl = tr(self.lang, it="Elimina", en="Delete", es="Eliminar", fr="Supprimer", de="Löschen")
+            btn_del = QPushButton(qt_text(del_lbl))
+            btn_del.setAccessibleName(f"{del_lbl}: {raw_fn}")
             btn_del.setMinimumHeight(btn_h)
             btn_del.setProperty("danger", "true")
             btn_del.clicked.connect(lambda _c=False, h=dh, fn=str(d.get("filename") or ""): self._delete_doc(h, fn))

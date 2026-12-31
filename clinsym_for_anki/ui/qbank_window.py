@@ -41,6 +41,7 @@ from ..core.llm_client import (
     format_model_display_name,
     strip_gemini_prefix,
 )
+from ..core.logging_utils import log_exception
 from ..core.open_access_media import media_to_data_uri
 from ..core.patient_svg import render_patient_svg
 from ..core.session_manager import QBankSession
@@ -1167,7 +1168,9 @@ class ClinSymQBankWindow(QMainWindow):
             return None
         try:
             return self._handle_bridge_cmd(cmd)
-        except Exception:
+        except Exception as exc:
+            action_name = str(cmd or "").split("::", 1)[0]
+            log_exception(f"qbank_window._on_bridge_cmd({action_name})", exc)
             return None
 
     def _handle_bridge_cmd(self, cmd: str) -> Any:

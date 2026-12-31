@@ -209,6 +209,10 @@ class SettingsDialog(QDialog):
         if label_text:
             lbl = QLabel(label_text)
             lbl.setMinimumHeight(min(h, self._chk_h))
+            try:
+                lbl.setBuddy(widget)
+            except Exception:
+                pass
             grid.addWidget(lbl, row, 0)
             grid.addWidget(widget, row, 1)
         else:
@@ -231,6 +235,16 @@ class SettingsDialog(QDialog):
         row_gm = QHBoxLayout()
         row_gm.setSpacing(8)
         self.inp_gemini_key = QLineEdit(str(self.settings.get("gemini_api_key", "")))
+        self.inp_gemini_key.setAccessibleName(
+            tr(
+                self.lang,
+                it="Chiave API Google Gemini",
+                en="Google Gemini API key",
+                es="Clave API de Google Gemini",
+                fr="Clé API Google Gemini",
+                de="Google Gemini API-Schlüssel",
+            )
+        )
         self.inp_gemini_key.setPlaceholderText(
             tr(
                 self.lang,

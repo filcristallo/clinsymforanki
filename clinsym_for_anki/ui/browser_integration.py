@@ -24,6 +24,7 @@ from aqt.utils import openLink, showWarning  # type: ignore
 
 from ..core.card_extractor import extract_cards_from_anki_collection
 from ..core.i18n import normalize_lang, tr
+from ..core.logging_utils import log_exception
 from ..core.storage import load_settings
 from . import SERVICES
 from .history_dialog import open_history_dialog
@@ -42,6 +43,8 @@ from .theme import (
 _HOOKS_REGISTERED = False
 _BROWSER_BTNS: list[Any] = []
 _BROWSER_MENU_ACTIONS: list[tuple[Any, ...]] = []
+MAX_BROWSER_SELECTION_CARDS = 2000
+MAX_SIDEBAR_CARDS = 500
 
 
 def _format_native_shortcut(shortcut_str: str) -> str:
@@ -55,9 +58,12 @@ def _format_native_shortcut(shortcut_str: str) -> str:
         return shortcut_str
 
 
-def _extract_browser_selection(browser: Any) -> list[Any]:
+def _extract_browser_selection_with_info(
+    browser: Any,
+    max_cards: int = MAX_BROWSER_SELECTION_CARDS,
+) -> tuple[list[Any], int, int]:
     if mw is None or mw.col is None or browser is None:
-        return []
+        return [], 0, max_cards
     cids: list[int] = []
     nids: list[int] = []
     try:
@@ -69,15 +75,27 @@ def _extract_browser_selection(browser: Any) -> list[Any]:
             nids = list(browser.selectedNotes() or [])
         except Exception:
             nids = []
-    return extract_cards_from_anki_collection(mw.col, card_ids=cids, note_ids=nids, deduplicate_notes=True)
+    cap = max(1, int(max_cards))
+    total_selected = len(cids) if cids else len(nids)
+    if cids and len(cids) > cap:
+        cids = cids[:cap]
+    elif nids and len(nids) > cap:
+        nids = nids[:cap]
+    cards = extract_cards_from_anki_collection(mw.col, card_ids=cids, note_ids=nids, deduplicate_notes=True)
+    return cards, total_selected, cap
+
+
+def _extract_browser_selection(browser: Any) -> list[Any]:
+    cards, _total, _cap = _extract_browser_selection_with_info(browser)
+    return cards
 
 
 def _trigger_from_browser(browser: Any, auto_generate_first: bool = False) -> None:
     if browser is None:
         return
-    cards = _extract_browser_selection(browser)
+    cards, total_selected, cap_used = _extract_browser_selection_with_info(browser)
+    ui_lang = normalize_lang(load_settings().get("ui_language", "it"))
     if not cards:
-        ui_lang = normalize_lang(load_settings().get("ui_language", "it"))
         showWarning(
             tr(
                 ui_lang,
@@ -91,6 +109,19 @@ def _trigger_from_browser(browser: Any, auto_generate_first: bool = False) -> No
             parent=browser,
         )
         return
+    if total_selected > cap_used:
+        showWarning(
+            tr(
+                ui_lang,
+                it=f"Hai selezionato {total_selected} elementi: per mantenere Anki reattivo, ClinSym ha caricato i primi {cap_used}.",
+                en=f"You selected {total_selected} items: to keep Anki responsive, ClinSym loaded the first {cap_used}.",
+                es=f"Has seleccionado {total_selected} elementos: para mantener Anki ágil, ClinSym cargó los primeros {cap_used}.",
+                fr=f"Vous avez sélectionné {total_selected} éléments : pour garder Anki réactif, ClinSym a chargé les {cap_used} premiers.",
+                de=f"Du hast {total_selected} Einträge ausgewählt: Damit Anki flüssig bleibt, hat ClinSym die ersten {cap_used} geladen.",
+            ),
+            title="ClinSym",
+            parent=browser,
+        )
     launch_session_from_cards(cards, auto_generate_first=auto_generate_first, parent=browser)
 
 
@@ -154,8 +185,8 @@ def _inject_browser_toolbar_button(browser: Any) -> None:
             _BROWSER_BTNS.append(weakref.ref(btn))
         except TypeError:
             pass
-    except Exception:
-        pass
+    except Exception as exc:
+        log_exception("browser_integration._inject_browser_toolbar_button", exc)
 
 
 def on_browser_menus_did_init(browser: Any) -> None:
@@ -267,8 +298,8 @@ def on_browser_menus_did_init(browser: Any) -> None:
             )
         except TypeError:
             pass
-    except Exception:
-        pass
+    except Exception as exc:
+        log_exception("browser_integration.on_browser_menus_did_init", exc)
 
     _inject_browser_toolbar_button(browser)
 
@@ -315,8 +346,8 @@ def on_browser_will_show_context_menu(browser: Any, menu: QMenu) -> None:
             )
         )
         act_quick.triggered.connect(lambda _chk=False, ref=b_ref: _trigger_from_browser(ref(), auto_generate_first=True))
-    except Exception:
-        pass
+    except Exception as exc:
+        log_exception("browser_integration.on_browser_will_show_context_menu", exc)
 
 
 def _resolve_sidebar_search(item: Any) -> tuple[str, str]:
@@ -367,6 +398,38 @@ def _resolve_sidebar_search(item: Any) -> tuple[str, str]:
     return "", ""
 
 
+def _collect_sidebar_cards(
+    col: Any,
+    search_term: str,
+    settings: dict[str, Any],
+    max_cards: int = MAX_SIDEBAR_CARDS,
+) -> tuple[list[Any], int, int]:
+    """
+    Collect cards for a Browser sidebar deck/tag query:
+    - Applies `-is:suspended` BEFORE capping when `exclude_suspended` is enabled (falling back to
+      the full query only if 0 active cards exist so the user can still inspect suspended cards).
+    - Uses evenly spaced stratified sampling when results exceed `max_cards`.
+    Returns `(extracted_cards, total_matching_cids, sampled_cids_count)`.
+    """
+    excl_susp = bool((settings or {}).get("exclude_suspended", True))
+    cids: list[int] = []
+    if excl_susp:
+        cids = list(col.find_cards(f"({search_term}) -is:suspended"))
+        if not cids:
+            cids = list(col.find_cards(search_term))
+    else:
+        cids = list(col.find_cards(search_term))
+
+    total_matching = len(cids)
+    cap = max(1, int(max_cards))
+    if total_matching > cap:
+        sampled_cids = [cids[int(i * total_matching / cap)] for i in range(cap)]
+    else:
+        sampled_cids = cids
+    cards = extract_cards_from_anki_collection(col, card_ids=sampled_cids, deduplicate_notes=True)
+    return cards, total_matching, len(sampled_cids)
+
+
 def on_browser_sidebar_context_menu(sidebar: Any, menu: QMenu, item: Any, _index: Any) -> None:
     """Right-click a Deck or Tag in the Browser sidebar to launch ClinSym on that topic."""
     try:
@@ -383,10 +446,25 @@ def on_browser_sidebar_context_menu(sidebar: Any, menu: QMenu, item: Any, _index
         def _launch_from_sidebar() -> None:
             parent_w = b_ref() or mw
             try:
-                cids = list(mw.col.find_cards(search_term))
-                cards = extract_cards_from_anki_collection(mw.col, card_ids=cids[:500], deduplicate_notes=True)
+                cfg = load_settings()
+                cur_lang = normalize_lang(cfg.get("ui_language", ui_lang))
+                cards, total_matching, sampled_count = _collect_sidebar_cards(mw.col, search_term, cfg)
+                if total_matching > sampled_count:
+                    showWarning(
+                        tr(
+                            cur_lang,
+                            it=f"«{title_hint}» contiene {total_matching} carte idonee: ClinSym ne ha campionate {sampled_count} in modo distribuito.",
+                            en=f"«{title_hint}» contains {total_matching} eligible cards: ClinSym sampled {sampled_count} evenly across the set.",
+                            es=f"«{title_hint}» contiene {total_matching} tarjetas elegibles: ClinSym muestreó {sampled_count} de forma distribuida.",
+                            fr=f"« {title_hint} » contient {total_matching} cartes éligibles : ClinSym en a échantillonné {sampled_count} de manière répartie.",
+                            de=f"«{title_hint}» enthält {total_matching} passende Karten: ClinSym hat {sampled_count} gleichmäßig verteilt ausgewählt.",
+                        ),
+                        title="ClinSym",
+                        parent=parent_w,
+                    )
                 launch_session_from_cards(cards, default_title=title_hint, parent=parent_w)
             except Exception as exc:
+                log_exception("browser_integration._launch_from_sidebar", exc)
                 showWarning(
                     tr(
                         ui_lang,
@@ -417,8 +495,8 @@ def on_browser_sidebar_context_menu(sidebar: Any, menu: QMenu, item: Any, _index
         if icon is not None:
             act.setIcon(icon)
         act.triggered.connect(lambda _chk=False: _launch_from_sidebar())
-    except Exception:
-        pass
+    except Exception as exc:
+        log_exception("browser_integration.on_browser_sidebar_context_menu", exc)
 
 
 def refresh_browser_buttons() -> None:
@@ -446,8 +524,8 @@ def refresh_browser_buttons() -> None:
                 btn.setToolTip(tip)
                 btn.setVisible(show_btn)
                 alive.append(ref)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_exception("browser_integration.refresh_browser_buttons.btn", exc)
     _BROWSER_BTNS[:] = alive
 
     alive_menus: list[tuple[Any, ...]] = []
@@ -462,8 +540,8 @@ def refresh_browser_buttons() -> None:
                 a_src.setText(qt_text(tr(ui_lang, it="Fonti Cliniche Locali (RAG)...", en="Local Clinical Documents (RAG)...", es="Documentos clínicos locales (RAG)...", fr="Documents cliniques locaux (RAG)...", de="Lokale klinische Dokumente (RAG)...")))
                 a_cfg.setText(qt_text(tr(ui_lang, it="Impostazioni ClinSym...", en="ClinSym Settings...", es="Ajustes de ClinSym...", fr="Paramètres ClinSym...", de="ClinSym-Einstellungen...")))
                 alive_menus.append(refs)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_exception("browser_integration.refresh_browser_buttons.menu", exc)
     _BROWSER_MENU_ACTIONS[:] = alive_menus
 
 
@@ -541,8 +619,8 @@ def setup_tools_menu() -> None:
         mw._clinsym_tools_menu_added = True
         mw._clinsym_tools_menu = cs_sub
         mw._clinsym_tools_actions = (act_browse, act_hist, act_src, act_cfg, act_sup)
-    except Exception:
-        pass
+    except Exception as exc:
+        log_exception("browser_integration.setup_tools_menu", exc)
 
 
 def refresh_tools_menu_language() -> None:
@@ -571,8 +649,8 @@ def refresh_tools_menu_language() -> None:
                 )
             )
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        log_exception("browser_integration.refresh_tools_menu_language", exc)
 
 
 def register_hooks() -> None:
