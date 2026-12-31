@@ -81,6 +81,27 @@ def _safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
+def _format_previous_stems(slots: list[Any], exclude_idx: int) -> list[str]:
+    stems: list[str] = []
+    for s in slots:
+        if s.index == exclude_idx or s.status != "ready" or not isinstance(s.question, dict):
+            continue
+        stem_title = str(s.question.get("titolo_catalogo") or "").strip()
+        paz_prev = s.question.get("paziente") if isinstance(s.question.get("paziente"), dict) else {}
+        p_init = str(paz_prev.get("iniziali") or "").strip()
+        p_eta = paz_prev.get("eta")
+        p_eta_str = f"{p_eta}y" if p_eta is not None and str(p_eta).strip() != "" else ""
+        p_sex = str(paz_prev.get("sesso") or "").strip()
+        demo_parts = [part for part in (p_init, p_eta_str, p_sex) if part]
+        if stem_title and demo_parts:
+            stems.append(f"{stem_title} [patient: {', '.join(demo_parts)}]")
+        elif stem_title:
+            stems.append(stem_title)
+        elif demo_parts:
+            stems.append(f"[patient: {', '.join(demo_parts)}]")
+    return stems
+
+
 _SAFE_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
 _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
@@ -1052,11 +1073,7 @@ class ClinSymQBankWindow(QMainWindow):
 
         worker: _SingleQuestionWorker | None = None
         try:
-            prev_stems = [
-                str(s.question.get("titolo_catalogo") or "")
-                for s in self.session.slots
-                if s.index != idx and s.status == "ready" and isinstance(s.question, dict)
-            ]
+            prev_stems = _format_previous_stems(self.session.slots, exclude_idx=idx)
             worker = _SingleQuestionWorker(
                 req_id=req_id,
                 slot_index=idx,

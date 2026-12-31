@@ -1133,8 +1133,11 @@ def generate_ssm_question_from_cards(
 
     avoid_note = ""
     if previous_stems:
-        prev_txt = "\n".join(f"- {_truncate_sentence_safe(s, 140)}" for s in previous_stems[-6:])
-        avoid_note = f"\nAVOID repeating scenarios already generated in this session:\n{prev_txt}\n"
+        prev_txt = "\n".join(f"- {_truncate_sentence_safe(s, 160)}" for s in previous_stems[-6:])
+        avoid_note = (
+            "\nAVOID repeating scenarios, patient initials, ages, or identical demographic/vital profiles "
+            f"already generated in this session:\n{prev_txt}\n"
+        )
 
     cards_prompt = _format_cards_for_prompt(cards)
     ext_sources_prompt = _format_external_sources_for_prompt(rag_chunks, web_brief, web_sources)
@@ -1149,13 +1152,42 @@ def generate_ssm_question_from_cards(
         else ""
     )
 
-    ex_init = tr(q_lang, it="Sig. G. M.", en="Mr. G. M.", es="Sr. G. M.", fr="M. G. M.", de="Hr. G. M.")
-    ex_dept = tr(q_lang, it="Ambulatorio di Cardiologia / Pronto Soccorso", en="Outpatient Clinic / Emergency Department", es="Consulta Externa / Urgencias", fr="Consultation / Urgences", de="Ambulanz / Notaufnahme")
+    ex_init = tr(
+        q_lang,
+        it="Titolo appropriato (Sig./Sig.ra/Bambino/a) + 2 iniziali casuali diverse a ogni caso",
+        en="Appropriate title (Mr./Ms./Child) + 2 random initials varying each case",
+        es="Tratamiento adecuado (Sr./Sra./Niño/a) + 2 iniciales aleatorias distintas cada caso",
+        fr="Civilité appropriée (M./Mme/Enfant) + 2 initiales aléatoires différentes à chaque cas",
+        de="Passende Anrede (Hr./Fr./Kind) + 2 zufällige Initialen, bei jedem Fall variierend",
+    )
+    ex_dept = tr(
+        q_lang,
+        it="Contesto clinico appropriato (es. Ambulatorio, Pronto Soccorso, Reparto di degenza, Terapia Intensiva)",
+        en="Appropriate clinical setting (e.g. Outpatient Clinic, Emergency Department, Inpatient Ward, ICU)",
+        es="Entorno clínico adecuado (p. ej. Consulta Externa, Urgencias, Planta, UCI)",
+        fr="Contexte clinique approprié (ex. Consultation, Urgences, Service d'hospitalisation, Réanimation)",
+        de="Passendes klinisches Setting (z. B. Ambulanz, Notaufnahme, Station, Intensivstation)",
+    )
+    ex_triage = tr(
+        q_lang,
+        it="Bianco | Verde | Giallo | Arancione | Rosso",
+        en="White | Green | Yellow | Orange | Red",
+        es="Blanco | Verde | Amarillo | Naranja | Rojo",
+        fr="Blanc | Vert | Jaune | Orange | Rouge",
+        de="Weiß | Grün | Gelb | Orange | Rot",
+    )
     ex_post = tr(q_lang, it="Seduto | In piedi | Semiseduto | Supino | Carrozzina", en="Seated | Standing | Semi-Fowler | Supine | Wheelchair", es="Sentado | De pie | Semisentado | Supino | Silla de ruedas", fr="Assis | Debout | Demi-assis | Décubitus dorsal | Fauteuil roulant", de="Sitzend | Stehend | Halbsitzend | Rückenlage | Rollstuhl")
     ex_consc = tr(q_lang, it="Vigile e orientato | Sonnolento | Confuso | Soporoso", en="Alert and oriented | Drowsy | Confused | Obtunded", es="Vigil y orientado | Somnoliento | Confuso | Estuporoso", fr="Vigilant et orienté | Somnolent | Confus | Obnubilé", de="Wach und orientiert | Schläfrig | Verwirrt | Somnolent")
     ex_skin = tr(q_lang, it="Roseo | Pallido | Itterico | Cianotico", en="Normal | Pale | Jaundiced | Cyanotic", es="Normal | Pálido | Ictérico | Cianótico", fr="Normal | Pâle | Ictérique | Cyanotique", de="Normal | Blass | Ikterisch | Zyanotisch")
     ex_pulse = tr(q_lang, it="Regolare | Irregolare", en="Regular | Irregular", es="Regular | Irregular", fr="Régulier | Irrégulier", de="Regelmäßig | Unregelmäßig")
-    ex_o2 = tr(q_lang, it="aria ambiente | occhialini 4 L/min", en="room air | nasal cannula 4 L/min", es="aire ambiente | gafas nasales 4 L/min", fr="air ambiant | lunettes O₂ 4 L/min", de="Raumluft | Nasenbrille 4 L/min")
+    ex_o2 = tr(
+        q_lang,
+        it="aria ambiente | O₂ supplementare con dispositivo e flusso/FiO₂ coerenti col caso",
+        en="room air | supplemental O₂ with case-appropriate device and flow/FiO₂",
+        es="aire ambiente | O₂ suplementario con dispositivo y flujo/FiO₂ acordes al caso",
+        fr="air ambiant | O₂ supplémentaire avec dispositif et débit/FiO₂ adaptés au cas",
+        de="Raumluft | O₂-Gabe mit fallgerechtem System und Fluss/FiO₂",
+    )
 
     system_prompt = (
         "You are a Senior Professor of Clinical Medicine authoring high-fidelity board-style clinical MCQs (AMBOSS / SSM level).\n"
@@ -1178,6 +1210,10 @@ def generate_ssm_question_from_cards(
         "in `media_query_en` (e.g. 'right lower lobe pneumonia chest x-ray' or 'inferior STEMI 12 lead ECG'), and `desired_views` "
         "(e.g. ['frontal', 'lateral'] for 2-view chest X-ray, ['axial', 'coronal'] for CT, ['flair', 'dwi'] for MRI, or [] for single view). "
         "For distinctive visible physical exam signs (e.g., erythema migrans, malar rash, Kayser-Fleischer ring), set `physical_exam_media_query_en` in English; otherwise empty string.\n"
+        "RULE #9 (NATURAL DEMOGRAPHIC & VITAL VARIATION): Invent fresh, naturally varied patient parameters for every case "
+        "(initials, age, biological sex, weight, height, clinical setting, triage code, and vital signs) that are clinically and "
+        "epidemiologically realistic for the specific condition. Never recycle stereotypical default values or repeat patient ages, "
+        "initials, or vital profiles from earlier cases in the session, and never force clinically inappropriate demographics.\n"
         f"QUESTION TYPE: {qtype_spec['instruction']}\n"
         f"GUIDELINES & CONFLICTS:\n{guideline_policy}\n"
         f"{lang_directive}\n"
@@ -1193,19 +1229,19 @@ COMPLEXITY: {difficulty} ({diff_note})
 SELECTED ANKI FLASHCARDS:
 {cards_prompt}
 {ext_block}
-Generate a complete JSON object with EXACTLY these keys:
+Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be valid JSON numbers, never strings):
 {{
   "titolo_catalogo": "Short non-spoiler syndromic title",
   "specialita": {spec_json},
   "question_category": "diagnosis | workup | therapy | mechanism",
   "paziente": {{
     "iniziali": "{ex_init}",
-    "eta": 58,
-    "sesso": "M or F",
-    "peso_kg": 76,
-    "altezza_cm": 174,
+    "eta": <number: realistic age in years (or decimal < 1 for infants) appropriate for this case>,
+    "sesso": "M | F",
+    "peso_kg": <number: realistic weight in kg consistent with age, sex, and clinical picture>,
+    "altezza_cm": <number: realistic height in cm consistent with age and sex>,
     "reparto": "{ex_dept}",
-    "codice_triage": "Giallo",
+    "codice_triage": "{ex_triage}",
     "motivo_ingresso": "Chief complaint WITHOUT spoilers",
     "aspetto_generale": "Brief general inspection WITHOUT spoilers (1 concise sentence)",
     "postura_decubito": "{ex_post}",
@@ -1213,15 +1249,15 @@ Generate a complete JSON object with EXACTLY these keys:
     "colorito_cute": "{ex_skin}"
   }},
   "parametri_vitali": {{
-    "pa_sistolica": 132,
-    "pa_diastolica": 82,
-    "fc": 96,
+    "pa_sistolica": <integer: realistic systolic BP in mmHg>,
+    "pa_diastolica": <integer: realistic diastolic BP in mmHg, strictly lower than pa_sistolica>,
+    "fc": <integer: realistic heart rate in bpm>,
     "ritmo_polso": "{ex_pulse}",
-    "fr": 20,
-    "spo2": 95,
+    "fr": <integer: realistic respiratory rate per min>,
+    "spo2": <integer: realistic SpO2 percentage>,
     "ossigenoterapia_ingresso": "{ex_o2}",
-    "tc": 37.2,
-    "gcs": 15
+    "tc": <number: realistic body temperature in °C>,
+    "gcs": <integer: realistic GCS 3-15>
   }},
   "presentazione_e_anamnesi": "Full clinical vignette (HPI, PMH, medications, risk factors) WITHOUT spoilers",
   "esame_obiettivo": "Complete pertinent physical examination findings WITHOUT spoilers",
@@ -1234,7 +1270,7 @@ Generate a complete JSON object with EXACTLY these keys:
       "unita_operativa": "Clinical Diagnostics Unit",
       "categoria": "Laboratorio | Emogasanalisi | ECG | Imaging",
       "valori_tabella": [
-        {{"parametro": "Hemoglobin", "valore": "10.2", "unita": "g/dL", "range_rif": "13.5 - 17.5", "flag": "L"}}
+        {{"parametro": "Pertinent lab parameter name", "valore": "Case-appropriate measured value", "unita": "Unit", "range_rif": "Normal reference interval", "flag": "N | H | L | CRIT | POS | NEG"}}
       ],
       "referto_descrittivo": "Objective report description WITHOUT revealing the question answer",
       "tipo_grafico": "none | ecg | ega | imaging_card",
@@ -1243,11 +1279,11 @@ Generate a complete JSON object with EXACTLY these keys:
       "desired_views": ["frontal", "lateral"],
       "dati_grafico": {{
         "ecg_pattern": "normal | sinus_tachy | afib | stemi | ischemia | brady | hyperk | lvh",
-        "ega_ph": 7.38,
-        "ega_paco2": 38.0,
-        "ega_pao2": 85.0,
-        "ega_hco3": 23.0,
-        "ega_lattati": 1.3,
+        "ega_ph": <number: only if ABG>,
+        "ega_paco2": <number: only if ABG>,
+        "ega_pao2": <number: only if ABG>,
+        "ega_hco3": <number: only if ABG>,
+        "ega_lattati": <number: only if ABG>,
         "imaging_segni_chiave": ["Objective finding 1"]
       }}
     }}
@@ -1276,7 +1312,7 @@ Generate a complete JSON object with EXACTLY these keys:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        "temperature": 0.26,
+        "temperature": 0.65,
         "response_schema": SSM_QUESTION_RESPONSE_SCHEMA,
         "timeout": mcq_timeout,
         "max_output_tokens": 8192,

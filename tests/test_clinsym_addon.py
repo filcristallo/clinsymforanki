@@ -2340,6 +2340,176 @@ class TestClinSymForAnki(unittest.TestCase):
                             unescaped_widgets.append(f"{py_file.relative_to(ROOT)}:{node.lineno} .{fname}(...)")
         self.assertEqual(unescaped_widgets, [], f"Qt mnemonic widgets missing qt_text():\n" + "\n".join(unescaped_widgets))
 
+    def test_ssm_prompt_no_hardcoded_patient_anchors_and_prior_demographics(self):
+        import importlib
+        import types as _types
+
+        fake_llm = MagicMock()
+        fake_llm.has_gemini_key = True
+        fake_llm.chat_json.return_value = {
+            "titolo_catalogo": "Dispnea acuta in paziente ambulatoriale",
+            "specialita": "Pneumologia",
+            "question_category": "diagnosis",
+            "paziente": {
+                "iniziali": "Sig.ra E. T.",
+                "eta": 34,
+                "sesso": "F",
+                "peso_kg": 61,
+                "altezza_cm": 166,
+                "reparto": "Ambulatorio",
+                "codice_triage": "Verde",
+                "motivo_ingresso": "Dispnea episodica",
+                "aspetto_generale": "Paziente collaborante.",
+                "postura_decubito": "Seduta",
+                "stato_coscienza": "Vigile e orientata",
+                "colorito_cute": "Roseo",
+            },
+            "parametri_vitali": {
+                "pa_sistolica": 116,
+                "pa_diastolica": 72,
+                "fc": 84,
+                "ritmo_polso": "Regolare",
+                "fr": 18,
+                "spo2": 97,
+                "ossigenoterapia_ingresso": "aria ambiente",
+                "tc": 36.6,
+                "gcs": 15,
+            },
+            "presentazione_e_anamnesi": "Donna di 34 anni riferisce episodi ricorrenti di dispnea notturna e sibili espiratori.",
+            "esame_obiettivo": "Sibili espiratori diffusi all'auscultazione toracica.",
+            "key_clues": ["dispnea notturna", "sibili espiratori"],
+            "attending_tip": "Valuta la reversibilità dell'ostruzione bronchiale.",
+            "esami_effettuati": [],
+            "domanda": "Qual è la diagnosi più probabile?",
+            "opzioni": [
+                {"testo": "Asma bronchiale", "corretta": True, "spiegazione": "Quadro clinico tipico."},
+                {"testo": "BPCO avanzata", "corretta": False, "spiegazione": "Meno probabile in giovane non fumatrice."},
+                {"testo": "Fibrosi polmonare idiopatica", "corretta": False, "spiegazione": "Non presenta sibili episodici."},
+                {"testo": "Scompenso cardiaco acuto", "corretta": False, "spiegazione": "Assenti segni di congestione."},
+                {"testo": "Pneumotorace iperteso", "corretta": False, "spiegazione": "Parametri stabili."},
+            ],
+            "sintesi_diagnostico_terapeutica": "Spirometria con test di broncodilatazione.",
+            "perla_clinica": "La variabilità dei sintomi è caratteristica.",
+            "collegamento_flashcard": "Richiama i criteri clinici dell'asma.",
+            "spiegazione_fonti_integrata": "",
+        }
+        card = ExtractedCard(
+            cid=901,
+            nid=901,
+            deck_name="Pneumologia",
+            model_name="Basic",
+            tags=["Pneumologia"],
+            front_text="Quali sono i sintomi cardinali dell'asma?",
+            back_text="Dispnea episodica, sibili, tosse notturna.",
+            full_text="Fronte: Quali sono i sintomi cardinali dell'asma?\nRetro: Dispnea episodica, sibili, tosse notturna.",
+            topic_hint="Asma bronchiale",
+        )
+        prior = ["Sindrome coronarica acuta [patient: Sig. A. R., 64y, M]"]
+        generate_ssm_question_from_cards(
+            llm=fake_llm,
+            model="gemini::gemini-2.5-flash",
+            cards=[card],
+            settings=load_settings(),
+            source_mode="cards_only",
+            difficulty="Intermedio",
+            question_type="diagnosis",
+            question_language="it",
+            previous_stems=prior,
+            use_open_media=False,
+        )
+
+        self.assertEqual(fake_llm.chat_json.call_count, 1)
+        kw = fake_llm.chat_json.call_args.kwargs
+        self.assertEqual(kw["temperature"], 0.65)
+        msgs = kw["messages"]
+        sys_p = next(m["content"] for m in msgs if m["role"] == "system")
+        usr_p = next(m["content"] for m in msgs if m["role"] == "user")
+
+        self.assertIn("RULE #9", sys_p)
+        self.assertIn("naturally varied patient parameters", sys_p)
+        self.assertIn("Sindrome coronarica acuta [patient: Sig. A. R., 64y, M]", usr_p)
+        self.assertIn("patient initials, ages", usr_p)
+        for forbidden_anchor in (
+            '"eta": 58',
+            '"peso_kg": 76',
+            '"altezza_cm": 174',
+            "Sig. G. M.",
+            '"codice_triage": "Giallo"',
+            '"pa_sistolica": 132',
+            '"ega_ph": 7.38',
+            '"Hemoglobin"',
+            "Cardiologia",
+        ):
+            self.assertNotIn(forbidden_anchor, usr_p, f"Found hardcoded anchor {forbidden_anchor!r} in user_prompt")
+
+        # Verify _format_previous_stems in qbank_window includes prior demographics and skips excluded/non-ready slots
+        fake_aqt = _types.ModuleType("aqt")
+        fake_qt = _types.ModuleType("aqt.qt")
+        fake_utils = _types.ModuleType("aqt.utils")
+        fake_webview = _types.ModuleType("aqt.webview")
+        fake_aqt.dialogs = MagicMock()
+        fake_aqt.mw = MagicMock()
+        for cls_name in ("QMainWindow", "QThread", "QTimer", "QVBoxLayout", "QWidget", "Qt"):
+            setattr(fake_qt, cls_name, type(cls_name, (), {}))
+        fake_qt.pyqtSignal = lambda *a, **kw: MagicMock()
+        fake_utils.openLink = MagicMock()
+        fake_utils.showInfo = MagicMock()
+        fake_utils.showWarning = MagicMock()
+        fake_webview.AnkiWebView = type("AnkiWebView", (), {})
+        with patch.dict(
+            sys.modules,
+            {
+                "aqt": fake_aqt,
+                "aqt.qt": fake_qt,
+                "aqt.utils": fake_utils,
+                "aqt.webview": fake_webview,
+            },
+        ):
+            qw_mod = importlib.import_module("clinsym_for_anki.ui.qbank_window")
+            importlib.reload(qw_mod)
+            slots = [
+                _types.SimpleNamespace(
+                    index=0,
+                    status="ready",
+                    question={
+                        "titolo_catalogo": "Poliuria e dolore addominale",
+                        "paziente": {"iniziali": "Sig. M.C.", "eta": 24, "sesso": "M"},
+                    },
+                ),
+                _types.SimpleNamespace(
+                    index=1,
+                    status="ready",
+                    question={
+                        "titolo_catalogo": "Cefalea improvvisa",
+                        "paziente": {},
+                    },
+                ),
+                _types.SimpleNamespace(
+                    index=2,
+                    status="generating",
+                    question={
+                        "titolo_catalogo": "Non pronto",
+                        "paziente": {"iniziali": "Sig.ra L.B.", "eta": 71, "sesso": "F"},
+                    },
+                ),
+                _types.SimpleNamespace(
+                    index=3,
+                    status="ready",
+                    question={
+                        "titolo_catalogo": "Slot corrente escluso",
+                        "paziente": {"iniziali": "Sig. P.V.", "eta": 42, "sesso": "M"},
+                    },
+                ),
+            ]
+            stems = qw_mod._format_previous_stems(slots, exclude_idx=3)
+            self.assertEqual(
+                stems,
+                [
+                    "Poliuria e dolore addominale [patient: Sig. M.C., 24y, M]",
+                    "Cefalea improvvisa",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
