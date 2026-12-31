@@ -22,7 +22,7 @@
 - **Rich Clinical Case Presentation**:
   - Multiparameter vital signs monitor (`BP`, `HR`, `SpO₂`, `RR`, `Temp`, `GCS`) with stability status.
   - Procedural vector patient illustration adapted to clinical posture, care setting, demographics, clinical signs, oxygen therapy, and bedside monitoring.
-  - Case-relevant lab panels with reference ranges, multilingual **Arterial Blood Gas (ABG / EGA)** visual range charts, and anti-spoiler **Open-Access clinical imaging** (Wikimedia Commons & NIH/NLM Open-i) with automatic **dual-view pairing** (e.g., PA/AP + lateral chest X-rays) and full Creative Commons attribution.
+  - Case-relevant lab panels with reference ranges, multilingual **Arterial Blood Gas (ABG / EGA)** visual range charts, and anti-spoiler **Open-Access clinical imaging** (Wikimedia Commons, Wikipedia & NIH/NLM Open-i) with automatic **dual-view pairing** (e.g., PA/AP + lateral chest X-rays) and full Creative Commons attribution.
 - **Full Study Control**:
   - Card state filters (`All`, `Lapsed only`, `New & learning`, `Review / mature`) paired with an independent **`Exclude suspended cards`** toggle (enabled by default).
   - **5 full languages** (`English`, `Italiano`, `Español`, `Français`, `Deutsch`) with separate UI language and live-switchable question language.
@@ -45,7 +45,7 @@
 3. Restart Anki.
 
 ### Quick Setup
-1. Open **Tools → ClinSym → Settings**.
+1. Open **Tools → ClinSym → ClinSym Settings...**.
 2. Paste your **Google Gemini API Key** (you can get one from [Google AI Studio](https://aistudio.google.com/apikey)), click **Verify**, choose your preferred Gemini model, and save.
 3. Open **Browse**, select any cards (or right-click a deck/tag), and click **ClinSym** (or press `Cmd+Shift+K` on macOS / `Ctrl+Shift+K` on Windows & Linux).
 
@@ -79,8 +79,8 @@ Clinical photographs, ECGs, and radiology images displayed in cases are retrieve
 ## Development & Testing
 
 ```bash
-# Run the automated unit & regression test suite
-python3 -W always -m unittest -v tests/test_clinsym_addon.py
+# Run the automated unit & regression test suite (optional: Node.js for JS SPA tests)
+python3 -W always -m unittest discover -s tests -v
 
 # Build the clean .ankiaddon package
 python3 scripts/build_addon.py
