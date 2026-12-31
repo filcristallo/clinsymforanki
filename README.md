@@ -9,7 +9,7 @@
 **ClinSym for Anki** is a free, open-source add-on for **Anki Desktop** (macOS, Windows, Linux — PyQt6 & PyQt5) that turns your selected medical flashcards into an **interactive clinical Qbank** with realistic patient vignettes, vital signs, procedural patient illustrations, lab/ABG panels, Open-Access medical imaging, grounded guideline references, and an in-case AI Tutor.
 
 <p align="center">
-  <img src="docs/screenshots/clinical_vignette.png" alt="ClinSym for Anki — Clinical vignette with multiparameter vitals monitor, procedural patient SVG, history and physical exam" width="100%" />
+  <img src="docs/promo/01_hero.png" alt="ClinSym for Anki — Turn your Anki flashcards into a clinical Qbank" width="100%" />
 </p>
 
 ---
@@ -107,27 +107,27 @@ Released under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-
 
 ## Screenshots
 
-### Arterial Blood Gas (ABG) Chart & Structured Lab Report
+### Procedural Clinical Patients
 <p align="center">
-  <img src="docs/screenshots/abg_workup.png" alt="ClinSym for Anki — Arterial Blood Gas (ABG) visual range chart and structured lab report" width="100%" />
+  <img src="docs/promo/02_patients_svg.png" alt="ClinSym for Anki — Procedural clinical SVG patients adapted to posture, care setting, demographics, oxygen therapy, monitoring, and clinical signs" width="100%" />
 </p>
 
-### Interactive Clinical Question (A–E)
+### Visual ABG, Lab Panels & Clinical Imaging
 <p align="center">
-  <img src="docs/screenshots/clinical_question.png" alt="ClinSym for Anki — Interactive multiple-choice clinical question with strike-out, clinical hint, keyboard shortcuts, and direct show solution" width="100%" />
+  <img src="docs/promo/03_workup_abg.png" alt="ClinSym for Anki — Visual ABG chart, case-targeted lab panels, and Open-Access clinical imaging" width="100%" />
 </p>
 
-### Clinical Discussion & Source Flashcards
+### Interactive Clinical Qbank & Differential Discussion
 <p align="center">
-  <img src="docs/screenshots/clinical_discussion.png" alt="ClinSym for Anki — Key takeaway, diagnostic and therapeutic synthesis, and direct links to source Anki flashcards" width="100%" />
+  <img src="docs/promo/04_qbank_discussion.png" alt="ClinSym for Anki — Active clinical reasoning with interactive A–E Qbank, keyboard shortcuts, and differential synthesis linked to source flashcards" width="100%" />
 </p>
 
-### Grounded Clinical References
+### Verified Guidelines, Local RAG & Clinical AI Tutor
 <p align="center">
-  <img src="docs/screenshots/clinical_references.png" alt="ClinSym for Anki — Real clickable clinical guideline references verified via Google Web Search" width="100%" />
+  <img src="docs/promo/05_rag_tutor.png" alt="ClinSym for Anki — Google Search Grounding for clinical guidelines, zero-dependency local RAG, and in-case Clinical AI Tutor" width="100%" />
 </p>
 
-### In-Case Clinical AI Tutor
+### Free, Open Source & Yours Forever
 <p align="center">
-  <img src="docs/screenshots/clinical_tutor.png" alt="ClinSym for Anki — In-case Clinical AI Tutor discussion with structured nested Markdown" width="100%" />
+  <img src="docs/promo/06_cta_install.png" alt="ClinSym for Anki — Free, open source (AGPL v3), privacy-first, multi-platform, 5 languages" width="100%" />
 </p>
