@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..core.visuals import VITAL_THRESHOLDS
+
 
 def encode_safe_js_json(obj: Any) -> str:
     """Serialize `obj` safely for `<script>` blocks and `web.eval(...)` (escapes HTML & JS line separators)."""
@@ -1306,6 +1308,7 @@ QBANK_SCRIPT_JS = r"""
   };
   var CLINSYM_GITHUB_URL = "https://github.com/filcristallo/clinsymforanki";
   var CLINSYM_COFFEE_URL = "https://buymeacoffee.com/filippocristallo";
+  var VITAL_THRESHOLDS = __VITAL_THRESHOLDS_JSON__;
 
   function cleanChipLabel(val) {
     return String(val || "")
@@ -1953,14 +1956,46 @@ QBANK_SCRIPT_JS = r"""
     return out;
   }
 
-  function vitalSeverity(kind, val) {
+  function vitalSeverity(kind, val, extraVal) {
     if (!Number.isFinite(val)) return ["warn", T("vit_nd", "N/D")];
-    if (kind === "pas") return (val >= 180 || val < 90) ? ["crit", T("vit_crit", "CRITICO")] : ((val >= 140 || val < 100) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
-    if (kind === "fc") return (val > 125 || val < 48) ? ["crit", T("vit_crit", "CRITICO")] : ((val > 100 || val < 60) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
-    if (kind === "fr") return (val > 26 || val < 10) ? ["crit", T("vit_crit", "CRITICO")] : ((val > 20 || val < 12) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
-    if (kind === "spo2") return (val <= 90) ? ["crit", T("vit_hypox", "IPOSSIEMIA")] : ((val <= 94) ? ["warn", T("vit_low_o2", "RIDOTTA")] : ["ok", T("vit_norm", "NORMALE")]);
-    if (kind === "tc") return (val >= 38.5 || val < 35.5) ? ["crit", val >= 38.5 ? T("vit_feb", "FEBBRILE") : T("vit_hypo", "IPOTERMIA")] : ((val >= 37.4) ? ["warn", T("vit_subfeb", "SUBFEBBRILE")] : ["ok", T("vit_afeb", "APIRETICO")]);
-    if (kind === "gcs") return (val <= 12) ? ["crit", T("vit_alt", "ALTERATO")] : ((val < 15) ? ["warn", T("vit_drowsy", "SOPORE")] : ["ok", T("vit_intact", "INTEGRO")]);
+    if (kind === "pas") {
+      var tp = VITAL_THRESHOLDS.pa_sistolica;
+      var td = VITAL_THRESHOLDS.pa_diastolica;
+      var hasPad = Number.isFinite(extraVal);
+      if (val >= tp.crit_high || val < tp.crit_low || (hasPad && (extraVal >= td.crit_high || extraVal < td.crit_low))) {
+        return ["crit", T("vit_crit", "CRITICO")];
+      }
+      if (val >= tp.warn_high || val < tp.warn_low || (hasPad && (extraVal >= td.warn_high || extraVal < td.warn_low))) {
+        return ["warn", T("vit_alt", "ALTERATO")];
+      }
+      return ["ok", T("vit_norm", "NORMALE")];
+    }
+    if (kind === "fc") {
+      var tf = VITAL_THRESHOLDS.fc;
+      return (val > tf.crit_high || val < tf.crit_low) ? ["crit", T("vit_crit", "CRITICO")] : ((val > tf.warn_high || val < tf.warn_low) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
+    }
+    if (kind === "fr") {
+      var trr = VITAL_THRESHOLDS.fr;
+      return (val > trr.crit_high || val < trr.crit_low) ? ["crit", T("vit_crit", "CRITICO")] : ((val > trr.warn_high || val < trr.warn_low) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
+    }
+    if (kind === "spo2") {
+      var ts = VITAL_THRESHOLDS.spo2;
+      return (val <= ts.crit_low) ? ["crit", T("vit_hypox", "IPOSSIEMIA")] : ((val <= ts.warn_low) ? ["warn", T("vit_low_o2", "RIDOTTA")] : ["ok", T("vit_norm", "NORMALE")]);
+    }
+    if (kind === "tc") {
+      var tt = VITAL_THRESHOLDS.tc;
+      if (val >= tt.crit_high || val < tt.crit_low) {
+        return ["crit", val < tt.crit_low ? T("vit_hypo", "IPOTERMIA") : T("vit_feb", "FEBBRILE")];
+      }
+      if (val >= tt.warn_high || val < tt.warn_low) {
+        return ["warn", val < tt.warn_low ? T("vit_hypo", "IPOTERMIA") : T("vit_feb", "FEBBRILE")];
+      }
+      return ["ok", T("vit_afeb", "APIRETICO")];
+    }
+    if (kind === "gcs") {
+      var tg = VITAL_THRESHOLDS.gcs;
+      return (val <= tg.crit_low) ? ["crit", T("vit_alt", "ALTERATO")] : ((val < tg.warn_low) ? ["warn", T("vit_drowsy", "SOPORE")] : ["ok", T("vit_intact", "INTEGRO")]);
+    }
     return ["ok", "OK"];
   }
 
@@ -2121,7 +2156,7 @@ QBANK_SCRIPT_JS = r"""
     var lblRr = T("vit_rr", "FR");
     var lblTemp = T("vit_temp", "TC");
     var tiles = [
-      [lblBp, pas + "/" + pad, "mmHg", lblMap + " " + pamVal + " mmHg", vitalSeverity("pas", pas)],
+      [lblBp, pas + "/" + pad, "mmHg", lblMap + " " + pamVal + " mmHg", vitalSeverity("pas", pas, pad)],
       [lblHr, String(fc), "bpm", String(vit.ritmo_polso || T("vit_reg", "Regolare")), vitalSeverity("fc", fc)],
       ["SpO₂", spo2 + "%", "", String(vit.ossigenoterapia_ingresso || T("vit_ra", "in aria ambiente")), vitalSeverity("spo2", spo2)],
       [lblRr, String(fr), T("vit_rr_unit", "atti/min"), lblRr, vitalSeverity("fr", fr)],
@@ -2375,10 +2410,12 @@ QBANK_SCRIPT_JS = r"""
       : '';
 
     var webBrief = String(q.sintesi_evidenze_web || "").trim();
+    var webGroundingUnavail = String(q.web_grounding_status || "").toLowerCase() === "unavailable";
     var srcHtml = "";
-    if (srcs.length || q.spiegazione_fonti_integrata || webBrief) {
+    if (srcs.length || q.spiegazione_fonti_integrata || webBrief || webGroundingUnavail) {
       var normHost = function(v) { return String(v || "").toLowerCase().replace(/^www\./, "").replace(/\/+$/, "").trim(); };
       srcHtml = '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_sources", "Fonti cliniche di riferimento")) + '</div></div>'
+        + (webGroundingUnavail ? '<div class="source-item" style="font-size:0.80rem;color:var(--warn);">' + ico("alert") + ' ' + esc(T("web_grounding_unavailable", "Verifica Web non disponibile per questo quesito (generato da flashcard/fonti locali).")) + '</div>' : '')
         + (q.spiegazione_fonti_integrata ? '<div style="font-size:0.84rem;margin-bottom:8px;color:var(--text);">' + renderMarkdown(q.spiegazione_fonti_integrata, debriefLinkOpts) + '</div>' : '')
         + (webBrief ? '<details data-detail-key="web_brief" style="margin-bottom:10px;"><summary>' + esc(T("show_web_brief", "Mostra sintesi delle evidenze")) + '</summary><div class="excerpt-md">' + renderMarkdown(webBrief, debriefLinkOpts) + '</div></details>' : '')
         + srcs.map(function(s, sIdx) {
@@ -3245,6 +3282,11 @@ QBANK_SCRIPT_JS = r"""
 })();
 </script>
 """
+
+QBANK_SCRIPT_JS = QBANK_SCRIPT_JS.replace(
+    "__VITAL_THRESHOLDS_JSON__",
+    encode_safe_js_json(VITAL_THRESHOLDS),
+)
 
 
 def build_initial_qbank_bootstrap_js(initial_state: dict[str, Any]) -> str:

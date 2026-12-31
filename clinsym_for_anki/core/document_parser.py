@@ -291,6 +291,76 @@ def _iter_bytes_blocks(data: bytes, start_tok: bytes, end_tok: bytes) -> list[by
     return out
 
 
+_CMAP_PAIR_RE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>")
+_CMAP_RANGE_RE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]+)\])")
+
+
+def _parse_single_tounicode_cmap(st: bytes) -> tuple[dict[bytes, str], dict[bytes, str]]:
+    cmap_2: dict[bytes, str] = {}
+    cmap_1: dict[bytes, str] = {}
+    if b"begincmap" not in st and b"beginbfchar" not in st and b"beginbfrange" not in st:
+        return cmap_2, cmap_1
+    for block in _iter_bytes_blocks(st, b"beginbfchar", b"endbfchar"):
+        for pm in _CMAP_PAIR_RE.finditer(block):
+            src_h, dst_h = pm.group(1), pm.group(2)
+            if len(src_h) > 4 or len(dst_h) > MAX_PDF_CMAP_HEX_LEN:
+                continue
+            if len(src_h) % 2 == 1:
+                src_h = b"0" + src_h
+            src_b = bytes.fromhex(src_h.decode("ascii"))
+            dst_s = _hex_to_unicode(dst_h)
+            if dst_s and len(dst_s) <= MAX_PDF_CMAP_GLYPH_CHARS and not any(0xD800 <= ord(c) <= 0xDFFF for c in dst_s):
+                if len(src_b) == 2:
+                    cmap_2.setdefault(src_b, dst_s)
+                elif len(src_b) == 1:
+                    cmap_1.setdefault(src_b, dst_s)
+    for block in _iter_bytes_blocks(st, b"beginbfrange", b"endbfrange"):
+        for rm in _CMAP_RANGE_RE.finditer(block):
+            lo_h, hi_h, start_dst, arr_dst = rm.group(1), rm.group(2), rm.group(3), rm.group(4)
+            if len(lo_h) > 4 or len(hi_h) > 4:
+                continue
+            lo_v = int(lo_h, 16)
+            hi_v = int(hi_h, 16)
+            if hi_v < lo_v or (hi_v - lo_v) > 512:
+                continue
+            byte_len = max(1, (max(len(lo_h), len(hi_h)) + 1) // 2)
+            if byte_len > 2:
+                continue
+            max_code = (1 << (8 * byte_len)) - 1
+            if start_dst is not None:
+                if len(start_dst) > MAX_PDF_CMAP_HEX_LEN:
+                    continue
+                base_cp = int(start_dst, 16)
+                for offset in range(hi_v - lo_v + 1):
+                    val = lo_v + offset
+                    if val > max_code:
+                        break
+                    code_b = val.to_bytes(byte_len, "big")
+                    cp = base_cp + offset
+                    if 0x20 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
+                        ch = chr(cp)
+                        if byte_len == 2:
+                            cmap_2.setdefault(code_b, ch)
+                        elif byte_len == 1:
+                            cmap_1.setdefault(code_b, ch)
+            elif arr_dst is not None:
+                dst_items = re.findall(rb"<([0-9A-Fa-f]+)>", arr_dst)
+                for offset, dh in enumerate(dst_items[: hi_v - lo_v + 1]):
+                    if len(dh) > MAX_PDF_CMAP_HEX_LEN:
+                        continue
+                    val = lo_v + offset
+                    if val > max_code:
+                        break
+                    code_b = val.to_bytes(byte_len, "big")
+                    ch = _hex_to_unicode(dh)
+                    if ch and len(ch) <= MAX_PDF_CMAP_GLYPH_CHARS and not any(0xD800 <= ord(c) <= 0xDFFF for c in ch):
+                        if byte_len == 2:
+                            cmap_2.setdefault(code_b, ch)
+                        elif byte_len == 1:
+                            cmap_1.setdefault(code_b, ch)
+    return cmap_2, cmap_1
+
+
 def _extract_pdf_tounicode_cmaps(decoded_streams: list[bytes]) -> tuple[dict[bytes, str], dict[bytes, str]]:
     """
     Parse `/ToUnicode` CMap tables (`beginbfchar`/`beginbfrange`) across all PDF streams in O(N) time.
@@ -298,71 +368,91 @@ def _extract_pdf_tounicode_cmaps(decoded_streams: list[bytes]) -> tuple[dict[byt
     """
     cmap_2: dict[bytes, str] = {}
     cmap_1: dict[bytes, str] = {}
-    pair_re = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>")
-    range_re = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]+)\])")
-
     for st in decoded_streams:
-        if b"begincmap" not in st and b"beginbfchar" not in st and b"beginbfrange" not in st:
-            continue
-        for block in _iter_bytes_blocks(st, b"beginbfchar", b"endbfchar"):
-            for pm in pair_re.finditer(block):
-                src_h, dst_h = pm.group(1), pm.group(2)
-                if len(src_h) > 4 or len(dst_h) > MAX_PDF_CMAP_HEX_LEN:
-                    continue
-                if len(src_h) % 2 == 1:
-                    src_h = b"0" + src_h
-                src_b = bytes.fromhex(src_h.decode("ascii"))
-                dst_s = _hex_to_unicode(dst_h)
-                if dst_s and len(dst_s) <= MAX_PDF_CMAP_GLYPH_CHARS and not any(0xD800 <= ord(c) <= 0xDFFF for c in dst_s):
-                    if len(src_b) == 2:
-                        cmap_2.setdefault(src_b, dst_s)
-                    elif len(src_b) == 1:
-                        cmap_1.setdefault(src_b, dst_s)
-        for block in _iter_bytes_blocks(st, b"beginbfrange", b"endbfrange"):
-            for rm in range_re.finditer(block):
-                lo_h, hi_h, start_dst, arr_dst = rm.group(1), rm.group(2), rm.group(3), rm.group(4)
-                if len(lo_h) > 4 or len(hi_h) > 4:
-                    continue
-                lo_v = int(lo_h, 16)
-                hi_v = int(hi_h, 16)
-                if hi_v < lo_v or (hi_v - lo_v) > 512:
-                    continue
-                byte_len = max(1, (max(len(lo_h), len(hi_h)) + 1) // 2)
-                if byte_len > 2:
-                    continue
-                max_code = (1 << (8 * byte_len)) - 1
-                if start_dst is not None:
-                    if len(start_dst) > MAX_PDF_CMAP_HEX_LEN:
-                        continue
-                    base_cp = int(start_dst, 16)
-                    for offset in range(hi_v - lo_v + 1):
-                        val = lo_v + offset
-                        if val > max_code:
-                            break
-                        code_b = val.to_bytes(byte_len, "big")
-                        cp = base_cp + offset
-                        if 0x20 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
-                            ch = chr(cp)
-                            if byte_len == 2:
-                                cmap_2.setdefault(code_b, ch)
-                            elif byte_len == 1:
-                                cmap_1.setdefault(code_b, ch)
-                elif arr_dst is not None:
-                    dst_items = re.findall(rb"<([0-9A-Fa-f]+)>", arr_dst)
-                    for offset, dh in enumerate(dst_items[: hi_v - lo_v + 1]):
-                        if len(dh) > MAX_PDF_CMAP_HEX_LEN:
-                            continue
-                        val = lo_v + offset
-                        if val > max_code:
-                            break
-                        code_b = val.to_bytes(byte_len, "big")
-                        ch = _hex_to_unicode(dh)
-                        if ch and len(ch) <= MAX_PDF_CMAP_GLYPH_CHARS and not any(0xD800 <= ord(c) <= 0xDFFF for c in ch):
-                            if byte_len == 2:
-                                cmap_2.setdefault(code_b, ch)
-                            elif byte_len == 1:
-                                cmap_1.setdefault(code_b, ch)
+        c2, c1 = _parse_single_tounicode_cmap(st)
+        for k, v in c2.items():
+            cmap_2.setdefault(k, v)
+        for k, v in c1.items():
+            cmap_1.setdefault(k, v)
     return cmap_2, cmap_1
+
+
+def _extract_pdf_font_cmaps(file_bytes: bytes) -> dict[bytes, tuple[dict[bytes, str], dict[bytes, str]]]:
+    """
+    Map PDF font resource names (e.g. `b'F1'`, `b'F2'`) to their isolated `/ToUnicode` CMap tables
+    so subsetted multi-font PDFs do not suffer glyph collisions across fonts.
+    """
+    font_obj_to_tu: dict[int, int] = {}
+    obj_spans: dict[int, tuple[int, int]] = {}
+    ref_candidates: list[tuple[bytes, int]] = []
+
+    obj_re = re.compile(rb"(?<![0-9])(\d+)\s+\d+\s+obj\b")
+    tu_re = re.compile(rb"/ToUnicode\s+(\d+)\s+\d+\s+R\b")
+    name_ref_re = re.compile(rb"/([A-Za-z0-9_.\-+]+)\s+(\d+)\s+\d+\s+R\b")
+
+    for m in obj_re.finditer(file_bytes):
+        obj_num = int(m.group(1))
+        body_start = m.end()
+        end_idx = file_bytes.find(b"endobj", body_start)
+        if end_idx == -1:
+            break
+        obj_spans[obj_num] = (body_start, end_idx)
+        st_idx = file_bytes.find(b"stream", body_start, end_idx)
+        dict_part = file_bytes[body_start : (st_idx if st_idx != -1 else end_idx)]
+        m_tu = tu_re.search(dict_part)
+        if m_tu:
+            font_obj_to_tu[obj_num] = int(m_tu.group(1))
+        if b"/Font" in dict_part or b"/F" in dict_part:
+            for nm in name_ref_re.finditer(dict_part):
+                ref_candidates.append((nm.group(1), int(nm.group(2))))
+
+    if not font_obj_to_tu:
+        return {}
+
+    tu_cache: dict[int, tuple[dict[bytes, str], dict[bytes, str]]] = {}
+    font_cmaps: dict[bytes, tuple[dict[bytes, str], dict[bytes, str]]] = {}
+    for font_name, target_obj in ref_candidates:
+        tu_obj = font_obj_to_tu.get(target_obj)
+        if tu_obj is None:
+            continue
+        if tu_obj not in tu_cache:
+            span = obj_spans.get(tu_obj)
+            if span is None:
+                continue
+            b_start, b_end = span
+            s_idx = file_bytes.find(b"stream", b_start, b_end)
+            if s_idx == -1:
+                continue
+            cur = s_idx + 6
+            while cur < b_end and file_bytes[cur] in (32, 9):
+                cur += 1
+            if file_bytes[cur : cur + 2] == b"\r\n":
+                st_start = cur + 2
+            elif cur < b_end and file_bytes[cur] in (10, 13):
+                st_start = cur + 1
+            else:
+                continue
+            e_idx = file_bytes.find(b"endstream", st_start, b_end)
+            if e_idx == -1:
+                continue
+            st_end = e_idx
+            if st_end >= st_start + 2 and file_bytes[st_end - 2 : st_end] == b"\r\n":
+                st_end -= 2
+            elif st_end >= st_start + 1 and file_bytes[st_end - 1] in (10, 13):
+                st_end -= 1
+            raw_st = file_bytes[st_start:st_end]
+            if len(raw_st) > MAX_PDF_STREAM_BYTES * 2:
+                continue
+            hdr = file_bytes[b_start:s_idx]
+            dec = _decompress_pdf_stream(hdr, raw_st)
+            if not dec:
+                continue
+            c2, c1 = _parse_single_tounicode_cmap(dec)
+            if c2 or c1:
+                tu_cache[tu_obj] = (c2, c1)
+        if tu_obj in tu_cache:
+            font_cmaps[font_name] = tu_cache[tu_obj]
+    return font_cmaps
 
 
 def _decode_pdf_hex_string(
@@ -433,12 +523,12 @@ def _tokenize_pdf_bt_block(
     cmap_1: dict[bytes, str],
     start_idx: int = 0,
     max_chars: int = MAX_EXTRACTED_CHARS,
+    font_cmaps: Optional[dict[bytes, tuple[dict[bytes, str], dict[bytes, str]]]] = None,
 ) -> tuple[list[str], int]:
     """
     Balanced-parenthesis PDF text-block tokenizer supporting nested parentheses in literal strings,
     brackets inside TJ literal strings (e.g. `[(Ref [12-16]) -200 (normal)] TJ`), hex strings,
-    kerning-aware word spacing, and context-aware `ET` termination (never truncated by `PET-TC`,
-    `DIABETE`, `METASTASI`, etc. inside literal strings!).
+    per-font CMap switching on `Tf`, kerning-aware word spacing, and context-aware `ET` termination.
     """
     n = len(block)
     i = max(0, int(start_idx))
@@ -446,6 +536,8 @@ def _tokenize_pdf_bt_block(
     chars_used = 0
     operands: list[tuple[str, Any]] = []
     parts: list[str] = []
+    cur_cmap_2 = cmap_2
+    cur_cmap_1 = cmap_1
 
     def _read_literal(pos: int) -> tuple[bytes, int]:
         depth = 1
@@ -485,13 +577,20 @@ def _tokenize_pdf_bt_block(
             rem_b = max(0, budget - chars_used)
             operands.append(("str", _decode_pdf_literal(raw_lit)[:rem_b]))
             continue
+        if b == 47:  # '/' PDF name literal (e.g. /F1 for Tf font switch)
+            j = i + 1
+            while j < n and block[j] not in (32, 9, 10, 13, 12, 40, 41, 60, 62, 91, 93, 47, 37):
+                j += 1
+            operands.append(("name", block[i + 1 : j]))
+            i = j
+            continue
         if b == 60:  # '<' hex string or '<<' dict
             if i + 1 < n and block[i + 1] == 60:
                 i += 2
                 continue
             raw_hex, i = _read_hex(i)
             rem_b = max(0, budget - chars_used)
-            operands.append(("str", _decode_pdf_hex_string(raw_hex, cmap_2, cmap_1, max_chars=rem_b)))
+            operands.append(("str", _decode_pdf_hex_string(raw_hex, cur_cmap_2, cur_cmap_1, max_chars=rem_b)))
             continue
         if b == 91:  # '[' TJ array
             i += 1
@@ -517,7 +616,7 @@ def _tokenize_pdf_bt_block(
                     rh, i = _read_hex(i)
                     rem_arr = max(0, arr_budget - arr_chars)
                     if rem_arr > 0:
-                        hex_s = _decode_pdf_hex_string(rh, cmap_2, cmap_1, max_chars=rem_arr)
+                        hex_s = _decode_pdf_hex_string(rh, cur_cmap_2, cur_cmap_1, max_chars=rem_arr)
                         arr_items.append(("str", hex_s))
                         arr_chars += len(hex_s)
                 else:
@@ -579,7 +678,17 @@ def _tokenize_pdf_bt_block(
                 parts.append(" ")
                 chars_used += 1
             operands.clear()
-        elif word in (b"Tf", b"Tm", b"TL", b"Tc", b"Tw", b"Tz", b"Tr", b"Ts", b"rg", b"RG", b"g", b"G", b"cm", b"q", b"Q"):
+        elif word == b"Tf":
+            if font_cmaps:
+                for kind, val in reversed(operands):
+                    if kind == "name":
+                        if val in font_cmaps:
+                            cur_cmap_2, cur_cmap_1 = font_cmaps[val]
+                        else:
+                            cur_cmap_2, cur_cmap_1 = cmap_2, cmap_1
+                        break
+            operands.clear()
+        elif word in (b"Tm", b"TL", b"Tc", b"Tw", b"Tz", b"Tr", b"Ts", b"rg", b"RG", b"g", b"G", b"cm", b"q", b"Q"):
             operands.clear()
         else:
             if len(operands) > 12:
@@ -665,8 +774,9 @@ def _extract_pdf_text_pure_python(
 
     _check_parse_stop(stop_event)
     cmap_2, cmap_1 = _extract_pdf_tounicode_cmaps(decoded_streams)
+    font_cmaps = _extract_pdf_font_cmaps(file_bytes)
 
-    # Pass 2: O(N) linear scan for BT..ET blocks using balanced tokenizer + CMaps
+    # Pass 2: O(N) linear scan for BT..ET blocks using balanced tokenizer + per-font CMaps
     buf_chunks: list[str] = []
     total_chars = 0
     for data in decoded_streams:
@@ -689,7 +799,14 @@ def _extract_pdf_text_pure_python(
                 b_pos = bt_idx + 2
                 continue
             rem_chars = max(0, MAX_EXTRACTED_CHARS - total_chars)
-            parts, next_pos = _tokenize_pdf_bt_block(data, cmap_2, cmap_1, start_idx=bt_idx + 2, max_chars=rem_chars)
+            parts, next_pos = _tokenize_pdf_bt_block(
+                data,
+                cmap_2,
+                cmap_1,
+                start_idx=bt_idx + 2,
+                max_chars=rem_chars,
+                font_cmaps=font_cmaps,
+            )
             b_pos = max(next_pos, bt_idx + 2)
             line = " ".join(p.strip() for p in parts if p.strip()).strip()
             if line and len(re.findall(r"[A-Za-zÀ-ú0-9]", line)) >= 2:
@@ -1124,6 +1241,8 @@ def _parse_text_or_markdown(
 ) -> ParsedDocument:
     _check_parse_stop(stop_event)
     full_text = _decode_text_bytes(file_bytes).replace("\r\n", "\n").replace("\r", "\n")
+    if len(full_text) > MAX_EXTRACTED_CHARS:
+        full_text = full_text[:MAX_EXTRACTED_CHARS]
     if "\f" in full_text:
         raw_segments = full_text.split("\f")
     else:

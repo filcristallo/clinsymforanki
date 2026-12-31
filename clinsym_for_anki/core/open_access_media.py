@@ -8,6 +8,7 @@ reusable canonical pattern cache with LRU bound, and safe base64 data-URI export
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -615,6 +616,7 @@ class OpenAccessMediaProvider:
     def clear_local_cache(self) -> None:
         with self._lock:
             self._neg_mem_cache.clear()
+            clear_data_uri_mem_cache()
             if self.cache_dir.exists():
                 shutil.rmtree(self.cache_dir, ignore_errors=True)
 
@@ -1018,11 +1020,17 @@ class OpenAccessMediaProvider:
             return -1.0
 
         bonus = 0.0
+
+        def _stem_matches(stem: str, text: str) -> bool:
+            if len(stem) <= 3:
+                return bool(re.search(rf"\b{re.escape(stem)}\b", text))
+            return stem in text
+
         for grp in req_concepts:
             stems = [s.strip().lower() for s in grp if str(s).strip()]
             if stems:
-                if any(st in blob for st in stems):
-                    if any(st in title_low for st in stems):
+                if any(_stem_matches(st, blob) for st in stems):
+                    if any(_stem_matches(st, title_low) for st in stems):
                         bonus += 12.0
                 else:
                     return -1.0
@@ -1807,8 +1815,17 @@ class OpenAccessMediaProvider:
 
 
 _DATA_URI_LOCK = threading.Lock()
-_DATA_URI_MEM_CACHE: dict[tuple[str, int], str] = {}
+_DATA_URI_MEM_CACHE: "OrderedDict[tuple[str, int], str]" = OrderedDict()
+_DATA_URI_CACHE_BYTES: int = 0
+_DATA_URI_MAX_CACHE_BYTES: int = 24 * 1024 * 1024
 _MAX_MEDIA_URI_BYTES = int(2.5 * 1024 * 1024)
+
+
+def clear_data_uri_mem_cache() -> None:
+    global _DATA_URI_CACHE_BYTES
+    with _DATA_URI_LOCK:
+        _DATA_URI_MEM_CACHE.clear()
+        _DATA_URI_CACHE_BYTES = 0
 
 
 def media_to_data_uri(media: dict[str, Any] | None, *, allowed_dir: Path | None = None) -> str:
@@ -1816,6 +1833,7 @@ def media_to_data_uri(media: dict[str, Any] | None, *, allowed_dir: Path | None 
     Convert a verified cached image file inside `open_media_cache/images/` to a base64 data URI.
     Confines path strictly inside the cache directory (with portable basename fallback), checks size, and verifies magic bytes.
     """
+    global _DATA_URI_CACHE_BYTES
     if not isinstance(media, dict):
         return ""
     lp = str(media.get("local_path") or "").strip()
@@ -1836,8 +1854,9 @@ def media_to_data_uri(media: dict[str, Any] | None, *, allowed_dir: Path | None 
         cache_key = (str(p), int(st.st_mtime_ns))
         with _DATA_URI_LOCK:
             cached = _DATA_URI_MEM_CACHE.get(cache_key)
-        if cached is not None:
-            return cached
+            if cached is not None:
+                _DATA_URI_MEM_CACHE.move_to_end(cache_key)
+                return cached
         data = p.read_bytes()
         if data[:8] == b"\x89PNG\r\n\x1a\n":
             mime = "image/png"
@@ -1849,10 +1868,19 @@ def media_to_data_uri(media: dict[str, Any] | None, *, allowed_dir: Path | None 
             return ""
         b64 = base64.b64encode(data).decode("ascii")
         uri = f"data:{mime};base64,{b64}"
+        uri_len = len(uri)
         with _DATA_URI_LOCK:
-            if len(_DATA_URI_MEM_CACHE) > 64:
-                _DATA_URI_MEM_CACHE.clear()
-            _DATA_URI_MEM_CACHE[cache_key] = uri
+            if uri_len <= _DATA_URI_MAX_CACHE_BYTES:
+                if cache_key in _DATA_URI_MEM_CACHE:
+                    _DATA_URI_CACHE_BYTES -= len(_DATA_URI_MEM_CACHE.pop(cache_key))
+                while _DATA_URI_MEM_CACHE and (
+                    _DATA_URI_CACHE_BYTES + uri_len > _DATA_URI_MAX_CACHE_BYTES
+                    or len(_DATA_URI_MEM_CACHE) >= 64
+                ):
+                    _, evicted = _DATA_URI_MEM_CACHE.popitem(last=False)
+                    _DATA_URI_CACHE_BYTES = max(0, _DATA_URI_CACHE_BYTES - len(evicted))
+                _DATA_URI_MEM_CACHE[cache_key] = uri
+                _DATA_URI_CACHE_BYTES += uri_len
         return uri
     except Exception:
         return ""

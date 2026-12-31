@@ -911,7 +911,7 @@ class SettingsDialog(QDialog):
             )
             return
         self.settings = update_settings({"active_doc_hashes": []})
-        SERVICES.notify_settings_changed()
+        SERVICES.notify_settings_changed(ai_changed=False)
         self._refresh_cache_labels()
         tooltip(
             tr(self.lang, it="Cache RAG svuotata.", en="RAG cache cleared.", es="Caché RAG vaciada.", fr="Cache RAG vidé.", de="RAG-Cache geleert."),
@@ -1148,6 +1148,8 @@ class SettingsDialog(QDialog):
         self.cmb_think_lvl.setEnabled(supported and self.chk_think.isChecked())
 
     def _on_save(self) -> None:
+        old_key = str(self.settings.get("gemini_api_key") or "").strip()
+        old_model = str(self.settings.get("selected_model") or "").strip()
         updated = dict(self.settings)
         updated["gemini_api_key"] = self.inp_gemini_key.text().strip()
         sel_m = str(self.cmb_model.currentData() or "").strip()
@@ -1166,8 +1168,12 @@ class SettingsDialog(QDialog):
         updated["browser_shortcut"] = self.inp_shortcut.text().strip() or "Ctrl+Shift+K"
         updated["open_access_media_enabled"] = bool(self.chk_media_def.isChecked())
 
+        ai_changed = (
+            updated["gemini_api_key"] != old_key
+            or str(updated.get("selected_model") or "").strip() != old_model
+        )
         save_settings(updated)
-        SERVICES.notify_settings_changed()
+        SERVICES.notify_settings_changed(ai_changed=ai_changed)
         tooltip(
             tr(
                 updated["ui_language"],

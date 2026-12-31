@@ -415,7 +415,7 @@ class SourcesDialog(QDialog):
         elif not active and doc_hash in cur:
             cur = [h for h in cur if h != doc_hash]
         self.settings = update_settings({"active_doc_hashes": cur})
-        SERVICES.notify_settings_changed()
+        SERVICES.notify_settings_changed(ai_changed=False)
 
     def _toggle_all(self, enable: bool) -> None:
         if self._indexing:
@@ -425,7 +425,7 @@ class SourcesDialog(QDialog):
         docs = svc.rag.list_cached_documents()
         new_active = [str(d["doc_hash"]) for d in docs] if enable else []
         self.settings = update_settings({"active_doc_hashes": new_active})
-        SERVICES.notify_settings_changed()
+        SERVICES.notify_settings_changed(ai_changed=False)
         self._reload_list()
 
     def _show_chapters(self, doc: dict[str, Any]) -> None:
@@ -466,7 +466,7 @@ class SourcesDialog(QDialog):
         svc.rag.delete_cached_document(doc_hash)
         cur = [h for h in (self.settings.get("active_doc_hashes") or []) if h != doc_hash]
         self.settings = update_settings({"active_doc_hashes": cur})
-        SERVICES.notify_settings_changed()
+        SERVICES.notify_settings_changed(ai_changed=False)
         self._reload_list()
         tooltip(
             tr(
@@ -545,7 +545,7 @@ class SourcesDialog(QDialog):
                 cur.append(h)
         self.settings = update_settings({"active_doc_hashes": cur})
         self._reload_list()
-        SERVICES.notify_settings_changed()
+        SERVICES.notify_settings_changed(ai_changed=False)
         n = len(new_hashes)
         msg = (
             tr(

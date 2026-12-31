@@ -1266,6 +1266,9 @@ class TestClinSymForAnki(unittest.TestCase):
             "opzioni": [
                 {"testo": "Embolia polmonare", "corretta": True, "spiegazione": "Quadro tipico."},
                 {"testo": "Asma bronchiale", "corretta": False, "spiegazione": "No."},
+                {"testo": "Pneumotorace spontaneo", "corretta": False, "spiegazione": "No."},
+                {"testo": "Polmonite comunitaria", "corretta": False, "spiegazione": "No."},
+                {"testo": "Scompenso cardiaco acuto", "corretta": False, "spiegazione": "No."},
             ],
             "sintesi_diagnostico_terapeutica": "Angio-TC polmonare e anticoagulazione.",
             "perla_clinica": "Valuta probabilità clinica con score di Wells.",

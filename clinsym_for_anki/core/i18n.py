@@ -194,6 +194,7 @@ def get_qbank_ui_strings(lang: Any) -> dict[str, str]:
         "card_origin": tr(l, it="Flashcard di origine", en="Source flashcards", es="Tarjetas de origen", fr="Flashcards d'origine", de="Quellkarten"),
         "btn_open_browse": tr(l, it="Apri in Sfoglia", en="Open in Browse", es="Abrir en Explorar", fr="Ouvrir dans Parcourir", de="In Verwaltung öffnen"),
         "card_sources": tr(l, it="Fonti cliniche di riferimento", en="Clinical references", es="Fuentes clínicas de referencia", fr="Références cliniques", de="Klinische Quellen"),
+        "web_grounding_unavailable": tr(l, it="Verifica Web non disponibile per questo quesito (generato da flashcard/fonti locali).", en="Web verification unavailable for this question (generated from flashcards/local sources).", es="Verificación web no disponible para esta pregunta (generada desde tarjetas/fuentes locales).", fr="Vérification web indisponible pour cette question (générée à partir des cartes/sources locales).", de="Web-Prüfung für diese Frage nicht verfügbar (aus Karten/lokalen Quellen erstellt)."),
         "btn_open_src": tr(l, it="Apri fonte", en="Open source", es="Abrir fuente", fr="Ouvrir la source", de="Quelle öffnen"),
         "show_web_brief": tr(l, it="Mostra sintesi delle evidenze", en="Show evidence summary", es="Mostrar resumen de evidencia", fr="Afficher la synthèse", de="Evidenzübersicht anzeigen"),
         "show_excerpt": tr(l, it="Mostra estratto", en="Show excerpt", es="Mostrar extracto", fr="Afficher l'extrait", de="Auszug anzeigen"),

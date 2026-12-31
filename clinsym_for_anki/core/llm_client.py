@@ -135,6 +135,70 @@ def strip_thinking_blocks(text: str) -> str:
     return cleaned.strip()
 
 
+def _strip_trailing_commas_outside_strings(text: str) -> str:
+    """Remove trailing commas before `}` or `]` strictly outside JSON string literals."""
+    out: list[str] = []
+    n = len(text)
+    in_str = False
+    escape = False
+    i = 0
+    while i < n:
+        ch = text[i]
+        if escape:
+            out.append(ch)
+            escape = False
+            i += 1
+            continue
+        if in_str:
+            out.append(ch)
+            if ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _try_parse_json_dict(candidate: str) -> dict[str, Any] | None:
+    if not candidate:
+        return None
+    for variant in (candidate, _strip_trailing_commas_outside_strings(candidate)):
+        for strict_flag in (True, False):
+            try:
+                parsed = json.loads(variant, strict=strict_flag)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+    candidate_single_line = re.sub(
+        r"[\x00-\x08\x0b\x0c\x0e-\x1f]",
+        " ",
+        _strip_trailing_commas_outside_strings(candidate),
+    )
+    try:
+        parsed = json.loads(candidate_single_line, strict=False)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    return None
+
+
 def extract_json_safely(raw_text: str) -> dict[str, Any]:
     cleaned = strip_thinking_blocks(raw_text)
     for strict_flag in (True, False):
@@ -147,25 +211,22 @@ def extract_json_safely(raw_text: str) -> dict[str, Any]:
         except Exception:
             pass
 
-    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE)
-    if fence_match:
-        candidate = fence_match.group(1)
-        for strict_flag in (True, False):
-            try:
-                parsed = json.loads(candidate, strict=strict_flag)
-                if isinstance(parsed, dict):
-                    return parsed
-            except Exception:
-                pass
-        cleaned = candidate
+    for fence_match in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE):
+        parsed_f = _try_parse_json_dict(fence_match.group(1))
+        if parsed_f is not None:
+            return parsed_f
 
-    start_idx = cleaned.find("{")
-    if start_idx != -1:
+    search_pos = 0
+    n_clean = len(cleaned)
+    while search_pos < n_clean:
+        start_idx = cleaned.find("{", search_pos)
+        if start_idx == -1:
+            break
         depth = 0
         in_str = False
         escape = False
         end_idx = -1
-        for i in range(start_idx, len(cleaned)):
+        for i in range(start_idx, n_clean):
             ch = cleaned[i]
             if escape:
                 escape = False
@@ -185,21 +246,10 @@ def extract_json_safely(raw_text: str) -> dict[str, Any]:
                         end_idx = i
                         break
         candidate = cleaned[start_idx : end_idx + 1] if end_idx != -1 else cleaned[start_idx:]
-        candidate_fixed = re.sub(r",\s*([}\]])", r"\1", candidate)
-        for strict_flag in (True, False):
-            try:
-                parsed = json.loads(candidate_fixed, strict=strict_flag)
-                if isinstance(parsed, dict):
-                    return parsed
-            except Exception:
-                pass
-        candidate_single_line = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", candidate_fixed)
-        try:
-            parsed = json.loads(candidate_single_line, strict=False)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            pass
+        parsed_obj = _try_parse_json_dict(candidate)
+        if parsed_obj is not None:
+            return parsed_obj
+        search_pos = (end_idx + 1) if end_idx != -1 else (start_idx + 1)
 
     raise ValueError(
         f"Invalid structured JSON response from Gemini model. Detail: {cleaned[:260]}"
@@ -457,10 +507,15 @@ class LLMClient:
         else:
             self.gemini_api_key = str(gemini_api_key).strip()
         self._lock = threading.RLock()
+        self._tls = threading.local()
         self.ui_language = DEFAULT_LANGUAGE
         self._session = HttpSession()
         self._thinking_support_cache: dict[str, bool] = {}
         self._gemini_models_cache: tuple[float, str, bool, list[str], Optional[str]] = (0.0, "", False, [], None)
+
+    @property
+    def last_finish_reason(self) -> str:
+        return str(getattr(self._tls, "last_finish_reason", "") or "")
 
     @property
     def has_gemini_key(self) -> bool:
@@ -906,6 +961,7 @@ class LLMClient:
         stop_event: threading.Event | None = None,
     ) -> tuple[str, list[dict[str, str]]]:
         self._check_stop(stop_event)
+        self._tls.last_finish_reason = ""
         key, def_think, def_lvl = self._snapshot_config()
         lang = self._ui_lang()
         if not key:
@@ -1127,17 +1183,28 @@ class LLMClient:
 
         candidates = data.get("candidates") or []
         if not candidates:
-            raise RuntimeError(
-                self._redact(
+            prompt_fb = data.get("promptFeedback") if isinstance(data.get("promptFeedback"), dict) else {}
+            block_reason = str(prompt_fb.get("blockReason") or "").strip().upper()
+            if block_reason:
+                self._tls.last_finish_reason = block_reason
+                raise RuntimeError(
                     tr(
                         lang,
-                        it=f"Nessun candidato restituito dall'API Google Gemini: {str(data)[:240]}",
-                        en=f"No candidate returned by Google Gemini API: {str(data)[:240]}",
-                        es=f"La API de Google Gemini no devolvió candidatos: {str(data)[:240]}",
-                        fr=f"Aucun candidat renvoyé par l'API Google Gemini : {str(data)[:240]}",
-                        de=f"Kein Kandidat von der Google-Gemini-API zurückgegeben: {str(data)[:240]}",
-                    ),
-                    key_override=key,
+                        it=f"Gemini ha bloccato la richiesta ({block_reason}). Riprova o riformula il quesito clinico.",
+                        en=f"Gemini blocked the prompt ({block_reason}). Retry or rephrase the clinical request.",
+                        es=f"Gemini bloqueó la solicitud ({block_reason}). Inténtalo de nuevo o reformula la consulta clínica.",
+                        fr=f"Gemini a bloqué la requête ({block_reason}). Réessayez ou reformulez la demande clinique.",
+                        de=f"Gemini hat die Anfrage blockiert ({block_reason}). Bitte erneut versuchen oder umformulieren.",
+                    )
+                )
+            raise RuntimeError(
+                tr(
+                    lang,
+                    it="Nessun candidato restituito dall'API Google Gemini. Riprova tra qualche istante.",
+                    en="No candidate returned by Google Gemini API. Please retry in a moment.",
+                    es="La API de Google Gemini no devolvió candidatos. Inténtalo de nuevo en unos instantes.",
+                    fr="Aucun candidat renvoyé par l'API Google Gemini. Réessayez dans un instant.",
+                    de="Kein Kandidat von der Google-Gemini-API zurückgegeben. Bitte kurz erneut versuchen.",
                 )
             )
         first_cand = candidates[0] if isinstance(candidates[0], dict) else {}
@@ -1204,7 +1271,18 @@ class LLMClient:
             )
 
         # Concatenate parts without injecting artificial mid-sentence newlines (Gemini API splits text chunks across parts)
+        self._tls.last_finish_reason = finish_reason
         text_out = strip_thinking_blocks("".join(t for t in visible if t))
+        if finish_reason == "MAX_TOKENS" and not json_mode:
+            trunc_note = tr(
+                lang,
+                it="\n\n*[Risposta troncata per limite token — chiedi di continuare o riduci il livello di ragionamento.]*",
+                en="\n\n*[Response truncated due to token limit — ask to continue or lower Thinking Level.]*",
+                es="\n\n*[Respuesta truncada por límite de tokens — pide continuar o reduce el nivel de razonamiento.]*",
+                fr="\n\n*[Réponse tronquée en raison de la limite de jetons — demandez la suite ou réduisez le niveau de raisonnement.]*",
+                de="\n\n*[Antwort wegen Token-Limit abgeschnitten — bitte um Fortsetzung oder senke das Thinking-Level.]*",
+            )
+            text_out = f"{text_out}{trunc_note}"
         used_search = bool("tools" in body and use_google_search)
         grounded_sources = _extract_grounding_sources(first_cand, raw_text=text_out) if used_search else []
         return text_out, grounded_sources
@@ -1298,8 +1376,11 @@ class LLMClient:
             if remaining < 5.0:
                 raise
             rem_repair = min(32, max(5, int(remaining)))
+            raw_snip = raw or "(empty)"
+            if len(raw_snip) > 1800:
+                raw_snip = raw_snip[:1200] + "\n...[truncated]...\n" + raw_snip[-400:]
             repair_messages = messages + [
-                {"role": "assistant", "content": raw or "(empty)"},
+                {"role": "assistant", "content": raw_snip},
                 {
                     "role": "user",
                     "content": (

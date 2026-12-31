@@ -30,6 +30,8 @@ import re
 from typing import Any
 import zlib
 
+from .visuals import VITAL_THRESHOLDS
+
 
 _NEGATION_RE = re.compile(
     r"\b(?:assent\w*|negativ\w*|nega\w*|senza|privo\s+di|priva\s+di|privi\s+di|"
@@ -341,13 +343,13 @@ def render_patient_svg(
 
     # ---- Clinical Semiology Detection (prefix & postfix negation safe) ----
     has_jaundice = _has_affirmative(obs_blob, r"\b(?:itter\w*|subitter\w*|icter\w*|jaundic\w*|cute\s+giall\w*|yellow(?:ish)?\s+(?:skin|sclera\w*))\b")
-    has_cyanosis = spo2 <= 88 or _has_affirmative(obs_blob, r"\b(?:cianos\w*|cianotic\w*|acrocianos\w*|cyanos\w*|cyanotic|blu(?:e|ish)\s+(?:lips|nails|extremities))\b")
-    has_pallor = pas < 90 or _has_affirmative(
+    has_cyanosis = spo2 <= VITAL_THRESHOLDS["spo2"]["crit_low"] or _has_affirmative(obs_blob, r"\b(?:cianos\w*|cianotic\w*|acrocianos\w*|cyanos\w*|cyanotic|blu(?:e|ish)\s+(?:lips|nails|extremities))\b")
+    has_pallor = pas < VITAL_THRESHOLDS["pa_sistolica"]["crit_low"] or _has_affirmative(
         obs_blob,
         r"\b(?:pallid\w*|pallor\w*|pale|esangue|ashen|(?:cute|mucose|congiuntive|aspetto)\s+anemic\w*)\b",
     )
     has_flushed = (
-        tc >= 38.0
+        tc >= VITAL_THRESHOLDS["tc"]["warn_high"]
         or _has_affirmative(skin_insp_blob, r"\b(?:iperemic\w*|arrossat\w*|rubicond\w*|pletoric\w*|flushed|plethoric|febbril\w*)\b")
         or _has_affirmative(
             obs_blob,
@@ -365,7 +367,7 @@ def render_patient_svg(
     )
     consc_is_alert = _has_affirmative(consc_txt, r"\b(?:vigil\w*|alert|awake)\b")
     eyes_drowsy = (not eyes_closed) and (
-        gcs < 15
+        gcs < VITAL_THRESHOLDS["gcs"]["warn_low"]
         or _has_affirmative(
             consc_txt + ". " + insp_txt,
             r"\b(?:sonnolent\w*|torpid\w*|obnubilat\w*|obtund\w*|drowsy|letharg\w*)\b",

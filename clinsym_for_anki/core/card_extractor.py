@@ -413,6 +413,36 @@ def filter_extracted_cards(
     return pool
 
 
+_GENERIC_ANKI_TAGS = {
+    "marked", "leech", "suspended", "flagged", "highyield", "high_yield", "review", "exam", "anki",
+}
+
+
+def _specific_tag_keys(tags: list[str]) -> set[str]:
+    out: set[str] = set()
+    for raw in tags or []:
+        t = str(raw or "").strip().lower()
+        if len(t) < 2 or t in _GENERIC_ANKI_TAGS:
+            continue
+        out.add(t)
+        leaf = t.split("::")[-1].strip()
+        if len(leaf) >= 3 and leaf not in _GENERIC_ANKI_TAGS:
+            out.add(leaf)
+    return out
+
+
+def _cards_share_specific_topic(a: ExtractedCard, b: ExtractedCard) -> bool:
+    a_tags = _specific_tag_keys(a.tags)
+    b_tags = _specific_tag_keys(b.tags)
+    if a_tags and b_tags and (a_tags & b_tags):
+        return True
+    th_a = str(a.topic_hint or "").strip().lower()
+    th_b = str(b.topic_hint or "").strip().lower()
+    if len(th_a) >= 4 and th_a == th_b:
+        return True
+    return False
+
+
 def build_question_seeds(
     cards: list[ExtractedCard],
     num_questions: int,
@@ -464,7 +494,7 @@ def build_question_seeds(
         chosen_primary.append(pool[idx_cyc % len(pool)])
         idx_cyc += 1
 
-    # Optionally attach up to 1 closely related companion card from the unused pool (same deck/topic)
+    # Optionally attach up to 1 closely related companion card from the unused pool (shared specific tag or topic_hint)
     used_nids = {c.nid for c in chosen_primary}
     unused = [c for c in pool if c.nid not in used_nids]
 
@@ -472,14 +502,10 @@ def build_question_seeds(
     for primary in chosen_primary:
         group = [primary]
         if combine_related and unused:
-            primary_tags = set(primary.tags)
-            match_idx = -1
-            for i, cand in enumerate(unused):
-                if cand.deck_name == primary.deck_name or (primary_tags and (primary_tags & set(cand.tags))):
-                    match_idx = i
-                    break
-            if match_idx != -1:
-                group.append(unused.pop(match_idx))
+            match_indices = [i for i, cand in enumerate(unused) if _cards_share_specific_topic(primary, cand)]
+            if match_indices:
+                pick_idx = rng.choice(match_indices)
+                group.append(unused.pop(pick_idx))
         seeds.append(group)
 
     return seeds
@@ -535,12 +561,11 @@ def pick_next_card_seed(
 
     group = [primary]
     if combine_related and len(remaining) > 2:
-        p_tags = set(primary.tags)
         companions = [
             c for c in remaining
-            if c.nid != primary.nid and (c.deck_name == primary.deck_name or (p_tags and (p_tags & set(c.tags))))
+            if c.nid != primary.nid and _cards_share_specific_topic(primary, c)
         ]
         if companions:
-            group.append(companions[0])
+            group.append(rng.choice(companions))
 
     return group, cycled

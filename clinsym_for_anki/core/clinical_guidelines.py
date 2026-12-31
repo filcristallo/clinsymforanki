@@ -139,9 +139,36 @@ def get_conflict_mode_tooltip(mode_key: str, lang: str = "it") -> str:
     )
 
 
-def build_guideline_policy_prompt_block(profile_key: str, conflict_mode: str, lang: str = "it") -> str:
+def build_guideline_policy_prompt_block(
+    profile_key: str,
+    conflict_mode: str,
+    lang: str = "it",
+    source_mode: str = "hybrid",
+) -> str:
     prof = GUIDELINE_PROFILES.get(profile_key, GUIDELINE_PROFILES["it_eu"])
     is_it = str(lang or "it").lower().startswith("it")
+    mode = str(source_mode or "hybrid").strip().lower()
+
+    if mode == "cards_rag":
+        return (
+            "I documenti clinici locali (RAG) forniti nel prompt e la flashcard Anki hanno priorità primaria per "
+            "criteri diagnostici, soglie e terapia; usa il profilo regionale selezionato solo come cornice secondaria "
+            "senza sovrascrivere le dispense locali con memoria non verificata."
+            if is_it
+            else "The local RAG clinical documents provided above and the selected Anki flashcard take primary precedence "
+            "for diagnostic criteria, thresholds, and therapy; use the selected regional profile only as secondary framing "
+            "without overriding the provided local documents from unverified memory."
+        )
+
+    if mode == "cards_only":
+        return (
+            "Ancora rigorosamente la vignetta clinica, le soglie e la risposta corretta alla flashcard Anki selezionata "
+            "senza introdurre aggiornamenti di linee guida non verificati da memoria."
+            if is_it
+            else "Anchor the clinical vignette, thresholds, and correct answer strictly to the selected Anki flashcard "
+            "without asserting unverified guideline updates from memory."
+        )
+
     directive = prof["authority_directive_it"] if is_it else prof["authority_directive_en"]
 
     if conflict_mode == "active_comparison":

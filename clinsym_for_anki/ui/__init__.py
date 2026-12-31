@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from ..core.llm_client import LLMClient
-from ..core.open_access_media import OpenAccessMediaProvider
+from ..core.open_access_media import OpenAccessMediaProvider, clear_data_uri_mem_cache
 from ..core.rag_engine import LocalRAGEngine
 from ..core.storage import load_settings
 
@@ -51,6 +51,7 @@ class _ServiceRegistry:
         def _cleanup(w: Any = worker) -> None:
             with self._lock:
                 self._active_threads.discard(w)
+                _ABANDONED_THREADS.discard(w)
             try:
                 if hasattr(w, "deleteLater"):
                     w.deleteLater()
@@ -67,6 +68,7 @@ class _ServiceRegistry:
             return
         with self._lock:
             self._active_threads.discard(worker)
+            _ABANDONED_THREADS.discard(worker)
         try:
             if hasattr(worker, "isRunning") and not worker.isRunning() and hasattr(worker, "deleteLater"):
                 worker.deleteLater()
@@ -93,8 +95,8 @@ class _ServiceRegistry:
                 continue
         return None
 
-    def notify_settings_changed(self) -> None:
-        """Refresh settings, theme, language, scale, and AI status across Tools menu and all open ClinSym windows."""
+    def notify_settings_changed(self, ai_changed: bool = False) -> None:
+        """Refresh settings, theme, language, scale, and (only if AI config changed) AI status across open windows."""
         self.ensure_initialized()
         try:
             from .browser_integration import refresh_browser_buttons, refresh_tools_menu_language
@@ -106,7 +108,10 @@ class _ServiceRegistry:
         for win in list(self.open_windows):
             try:
                 if hasattr(win, "refresh_from_settings"):
-                    win.refresh_from_settings()
+                    try:
+                        win.refresh_from_settings(ai_changed=ai_changed)
+                    except TypeError:
+                        win.refresh_from_settings()
             except Exception:
                 continue
 
@@ -147,6 +152,8 @@ class _ServiceRegistry:
                     self.media._session.close()
                 except Exception:
                     pass
+        # Clear cached base64 data URIs from memory on profile switch / exit
+        clear_data_uri_mem_cache()
         # Shared 1.5s wall-clock wait budget; keep any still-running QThread referenced so GC never SIGABRTs
         deadline = time.monotonic() + 1.5
         for t in threads:
@@ -154,8 +161,11 @@ class _ServiceRegistry:
                 rem_ms = int(max(0.0, (deadline - time.monotonic()) * 1000.0))
                 if hasattr(t, "isRunning") and t.isRunning() and hasattr(t, "wait") and rem_ms > 0:
                     t.wait(rem_ms)
-                if hasattr(t, "isRunning") and t.isRunning():
-                    _ABANDONED_THREADS.add(t)
+                with self._lock:
+                    if hasattr(t, "isRunning") and t.isRunning():
+                        _ABANDONED_THREADS.add(t)
+                    else:
+                        _ABANDONED_THREADS.discard(t)
             except Exception:
                 pass
 

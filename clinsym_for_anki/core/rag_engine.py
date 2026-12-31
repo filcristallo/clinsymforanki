@@ -16,6 +16,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 import json
 import math
+import operator
 import os
 from pathlib import Path
 import re
@@ -91,6 +92,26 @@ class DocumentChunk:
     text: str
 
 
+_CLINICAL_COMPOUND_RE = re.compile(
+    r"(?<![a-z0-9])(?:"
+    r"[a-z]{1,8}-(?:\d+[a-z0-9]*|[a-z]\d+)"
+    r"|(?:k|na|h|ca|mg|fe|cu|zn)\d*\+"
+    r"|(?:cl|hco3|oh|no3|po4)\d*-"
+    r"|cd\d+\+?"
+    r")(?![a-z0-9])"
+)
+_CLINICAL_SUBTYPE_RE = re.compile(
+    r"(?<![a-z0-9])("
+    r"epatit\w*|hepatit\w*|vitamin\w*|tipo|type|classe|class|grado|grade|"
+    r"stadio|stage|fattor\w*|factor\w*|grupp\w*|group\w*"
+    r")\s+([a-z0-9])(?![a-z0-9])"
+)
+_ABBREV_BEFORE_DOT_RE = re.compile(
+    r"(?:^|[\s(\[/])(?:pag|pagg|pp?|es|vs|fig|tab|cap|dr|prof|ca|max|min|approx|al|art|vol|nr|n|ecc|etc|[a-z](?:\.[a-z])+)$",
+    re.IGNORECASE,
+)
+
+
 def _fold_diacritics(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", str(text or ""))
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
@@ -98,8 +119,76 @@ def _fold_diacritics(text: str) -> str:
 
 def _tokenize_medical(text: str) -> list[str]:
     folded = _fold_diacritics(text).lower()
-    tokens = re.findall(r"[^\W_]{2,}", folded, flags=re.UNICODE)
-    return [t for t in tokens if t not in STOPWORDS]
+    preserved: list[str] = []
+    for m in _CLINICAL_COMPOUND_RE.finditer(folded):
+        preserved.append(m.group(0))
+    for m in _CLINICAL_SUBTYPE_RE.finditer(folded):
+        preserved.append(f"{m.group(1)} {m.group(2)}")
+    tokens = [t for t in re.findall(r"[^\W_]{2,}", folded, flags=re.UNICODE) if t not in STOPWORDS]
+    return preserved + tokens
+
+
+def _select_query_tokens(query: str, max_tokens: int = 32) -> list[str]:
+    toks = list(dict.fromkeys(_tokenize_medical(query)))
+    if len(toks) <= max_tokens:
+        return toks
+    tail_keep = min(8, max_tokens // 4)
+    head_keep = max_tokens - tail_keep
+    return toks[:head_keep] + toks[-tail_keep:]
+
+
+def _norm_heading_key(text: str) -> str:
+    stripped = re.sub(r"^[#*\s]+", "", str(text or "")).strip(" #*")
+    return re.sub(r"\s+", " ", stripped).lower()
+
+
+def _is_pipe_table(para: str) -> bool:
+    lines = [ln.strip() for ln in para.splitlines() if ln.strip()]
+    if len(lines) < 2 or " | " not in lines[0]:
+        return False
+    pipe_lines = sum(1 for ln in lines if " | " in ln)
+    return pipe_lines >= 2
+
+
+def _split_table_with_header(para: str, chunk_size: int) -> list[str]:
+    lines = [ln.strip() for ln in para.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return [para]
+    header = lines[0]
+    out: list[str] = []
+    cur_rows = [header]
+    cur_len = len(header)
+    for row in lines[1:]:
+        add_len = len(row) + 1
+        if len(cur_rows) > 1 and cur_len + add_len > chunk_size:
+            out.append("\n".join(cur_rows))
+            cur_rows = [header, row]
+            cur_len = len(header) + 1 + len(row)
+        else:
+            cur_rows.append(row)
+            cur_len += add_len
+    if len(cur_rows) > 1 or not out:
+        out.append("\n".join(cur_rows))
+    return out
+
+
+def _split_sentences_medical(para: str) -> list[str]:
+    sentences: list[str] = []
+    start = 0
+    for m in re.finditer(r"[.!?]\s+", para):
+        punct = para[m.start()]
+        if punct == ".":
+            before = para[start : m.start()]
+            if _ABBREV_BEFORE_DOT_RE.search(before):
+                continue
+        seg = para[start : m.start() + 1].strip()
+        if seg:
+            sentences.append(seg)
+        start = m.end()
+    tail = para[start:].strip()
+    if tail:
+        sentences.append(tail)
+    return sentences or [para]
 
 
 def _is_toc_or_noise_chunk(text: str) -> bool:
@@ -121,15 +210,57 @@ def chunk_parsed_document(
     para_units: list[tuple[int, str, str]] = []
 
     for page in doc.pages:
-        if page.headings:
-            current_chapter = page.headings[0]
+        heading_map = {_norm_heading_key(h): h for h in (page.headings or []) if _norm_heading_key(h)}
         if not page.text:
+            if page.headings:
+                current_chapter = page.headings[0]
             continue
-        for para in [p.strip() for p in page.text.split("\n\n") if p.strip()]:
+
+        raw_paras = [p.strip() for p in page.text.split("\n\n") if p.strip()]
+        # Split paragraphs that contain an inline heading line so chapter transitions stay exact
+        expanded_paras: list[str] = []
+        matched_any_heading = False
+        for para in raw_paras:
+            if not heading_map or "\n" not in para or _is_pipe_table(para):
+                if heading_map and _norm_heading_key(para) in heading_map:
+                    matched_any_heading = True
+                expanded_paras.append(para)
+                continue
+            buf_ln: list[str] = []
+            for ln in para.splitlines():
+                if _norm_heading_key(ln) in heading_map:
+                    matched_any_heading = True
+                    if buf_ln:
+                        expanded_paras.append("\n".join(buf_ln).strip())
+                        buf_ln = []
+                    expanded_paras.append(ln.strip())
+                else:
+                    buf_ln.append(ln)
+            if buf_ln:
+                expanded_paras.append("\n".join(buf_ln).strip())
+
+        if page.headings and not matched_any_heading:
+            current_chapter = page.headings[0]
+
+        for para in expanded_paras:
+            if not para:
+                continue
+            p_key = _norm_heading_key(para)
+            if p_key in heading_map:
+                current_chapter = heading_map[p_key]
+            else:
+                first_ln = para.splitlines()[0].strip()
+                f_key = _norm_heading_key(first_ln)
+                if f_key in heading_map:
+                    current_chapter = heading_map[f_key]
+
             if len(para) <= chunk_size:
                 para_units.append((page.page_num, current_chapter, para))
+            elif _is_pipe_table(para):
+                for tbl_chunk in _split_table_with_header(para, chunk_size):
+                    para_units.append((page.page_num, current_chapter, tbl_chunk))
             else:
-                sentences = re.split(r"(?<=[.!?])\s+", para)
+                sentences = _split_sentences_medical(para)
                 sub_buf = ""
                 for sent in sentences:
                     if len(sub_buf) + len(sent) + 1 <= chunk_size:
@@ -178,29 +309,32 @@ def chunk_parsed_document(
         added_len = len(p_text) + (2 if buf_texts else 0)
         if buf_texts and (buf_len + added_len > chunk_size):
             flush_buffer()
-            ov_t: list[str] = []
-            ov_p: list[int] = []
-            ov_c: list[str] = []
-            ov_len = 0
-            for prev_t, prev_p, prev_c in zip(reversed(buf_texts), reversed(buf_pages), reversed(buf_chapters)):
-                if ov_len + len(prev_t) <= chunk_overlap:
-                    ov_t.insert(0, prev_t)
-                    ov_p.insert(0, prev_p)
-                    ov_c.insert(0, prev_c)
-                    ov_len += len(prev_t) + 2
-                else:
-                    if not ov_t and chunk_overlap > 0:
-                        tail = prev_t[-chunk_overlap:].strip()
-                        sp = tail.find(" ")
-                        if 0 < sp < 40:
-                            tail = tail[sp + 1 :]
-                        if tail:
-                            ov_t.append(tail)
-                            ov_p.append(prev_p)
-                            ov_c.append(prev_c)
-                            ov_len = len(tail)
-                    break
-            buf_texts, buf_pages, buf_chapters, buf_len = ov_t, ov_p, ov_c, ov_len
+            if _is_pipe_table(p_text):
+                buf_texts, buf_pages, buf_chapters, buf_len = [], [], [], 0
+            else:
+                ov_t: list[str] = []
+                ov_p: list[int] = []
+                ov_c: list[str] = []
+                ov_len = 0
+                for prev_t, prev_p, prev_c in zip(reversed(buf_texts), reversed(buf_pages), reversed(buf_chapters)):
+                    if ov_len + len(prev_t) <= chunk_overlap:
+                        ov_t.insert(0, prev_t)
+                        ov_p.insert(0, prev_p)
+                        ov_c.insert(0, prev_c)
+                        ov_len += len(prev_t) + 2
+                    else:
+                        if not ov_t and chunk_overlap > 0:
+                            tail = prev_t[-chunk_overlap:].strip()
+                            sp = tail.find(" ")
+                            if 0 < sp < 40:
+                                tail = tail[sp + 1 :]
+                            if tail:
+                                ov_t.append(tail)
+                                ov_p.append(prev_p)
+                                ov_c.append(prev_c)
+                                ov_len = len(tail)
+                        break
+                buf_texts, buf_pages, buf_chapters, buf_len = ov_t, ov_p, ov_c, ov_len
 
         buf_texts.append(p_text)
         buf_pages.append(p_num)
@@ -234,10 +368,59 @@ def _harden_path_mode(path: Path, mode: int) -> None:
             pass
 
 
-def _save_embeddings_bin(path: Path, vectors: list[list[float]]) -> int:
+class _FlatEmbeddings:
+    """Compact float32 embedding matrix backed by a single flat `array('f')` + zero-copy `memoryview` slices."""
+
+    __slots__ = ("_flat", "count", "dim", "_mv")
+
+    def __init__(self, flat: array, count: int, dim: int) -> None:
+        self._flat = flat
+        self.count = int(count)
+        self.dim = int(dim)
+        self._mv = memoryview(self._flat)
+
+    @classmethod
+    def from_vectors(cls, vectors: Any) -> "_FlatEmbeddings | list[Any]":
+        if isinstance(vectors, cls):
+            return vectors
+        if not vectors:
+            return []
+        dim = len(vectors[0])
+        if dim <= 0:
+            return []
+        flat = array("f")
+        cnt = 0
+        for row in vectors:
+            flat.extend(float(x) for x in row[:dim])
+            cnt += 1
+        return cls(flat, cnt, dim)
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __bool__(self) -> bool:
+        return self.count > 0 and self.dim > 0
+
+    def __getitem__(self, idx: int) -> memoryview:
+        if idx < 0:
+            idx += self.count
+        if idx < 0 or idx >= self.count:
+            raise IndexError(idx)
+        start = idx * self.dim
+        return self._mv[start : start + self.dim]
+
+    def __iter__(self):
+        for i in range(self.count):
+            yield self[i]
+
+
+def _save_embeddings_bin(path: Path, vectors: Any) -> int:
     if not vectors:
         atomic_write_bytes(path, b"", mode=0o600)
         return 0
+    if isinstance(vectors, _FlatEmbeddings):
+        atomic_write_bytes(path, vectors._flat.tobytes(), mode=0o600)
+        return vectors.dim
     dim = len(vectors[0])
     flat = array("f")
     for row in vectors:
@@ -246,7 +429,7 @@ def _save_embeddings_bin(path: Path, vectors: list[list[float]]) -> int:
     return dim
 
 
-def _load_embeddings_bin(path: Path, count: int, dim: int) -> list[list[float]]:
+def _load_embeddings_bin(path: Path, count: int, dim: int) -> _FlatEmbeddings | list[Any]:
     if not path.is_file() or count <= 0 or dim <= 0:
         return []
     try:
@@ -255,13 +438,15 @@ def _load_embeddings_bin(path: Path, count: int, dim: int) -> list[list[float]]:
         flat.frombytes(raw)
         if len(flat) < count * dim:
             return []
-        return [list(flat[i * dim : (i + 1) * dim]) for i in range(count)]
+        return _FlatEmbeddings(flat, count, dim)
     except Exception:
         return []
 
 
-def _dot(a: list[float], b: list[float]) -> float:
-    return sum(x * y for x, y in zip(a, b))
+def _dot(a: Any, b: Any) -> float:
+    if hasattr(math, "sumprod"):
+        return float(math.sumprod(a, b))
+    return float(sum(map(operator.mul, a, b)))
 
 
 class LocalRAGEngine:
@@ -273,8 +458,9 @@ class LocalRAGEngine:
         _harden_path_mode(self.cache_dir, 0o700)
         self.llm = llm_client
         self._lock = threading.RLock()
-        self._mem_store: dict[str, tuple[dict[str, Any], list[DocumentChunk], list[list[float]]]] = {}
+        self._mem_store: dict[str, tuple[dict[str, Any], list[DocumentChunk], Any]] = {}
         self._query_embed_cache: dict[tuple[str, str], tuple[float, list[float]]] = {}
+        self._bm25_token_cache: dict[str, tuple[Counter[str], int]] = {}
         self._fts_db_path = self.cache_dir / "rag_fts5.sqlite3"
         self._fts_lock = _get_fts_path_lock(self._fts_db_path)
         self._fts_available: bool | None = None
@@ -458,7 +644,7 @@ class LocalRAGEngine:
         Returns `(used_fts, [(chunk_id, positive_bm25_strength), ...])` ordered best-first.
         """
         clean_hashes = [h for h in doc_hashes if _DOC_HASH_RE.fullmatch(str(h or ""))]
-        tokens = list(dict.fromkeys(_tokenize_medical(query)))[:18]
+        tokens = _select_query_tokens(query)
         if not clean_hashes or not tokens:
             return False, []
         match_expr = " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
@@ -604,7 +790,10 @@ class LocalRAGEngine:
         except ValueError:
             return
         with self._lock:
-            self._mem_store.pop(clean, None)
+            removed = self._mem_store.pop(clean, None)
+            if removed is not None:
+                for ch in removed[1]:
+                    self._bm25_token_cache.pop(ch.chunk_id, None)
             self._fts_delete_doc(clean)
             if folder.exists():
                 shutil.rmtree(folder, ignore_errors=True)
@@ -613,6 +802,7 @@ class LocalRAGEngine:
         with self._lock, self._fts_lock:
             self._mem_store.clear()
             self._query_embed_cache.clear()
+            self._bm25_token_cache.clear()
             self._fts_synced_docs.clear()
             self._fts_available = None
             self._fts_reset_gen += 1
@@ -631,7 +821,7 @@ class LocalRAGEngine:
                 except OSError:
                     pass
 
-    def load_document_from_cache(self, doc_hash: str) -> tuple[dict[str, Any], list[DocumentChunk], list[list[float]]]:
+    def load_document_from_cache(self, doc_hash: str) -> tuple[dict[str, Any], list[DocumentChunk], Any]:
         clean = self._validate_doc_hash(doc_hash)
         folder = self._doc_folder(clean)
         with self._lock:
@@ -687,7 +877,8 @@ class LocalRAGEngine:
                             with self._lock:
                                 _check_stop()
                                 if (folder / "chunks.json").is_file():
-                                    new_dim = _save_embeddings_bin(folder / "embeddings.bin", new_vecs)
+                                    flat_up = _FlatEmbeddings.from_vectors(new_vecs)
+                                    new_dim = _save_embeddings_bin(folder / "embeddings.bin", flat_up)
                                     meta_up = dict(meta)
                                     meta_up["embed_model"] = embed_model
                                     meta_up["embed_dim"] = new_dim
@@ -696,7 +887,7 @@ class LocalRAGEngine:
                                         json.dumps(meta_up, ensure_ascii=False, indent=2),
                                         mode=0o600,
                                     )
-                                    self._mem_store[doc_hash] = (meta_up, chunks, new_vecs)
+                                    self._mem_store[doc_hash] = (meta_up, chunks, flat_up)
                                     meta = meta_up
                     except (ParsingCancelledError, LLMRequestCancelledError):
                         raise
@@ -814,7 +1005,8 @@ class LocalRAGEngine:
             _check_stop()
             folder.mkdir(parents=True, exist_ok=True)
             _harden_path_mode(folder, 0o700)
-            embed_dim = _save_embeddings_bin(folder / "embeddings.bin", embeddings) if embeddings else 0
+            flat_embeddings = _FlatEmbeddings.from_vectors(embeddings) if embeddings else []
+            embed_dim = _save_embeddings_bin(folder / "embeddings.bin", flat_embeddings) if flat_embeddings else 0
 
             meta: dict[str, Any] = {
                 "cache_version": self.CACHE_VERSION,
@@ -832,7 +1024,7 @@ class LocalRAGEngine:
             if len(self._mem_store) >= 8 and doc_hash not in self._mem_store:
                 oldest_k = next(iter(self._mem_store))
                 self._mem_store.pop(oldest_k, None)
-            self._mem_store[doc_hash] = (meta, chunks, embeddings)
+            self._mem_store[doc_hash] = (meta, chunks, flat_embeddings)
             self._fts_upsert_doc(doc_hash, chunks)
 
         if status_callback:
@@ -874,30 +1066,38 @@ class LocalRAGEngine:
         chunks: list[DocumentChunk],
         k1: float = 1.5,
         b: float = 0.75,
+        token_cache: dict[str, tuple[Counter[str], int]] | None = None,
     ) -> tuple[list[float], list[float], list[int], int]:
         """Return (normalized_scores, raw_scores, matched_unique_counts, unique_query_len)."""
-        q_tokens = _tokenize_medical(query)
-        unique_q = list(dict.fromkeys(q_tokens))
+        unique_q = _select_query_tokens(query)
         n_docs = len(chunks)
         if not unique_q or n_docs == 0:
             return [0.0] * n_docs, [0.0] * n_docs, [0] * n_docs, 0
 
-        doc_tokens_list: list[list[str]] = []
+        doc_entries: list[tuple[Counter[str], int]] = []
         df_counter: Counter[str] = Counter()
+        total_dl = 0
         for ch in chunks:
-            toks = _tokenize_medical(f"{ch.chapter_hint} {ch.chapter_hint} {ch.text}")
-            doc_tokens_list.append(toks)
-            for ut in set(toks):
+            entry = token_cache.get(ch.chunk_id) if token_cache is not None else None
+            if entry is None:
+                toks = _tokenize_medical(f"{ch.chapter_hint} {ch.chapter_hint} {ch.text}")
+                entry = (Counter(toks), len(toks))
+                if token_cache is not None:
+                    if len(token_cache) >= 20000:
+                        token_cache.clear()
+                    token_cache[ch.chunk_id] = entry
+            doc_entries.append(entry)
+            tf, dl = entry
+            total_dl += dl
+            for ut in tf.keys():
                 df_counter[ut] += 1
 
-        avgdl = sum(len(t) for t in doc_tokens_list) / max(n_docs, 1)
+        avgdl = total_dl / max(n_docs, 1)
         raw_scores: list[float] = [0.0] * n_docs
         matched_counts: list[int] = [0] * n_docs
-        for idx, toks in enumerate(doc_tokens_list):
-            if not toks:
+        for idx, (tf, dl) in enumerate(doc_entries):
+            if dl == 0:
                 continue
-            tf = Counter(toks)
-            dl = len(toks)
             s = 0.0
             m_cnt = 0
             for qt in unique_q:
@@ -977,7 +1177,7 @@ class LocalRAGEngine:
         used_fts, fts_hits = self._fts_search_ranked(valid_hashes, query, limit=max(40, top_k * 10))
         lex_rank: dict[int, int] = {}
         lex_strength: dict[int, float] = {}
-        unique_q = list(dict.fromkeys(_tokenize_medical(query)))
+        unique_q = _select_query_tokens(query)
         n_uq = len(unique_q)
 
         if used_fts:
@@ -987,7 +1187,9 @@ class LocalRAGEngine:
                     lex_rank[c_idx] = r_pos
                     lex_strength[c_idx] = strength
         else:
-            bm25_norm, bm25_raw, _matched_cnt, _n = self._compute_bm25_details(query, all_chunks)
+            bm25_norm, bm25_raw, _matched_cnt, _n = self._compute_bm25_details(
+                query, all_chunks, token_cache=self._bm25_token_cache
+            )
             lex_sorted = [i for i in sorted(range(len(all_chunks)), key=lambda k: bm25_raw[k], reverse=True) if bm25_raw[i] > 0.0]
             for r_pos, c_idx in enumerate(lex_sorted, start=1):
                 lex_rank[c_idx] = r_pos

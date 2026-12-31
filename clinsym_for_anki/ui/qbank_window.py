@@ -624,13 +624,18 @@ class ClinSymQBankWindow(QMainWindow):
         except Exception:
             pass
 
-    def refresh_from_settings(self) -> None:
+    def refresh_from_settings(self, ai_changed: bool = False) -> None:
         if self._closing:
             return
+        old_key = str((self.settings or {}).get("gemini_api_key") or "").strip()
+        old_model = str((self.settings or {}).get("selected_model") or "").strip()
         self.settings = load_settings()
+        new_key = str((self.settings or {}).get("gemini_api_key") or "").strip()
+        new_model = str((self.settings or {}).get("selected_model") or "").strip()
         self.is_dark = is_dark_mode(self.settings)
         self._apply_webview_bg_color()
-        self._probe_ai_status()
+        if ai_changed or old_key != new_key or old_model != new_model:
+            self._probe_ai_status()
         self._push_state_to_web()
 
     def refresh_theme(self) -> None:
