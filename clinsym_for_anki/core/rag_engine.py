@@ -16,6 +16,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -225,15 +226,23 @@ def chunk_parsed_document(
     return chunks
 
 
+def _harden_path_mode(path: Path, mode: int) -> None:
+    if os.name == "posix":
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass
+
+
 def _save_embeddings_bin(path: Path, vectors: list[list[float]]) -> int:
     if not vectors:
-        atomic_write_bytes(path, b"")
+        atomic_write_bytes(path, b"", mode=0o600)
         return 0
     dim = len(vectors[0])
     flat = array("f")
     for row in vectors:
         flat.extend(float(x) for x in row[:dim])
-    atomic_write_bytes(path, flat.tobytes())
+    atomic_write_bytes(path, flat.tobytes(), mode=0o600)
     return dim
 
 
@@ -261,6 +270,7 @@ class LocalRAGEngine:
     def __init__(self, llm_client: LLMClient, cache_dir: str | Path | None = None) -> None:
         self.cache_dir = Path(cache_dir) if cache_dir else RAG_CACHE_DIR
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        _harden_path_mode(self.cache_dir, 0o700)
         self.llm = llm_client
         self._lock = threading.RLock()
         self._mem_store: dict[str, tuple[dict[str, Any], list[DocumentChunk], list[list[float]]]] = {}
@@ -269,12 +279,20 @@ class LocalRAGEngine:
         self._fts_lock = _get_fts_path_lock(self._fts_db_path)
         self._fts_available: bool | None = None
         self._fts_synced_docs: set[str] = set()
+        self._fts_reset_gen: int = 0
+
+    def _harden_fts_files(self) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(self._fts_db_path) + suffix)
+            if p.is_file():
+                _harden_path_mode(p, 0o600)
 
     def _fts_db_key(self) -> str:
         return str(self._fts_db_path.resolve())
 
     def _reset_corrupt_fts_db(self) -> None:
         self._fts_synced_docs.clear()
+        self._fts_reset_gen += 1
         with _FTS_PATH_LOCKS_GUARD:
             _FTS_WAL_INITIALIZED.discard(self._fts_db_key())
         for suffix in ("", "-wal", "-shm"):
@@ -292,13 +310,16 @@ class LocalRAGEngine:
             conn: sqlite3.Connection | None = None
             try:
                 self.cache_dir.mkdir(parents=True, exist_ok=True)
+                _harden_path_mode(self.cache_dir, 0o700)
                 need_init = (
                     db_key not in _FTS_WAL_INITIALIZED
                     or not self._fts_db_path.is_file()
                     or self._fts_db_path.stat().st_size == 0
                 )
                 conn = sqlite3.connect(str(self._fts_db_path), timeout=10.0)
+                self._harden_fts_files()
                 conn.execute("PRAGMA busy_timeout=10000;")
+                conn.execute("PRAGMA secure_delete=ON;")
                 if need_init:
                     conn.execute("PRAGMA journal_mode=WAL;")
                     conn.execute("PRAGMA synchronous=NORMAL;")
@@ -307,6 +328,7 @@ class LocalRAGEngine:
                         "chunk_id UNINDEXED, doc_hash UNINDEXED, chapter_hint, text, "
                         "tokenize='unicode61 remove_diacritics 2')"
                     )
+                    self._harden_fts_files()
                     with _FTS_PATH_LOCKS_GUARD:
                         _FTS_WAL_INITIALIZED.add(db_key)
                 self._fts_available = True
@@ -408,6 +430,9 @@ class LocalRAGEngine:
             try:
                 with conn:
                     conn.execute("DELETE FROM rag_chunks_fts WHERE doc_hash = ?", (doc_hash,))
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                conn.execute("VACUUM;")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             except sqlite3.DatabaseError as exc:
                 if _is_sqlite_corruption_error(exc):
                     need_reset = True
@@ -418,6 +443,7 @@ class LocalRAGEngine:
                     conn.close()
                 except Exception:
                     pass
+                self._harden_fts_files()
             if need_reset:
                 self._reset_corrupt_fts_db()
 
@@ -589,11 +615,21 @@ class LocalRAGEngine:
             self._query_embed_cache.clear()
             self._fts_synced_docs.clear()
             self._fts_available = None
+            self._fts_reset_gen += 1
             with _FTS_PATH_LOCKS_GUARD:
                 _FTS_WAL_INITIALIZED.discard(self._fts_db_key())
-            if self.cache_dir.exists():
-                shutil.rmtree(self.cache_dir, ignore_errors=True)
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                if self.cache_dir.exists():
+                    shutil.rmtree(self.cache_dir)
+            except OSError as exc:
+                log_exception("rag_engine.clear_local_cache", exc)
+                raise
+            finally:
+                try:
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)
+                    _harden_path_mode(self.cache_dir, 0o700)
+                except OSError:
+                    pass
 
     def load_document_from_cache(self, doc_hash: str) -> tuple[dict[str, Any], list[DocumentChunk], list[list[float]]]:
         clean = self._validate_doc_hash(doc_hash)
@@ -655,7 +691,11 @@ class LocalRAGEngine:
                                     meta_up = dict(meta)
                                     meta_up["embed_model"] = embed_model
                                     meta_up["embed_dim"] = new_dim
-                                    atomic_write_text(folder / "meta.json", json.dumps(meta_up, ensure_ascii=False, indent=2))
+                                    atomic_write_text(
+                                        folder / "meta.json",
+                                        json.dumps(meta_up, ensure_ascii=False, indent=2),
+                                        mode=0o600,
+                                    )
                                     self._mem_store[doc_hash] = (meta_up, chunks, new_vecs)
                                     meta = meta_up
                     except (ParsingCancelledError, LLMRequestCancelledError):
@@ -773,6 +813,7 @@ class LocalRAGEngine:
         with self._lock:
             _check_stop()
             folder.mkdir(parents=True, exist_ok=True)
+            _harden_path_mode(folder, 0o700)
             embed_dim = _save_embeddings_bin(folder / "embeddings.bin", embeddings) if embeddings else 0
 
             meta: dict[str, Any] = {
@@ -786,8 +827,8 @@ class LocalRAGEngine:
                 "embed_dim": embed_dim,
                 "indexed_at": time.time(),
             }
-            atomic_write_text(folder / "chunks.json", json.dumps([asdict(c) for c in chunks], ensure_ascii=False))
-            atomic_write_text(folder / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+            atomic_write_text(folder / "chunks.json", json.dumps([asdict(c) for c in chunks], ensure_ascii=False), mode=0o600)
+            atomic_write_text(folder / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2), mode=0o600)
             if len(self._mem_store) >= 8 and doc_hash not in self._mem_store:
                 oldest_k = next(iter(self._mem_store))
                 self._mem_store.pop(oldest_k, None)
@@ -890,8 +931,10 @@ class LocalRAGEngine:
         chunk_vecs: list[list[float] | None] = []
         chunk_idx_by_id: dict[str, int] = {}
         valid_hashes: list[str] = []
+        loaded_docs: list[tuple[str, list[DocumentChunk]]] = []
         active_fam = self._embed_family(embed_model)
         expected_dim: int | None = None
+        start_reset_gen = self._fts_reset_gen
 
         for h in dict.fromkeys(doc_hashes):
             if not self.is_cached(h):
@@ -902,6 +945,7 @@ class LocalRAGEngine:
                 continue
             clean_h = str(meta.get("doc_hash") or h)
             valid_hashes.append(clean_h)
+            loaded_docs.append((clean_h, chunks))
             self._fts_ensure_doc_indexed(clean_h, chunks)
             doc_fam = self._embed_family(str(meta.get("embed_model", "bm25_only")))
             has_matching_vecs = (
@@ -921,6 +965,10 @@ class LocalRAGEngine:
                 all_chunks.append(ch)
                 chunk_vecs.append(vecs[idx_c] if has_matching_vecs else None)
                 chunk_idx_by_id[ch.chunk_id] = pos
+
+        if self._fts_reset_gen != start_reset_gen:
+            for prev_h, prev_chunks in loaded_docs:
+                self._fts_ensure_doc_indexed(prev_h, prev_chunks)
 
         if not all_chunks or not query.strip():
             return []

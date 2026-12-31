@@ -1150,17 +1150,21 @@ Generate a complete JSON object with EXACTLY these keys:
     _check_stop()
 
     paz = raw.get("paziente") if isinstance(raw.get("paziente"), dict) else {}
-    paz.setdefault("iniziali", tr(q_lang, it="Paziente", en="Patient", es="Paciente", fr="Patient", de="Patient"))
+    def_iniziali = tr(q_lang, it="Paziente", en="Patient", es="Paciente", fr="Patient", de="Patient")
+    if not str(paz.get("iniziali") or "").strip():
+        paz["iniziali"] = def_iniziali
     eta_num = max(0.0, min(115.0, _parse_number(paz.get("eta"), 54.0)))
     paz["eta"] = int(round(eta_num)) if eta_num >= 1.0 else round(eta_num, 2)
-    paz.setdefault("sesso", "M")
+    if not str(paz.get("sesso") or "").strip():
+        paz["sesso"] = "M"
     def_peso = max(4.0, round(eta_num * 3.0 + 7.0)) if eta_num < 14.0 else 74.0
     def_alt = max(52.0, round(eta_num * 6.0 + 75.0)) if eta_num < 14.0 else 172.0
     paz["peso_kg"] = max(2.5, min(260.0, round(_parse_number(paz.get("peso_kg"), def_peso), 1)))
     paz["altezza_cm"] = max(42.0, min(230.0, round(_parse_number(paz.get("altezza_cm"), def_alt), 1)))
     def_reparto = tr(q_lang, it="Area Clinica", en="Clinical Care", es="Área Clínica", fr="Service Clinique", de="Klinische Abteilung")
     paz["reparto"] = _clean_short_chip(paz.get("reparto"), max_len=56, fallback=def_reparto)
-    paz.setdefault("codice_triage", "Giallo")
+    if not str(paz.get("codice_triage") or "").strip():
+        paz["codice_triage"] = "Giallo"
     paz["motivo_ingresso"] = _truncate_sentence_safe(
         str(paz.get("motivo_ingresso") or "").strip(),
         180,
@@ -1200,7 +1204,11 @@ Generate a complete JSON object with EXACTLY these keys:
     )
 
     raw_opts = raw.get("opzioni") if isinstance(raw.get("opzioni"), list) else []
-    valid_raw_opts = [o for o in raw_opts if isinstance(o, dict) and str(o.get("testo") or "").strip()]
+    valid_raw_opts = [
+        o
+        for o in raw_opts
+        if isinstance(o, dict) and str(o.get("testo") or o.get("opzione") or o.get("diagnosi") or "").strip()
+    ]
     raw_pres_check = str(raw.get("presentazione_e_anamnesi") or "").strip()
     if len(raw_pres_check) < 20 or len(valid_raw_opts) < 2:
         raise ValueError(

@@ -605,6 +605,14 @@ class LLMClient:
                     with self._lock:
                         self._gemini_models_cache = (time.time(), key, False, [], err_msg)
                     return {"online": False, "models": [], "error": err_msg}
+                if not isinstance(payload, dict):
+                    err_msg = self._redact(
+                        f"Unexpected JSON root from Gemini API ({type(payload).__name__})",
+                        key_override=key,
+                    )
+                    with self._lock:
+                        self._gemini_models_cache = (time.time(), key, False, [], err_msg)
+                    return {"online": False, "models": [], "error": err_msg}
 
                 for m in payload.get("models") or []:
                     if not isinstance(m, dict):
@@ -833,7 +841,12 @@ class LLMClient:
             except Exception as exc:
                 raise RuntimeError(self._redact(f"Invalid JSON from Gemini Embeddings: {exc}", key_override=key)) from exc
             if not isinstance(data, dict):
-                raise RuntimeError("Invalid JSON root from Gemini Embeddings.")
+                raise RuntimeError(
+                    self._redact(
+                        f"Invalid JSON root from Gemini Embeddings ({type(data).__name__}).",
+                        key_override=key,
+                    )
+                )
 
             embs = data.get("embeddings") or []
             if len(embs) != len(batch):
@@ -1097,6 +1110,21 @@ class LLMClient:
                 )
             ) from exc
 
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                self._redact(
+                    tr(
+                        lang,
+                        it=f"Risposta JSON inattesa dall'API Google Gemini ({type(data).__name__}).",
+                        en=f"Unexpected JSON root from Google Gemini API ({type(data).__name__}).",
+                        es=f"Raíz JSON inesperada de la API de Google Gemini ({type(data).__name__}).",
+                        fr=f"Racine JSON inattendue de l'API Google Gemini ({type(data).__name__}).",
+                        de=f"Unerwartetes JSON-Root-Objekt von der Google-Gemini-API ({type(data).__name__}).",
+                    ),
+                    key_override=key,
+                )
+            )
+
         candidates = data.get("candidates") or []
         if not candidates:
             raise RuntimeError(
@@ -1134,12 +1162,13 @@ class LLMClient:
             if resp2.status_code < 400:
                 try:
                     data2 = resp2.json()
-                    cands2 = data2.get("candidates") or []
-                    if cands2 and isinstance(cands2[0], dict):
-                        first_cand = cands2[0]
-                        finish_reason = str(first_cand.get("finishReason") or "").upper()
-                        parts = ((first_cand.get("content") or {}).get("parts")) or []
-                        visible = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")]
+                    if isinstance(data2, dict):
+                        cands2 = data2.get("candidates") or []
+                        if cands2 and isinstance(cands2[0], dict):
+                            first_cand = cands2[0]
+                            finish_reason = str(first_cand.get("finishReason") or "").upper()
+                            parts = ((first_cand.get("content") or {}).get("parts")) or []
+                            visible = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")]
                 except Exception:
                     pass
 

@@ -12,10 +12,12 @@ from dataclasses import dataclass, field
 import base64
 import hashlib
 import io
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from typing import Any, Callable, Optional
@@ -704,6 +706,21 @@ def _extract_pdf_text_pure_python(
     return pages_text
 
 
+def _resolve_pdftotext_bin() -> str | None:
+    """Resolve an absolute path to `pdftotext` (with macOS Homebrew/usr-local fallback)."""
+    found = shutil.which("pdftotext")
+    if found:
+        try:
+            return str(Path(found).resolve())
+        except OSError:
+            return os.path.abspath(found)
+    if sys.platform == "darwin":
+        for candidate in ("/opt/homebrew/bin/pdftotext", "/usr/local/bin/pdftotext"):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
 def _parse_pdf(
     filename: str,
     file_bytes: bytes,
@@ -807,26 +824,54 @@ def _parse_pdf(
         except Exception:
             continue
 
-    # 3. Try system `pdftotext` CLI with bounded streaming stdout cap & deadline
-    if not any(t.strip() for t in raw_page_texts) and shutil.which("pdftotext"):
+    # 3. Try system `pdftotext` CLI via stdin streaming (zero tempfiles, absolute binary path, bounded stdout & deadline)
+    pdftotext_bin = _resolve_pdftotext_bin() if not any(t.strip() for t in raw_page_texts) else None
+    if not any(t.strip() for t in raw_page_texts) and pdftotext_bin:
         _check_parse_stop(stop_event)
-        tmp_pdf: Path | None = None
         proc = None
+        stdin_thread: threading.Thread | None = None
         try:
             import time as _time
 
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
-                tmp_pdf = Path(tf.name)
-                tf.write(file_bytes)
             popen_kwargs: dict[str, Any] = {
+                "stdin": subprocess.PIPE,
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.DEVNULL,
             }
             no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             if no_win:
                 popen_kwargs["creationflags"] = no_win
-            proc = subprocess.Popen(["pdftotext", str(tmp_pdf), "-"], **popen_kwargs)
-            kill_timer = threading.Timer(30.0, proc.kill)
+            proc = subprocess.Popen([pdftotext_bin, "-", "-"], **popen_kwargs)
+
+            def _safe_kill() -> None:
+                try:
+                    if proc is not None and proc.poll() is None:
+                        proc.kill()
+                except OSError:
+                    pass
+
+            def _feed_stdin() -> None:
+                assert proc is not None and proc.stdin is not None
+                try:
+                    view = memoryview(file_bytes)
+                    step = 65536
+                    for off in range(0, len(view), step):
+                        if stop_event is not None and stop_event.is_set():
+                            break
+                        proc.stdin.write(view[off : off + step])
+                    proc.stdin.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    pass
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except Exception:
+                        pass
+
+            stdin_thread = threading.Thread(target=_feed_stdin, daemon=True)
+            stdin_thread.start()
+
+            kill_timer = threading.Timer(30.0, _safe_kill)
             kill_timer.daemon = True
             kill_timer.start()
             out_buf = bytearray()
@@ -835,17 +880,17 @@ def _parse_pdf(
                 assert proc.stdout is not None
                 while len(out_buf) < MAX_EXTRACTED_CHARS:
                     if stop_event is not None and stop_event.is_set():
-                        proc.kill()
+                        _safe_kill()
                         raise ParsingCancelledError("Document parsing cancelled.")
                     if _time.monotonic() > dl:
-                        proc.kill()
+                        _safe_kill()
                         break
                     chunk = proc.stdout.read(65536)
                     if not chunk:
                         break
                     out_buf.extend(chunk[: MAX_EXTRACTED_CHARS - len(out_buf)])
                 if len(out_buf) >= MAX_EXTRACTED_CHARS:
-                    proc.kill()
+                    _safe_kill()
             finally:
                 kill_timer.cancel()
                 if proc.stdout is not None:
@@ -853,14 +898,21 @@ def _parse_pdf(
                         proc.stdout.close()
                     except Exception:
                         pass
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.close()
+                    except Exception:
+                        pass
                 try:
                     proc.wait(timeout=2)
                 except Exception:
+                    _safe_kill()
                     try:
-                        proc.kill()
                         proc.wait(timeout=1)
                     except Exception:
                         pass
+                if stdin_thread is not None:
+                    stdin_thread.join(timeout=1.0)
             if out_buf:
                 decoded = out_buf.decode("utf-8", errors="replace")
                 raw_page_texts = [seg for seg in decoded.split("\f") if seg.strip()][:MAX_PDF_PAGES]
@@ -872,12 +924,6 @@ def _parse_pdf(
                     proc.kill()
                     proc.wait(timeout=1)
                 except Exception:
-                    pass
-        finally:
-            if tmp_pdf is not None:
-                try:
-                    tmp_pdf.unlink(missing_ok=True)
-                except OSError:
                     pass
 
     # 4. Pure-Python PDF text stream extractor fallback
@@ -989,46 +1035,49 @@ def _parse_docx(
     if body is None:
         body = root
 
-    def _collect_docx_blocks(container: ET.Element) -> None:
-        for child in container:
-            tag_local = child.tag.split("}")[-1]
-            if tag_local == "p":
-                txt = _extract_docx_elem_text(child).strip()
-                if not txt:
-                    continue
-                p_style = child.find("./w:pPr/w:pStyle", dyn_ns)
-                style_val = ""
-                if p_style is not None:
-                    style_val = (
-                        p_style.attrib.get(f"{{{w_ns}}}val")
-                        or p_style.attrib.get("val")
-                        or ""
-                    ).lower()
-                heading_title: Optional[str] = None
-                if "heading" in style_val or "titolo" in style_val or style_val in ("title", "subtitle"):
-                    if _is_valid_chapter_title(txt):
-                        heading_title = txt
-                else:
-                    detected = _detect_headings_in_lines(txt)
-                    if detected:
-                        heading_title = detected[0]
-                blocks.append((txt, heading_title))
-            elif tag_local == "tbl":
-                rows_txt: list[str] = []
-                for tr in child.findall(".//w:tr", dyn_ns):
-                    cells: list[str] = []
-                    for tc in tr.findall("./w:tc", dyn_ns):
-                        c_txt = " ".join(_extract_docx_elem_text(tc).split()).strip()
-                        if c_txt:
-                            cells.append(c_txt)
-                    if cells:
-                        rows_txt.append(" | ".join(cells))
-                if rows_txt:
-                    blocks.append(("\n".join(rows_txt), None))
-            elif tag_local in ("sdt", "sdtContent"):
-                _collect_docx_blocks(child)
-
-    _collect_docx_blocks(body)
+    MAX_DOCX_NESTING_DEPTH = 64
+    stack: list[tuple[ET.Element, int]] = [(child, 1) for child in reversed(list(body))]
+    while stack:
+        _check_parse_stop(stop_event)
+        child, depth = stack.pop()
+        tag_local = child.tag.split("}")[-1]
+        if tag_local == "p":
+            txt = _extract_docx_elem_text(child).strip()
+            if not txt:
+                continue
+            p_style = child.find("./w:pPr/w:pStyle", dyn_ns)
+            style_val = ""
+            if p_style is not None:
+                style_val = (
+                    p_style.attrib.get(f"{{{w_ns}}}val")
+                    or p_style.attrib.get("val")
+                    or ""
+                ).lower()
+            heading_title: Optional[str] = None
+            if "heading" in style_val or "titolo" in style_val or style_val in ("title", "subtitle"):
+                if _is_valid_chapter_title(txt):
+                    heading_title = txt
+            else:
+                detected = _detect_headings_in_lines(txt)
+                if detected:
+                    heading_title = detected[0]
+            blocks.append((txt, heading_title))
+        elif tag_local == "tbl":
+            rows_txt: list[str] = []
+            for tr_elem in child.findall(".//w:tr", dyn_ns):
+                cells: list[str] = []
+                for tc in tr_elem.findall("./w:tc", dyn_ns):
+                    c_txt = " ".join(_extract_docx_elem_text(tc).split()).strip()
+                    if c_txt:
+                        cells.append(c_txt)
+                if cells:
+                    rows_txt.append(" | ".join(cells))
+            if rows_txt:
+                blocks.append(("\n".join(rows_txt), None))
+        elif tag_local in ("sdt", "sdtContent"):
+            if depth < MAX_DOCX_NESTING_DEPTH:
+                for sub in reversed(list(child)):
+                    stack.append((sub, depth + 1))
 
     pages: list[ParsedPage] = []
     raw_chapters: list[dict[str, int | str]] = []

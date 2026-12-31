@@ -24,8 +24,16 @@ OUTPUT_FILE = ROOT / "ClinSym_for_Anki.ankiaddon"
 EXCLUDE_DIRS = {"__pycache__", ".pytest_cache", "user_files", ".git"}
 EXCLUDE_FILES = {"meta.json", "settings.json", ".DS_Store"}
 EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".tmp", ".sqlite3", ".db", ".key", ".pem", ".log", ".bak"}
-TEXT_SCAN_SUFFIXES = {".py", ".json", ".md", ".txt", ".js", ".css", ".html", ".svg", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".xml"}
-_GEMINI_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b")
+_GEMINI_KEY_RE = re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z\-_]{20,}")
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Google/Gemini API key", _GEMINI_KEY_RE),
+    ("PEM private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----")),
+    ("GitHub token", re.compile(r"(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}")),
+    ("GitHub fine-grained token", re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}")),
+    ("AWS Access Key ID", re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])")),
+    ("OpenAI API key", re.compile(r"(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_\-]{20,}")),
+    ("JWT token", re.compile(r"(?<![A-Za-z0-9\-_])eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")),
+)
 
 
 def _path_is_relative_to(path: Path, base: Path) -> bool:
@@ -66,10 +74,14 @@ def build_package() -> Path:
                     continue
                 if path.name in EXCLUDE_FILES or path.suffix.lower() in EXCLUDE_SUFFIXES:
                     continue
-                if path.suffix.lower() in TEXT_SCAN_SUFFIXES:
-                    txt = path.read_text(encoding="utf-8", errors="ignore")
-                    if _GEMINI_KEY_RE.search(txt):
-                        raise RuntimeError(f"Refusing to package: potential API key detected in {rel.as_posix()}!")
+                raw_bytes = path.read_bytes()
+                if b"\x00" not in raw_bytes[:8192]:
+                    txt = raw_bytes.decode("utf-8", errors="ignore")
+                    for pat_label, pat_re in _SECRET_PATTERNS:
+                        if pat_re.search(txt):
+                            raise RuntimeError(
+                                f"Refusing to package: potential {pat_label} detected in {rel.as_posix()}!"
+                            )
                 zf.write(path, arcname=rel.as_posix())
                 count += 1
         os.chmod(tmp_path, 0o644)

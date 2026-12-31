@@ -33,11 +33,23 @@ except ImportError:  # pragma: no cover
 
 DEFAULT_MAX_BYTES = 15 * 1024 * 1024  # 15 MB hard ceiling per HTTP response
 _KEY_PARAM_RE = re.compile(r"([?&](?:key|api_key|apikey|token)=)([^&\s'\"]+)", re.IGNORECASE)
-_GEMINI_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b")
+_GEMINI_KEY_RE = re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z\-_]{20,}")
 _HEADER_SECRET_RE = re.compile(
     r"((?:x-goog-api-key|authorization)['\"]?\s*[:=]\s*['\"]?(?:bearer\s+)?)([^\s'\",;\}]+)",
     re.IGNORECASE,
 )
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def _validate_headers(headers: dict[str, str]) -> None:
+    """Reject control characters (CR/LF/NUL) in HTTP header names or values without leaking secrets."""
+    for hk, hv in headers.items():
+        k_str = str(hk)
+        v_str = str(hv)
+        if not k_str or not _HEADER_NAME_RE.fullmatch(k_str):
+            raise ValueError("Invalid control character in HTTP header.")
+        if any(ch in v_str for ch in ("\r", "\n", "\x00")):
+            raise ValueError("Invalid control character in HTTP header.")
 
 
 def redact_secrets(text: str, secrets: tuple[str, ...] = ()) -> str:
@@ -46,10 +58,16 @@ def redact_secrets(text: str, secrets: tuple[str, ...] = ()) -> str:
     out = _KEY_PARAM_RE.sub(r"\1[REDACTED]", out)
     out = _HEADER_SECRET_RE.sub(r"\1[REDACTED]", out)
     out = _GEMINI_KEY_RE.sub("[REDACTED]", out)
+    needles: set[str] = set()
     for sec in secrets:
-        s = str(sec or "").strip()
-        if len(s) >= 6 and s in out:
-            out = out.replace(s, "[REDACTED]")
+        raw_s = str(sec or "")
+        s = raw_s.strip()
+        for cand in (raw_s, s, repr(raw_s)[1:-1], repr(s)[1:-1]):
+            if len(cand) >= 6:
+                needles.add(cand)
+    for needle in sorted(needles, key=len, reverse=True):
+        if needle in out:
+            out = out.replace(needle, "[REDACTED]")
     return out
 
 
@@ -277,6 +295,7 @@ class HttpSession:
             merged_headers = dict(self.headers)
         if headers:
             merged_headers.update(headers)
+        _validate_headers(merged_headers)
         byte_cap = max(1024, int(max_bytes or DEFAULT_MAX_BYTES))
 
         req_sess = self._get_thread_session()

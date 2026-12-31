@@ -34,7 +34,7 @@ from ..core.document_parser import MAX_DOCUMENT_BYTES, ParsingCancelledError
 from ..core.i18n import normalize_lang, tr
 from ..core.llm_client import LLMClient, LLMRequestCancelledError
 from ..core.rag_engine import LocalRAGEngine
-from ..core.storage import load_settings, save_settings
+from ..core.storage import load_settings, update_settings
 from . import SERVICES, get_services
 from .theme import (
     clamp_dialog_to_screen,
@@ -292,8 +292,7 @@ class SourcesDialog(QDialog):
         valid_hashes = {str(d["doc_hash"]) for d in docs}
         clean_active = [h for h in active_set if h in valid_hashes]
         if len(clean_active) != len(active_set):
-            self.settings["active_doc_hashes"] = clean_active
-            save_settings(self.settings)
+            self.settings = update_settings({"active_doc_hashes": clean_active})
 
         has_docs = len(docs) > 0
         self._has_docs = has_docs
@@ -415,8 +414,7 @@ class SourcesDialog(QDialog):
             cur.append(doc_hash)
         elif not active and doc_hash in cur:
             cur = [h for h in cur if h != doc_hash]
-        self.settings["active_doc_hashes"] = cur
-        save_settings(self.settings)
+        self.settings = update_settings({"active_doc_hashes": cur})
         SERVICES.notify_settings_changed()
 
     def _toggle_all(self, enable: bool) -> None:
@@ -425,8 +423,8 @@ class SourcesDialog(QDialog):
         svc = get_services()
         assert svc.rag
         docs = svc.rag.list_cached_documents()
-        self.settings["active_doc_hashes"] = [str(d["doc_hash"]) for d in docs] if enable else []
-        save_settings(self.settings)
+        new_active = [str(d["doc_hash"]) for d in docs] if enable else []
+        self.settings = update_settings({"active_doc_hashes": new_active})
         SERVICES.notify_settings_changed()
         self._reload_list()
 
@@ -467,8 +465,7 @@ class SourcesDialog(QDialog):
         assert svc.rag
         svc.rag.delete_cached_document(doc_hash)
         cur = [h for h in (self.settings.get("active_doc_hashes") or []) if h != doc_hash]
-        self.settings["active_doc_hashes"] = cur
-        save_settings(self.settings)
+        self.settings = update_settings({"active_doc_hashes": cur})
         SERVICES.notify_settings_changed()
         self._reload_list()
         tooltip(
@@ -546,8 +543,7 @@ class SourcesDialog(QDialog):
         for h in new_hashes:
             if h not in cur:
                 cur.append(h)
-        self.settings["active_doc_hashes"] = cur
-        save_settings(self.settings)
+        self.settings = update_settings({"active_doc_hashes": cur})
         self._reload_list()
         SERVICES.notify_settings_changed()
         n = len(new_hashes)

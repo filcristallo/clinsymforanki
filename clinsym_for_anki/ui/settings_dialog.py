@@ -39,6 +39,7 @@ from ..core.clinical_guidelines import (
 )
 from ..core.i18n import SUPPORTED_LANGUAGES, normalize_lang, normalize_question_lang, tr
 from ..core.llm_client import LLMClient, THINKING_LEVELS, format_model_display_name
+from ..core.logging_utils import log_exception
 from ..core.storage import (
     MAX_STORED_SESSIONS,
     SESSIONS_DIR,
@@ -48,6 +49,7 @@ from ..core.storage import (
     load_session_history,
     load_settings,
     save_settings,
+    update_settings,
 )
 from . import SERVICES, get_services
 from .theme import (
@@ -892,9 +894,23 @@ class SettingsDialog(QDialog):
             return
         svc = get_services()
         assert svc.rag
-        svc.rag.clear_local_cache()
-        self.settings["active_doc_hashes"] = []
-        save_settings(self.settings)
+        try:
+            svc.rag.clear_local_cache()
+        except OSError as exc:
+            log_exception("settings_dialog._clear_rag", exc)
+            tooltip(
+                tr(
+                    self.lang,
+                    it="Impossibile svuotare completamente la cache RAG (file bloccati).",
+                    en="Could not fully clear the RAG cache (files may be locked).",
+                    es="No se pudo vaciar por completo la caché RAG (archivos bloqueados).",
+                    fr="Impossible de vider complètement le cache RAG (fichiers verrouillés).",
+                    de="RAG-Cache konnte nicht vollständig geleert werden (Dateien gesperrt).",
+                ),
+                parent=self,
+            )
+            return
+        self.settings = update_settings({"active_doc_hashes": []})
         SERVICES.notify_settings_changed()
         self._refresh_cache_labels()
         tooltip(

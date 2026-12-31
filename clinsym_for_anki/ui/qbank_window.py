@@ -50,7 +50,7 @@ from ..core.ssm_generator import (
     answer_ssm_tutor_chat,
     generate_ssm_question_from_cards,
 )
-from ..core.storage import load_settings, save_settings
+from ..core.storage import load_settings, save_settings, update_settings
 from ..core.visuals import compute_stability_label, get_report_ega_svg
 from . import SERVICES, get_services
 from .qbank_template import (
@@ -81,6 +81,7 @@ def _safe_int(val: Any, default: int = 0) -> int:
 
 
 _SAFE_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 def _is_safe_external_url(url: str) -> bool:
@@ -89,13 +90,20 @@ def _is_safe_external_url(url: str) -> bool:
         return False
     try:
         parsed = urlparse(raw)
-        if parsed.scheme.lower() not in ("http", "https"):
+        if parsed.scheme.lower() != "https":
             return False
         if parsed.username is not None or parsed.password is not None:
             return False
-        _ = parsed.port  # Validates port range (raises ValueError on invalid/out-of-range port)
+        port = parsed.port  # Validates port range (raises ValueError on invalid/out-of-range port)
+        if port not in (None, 443):
+            return False
         host = (parsed.hostname or "").lower().rstrip(".")
-        if not host or "\\" in host or host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+        if (
+            not host
+            or "\\" in host
+            or host in ("localhost", "localhost.localdomain")
+            or host.endswith((".local", ".internal", ".localhost", ".localdomain"))
+        ):
             return False
         try:
             ip = ipaddress.ip_address(host)
@@ -118,8 +126,13 @@ def _is_safe_external_url(url: str) -> bool:
             return False
         except OSError:
             pass
-        # Require a multi-label public-style hostname with valid TLD (blocks single-label intranet hosts like 'metadata')
-        if "." not in host or not _SAFE_TLD_RE.fullmatch(host.rsplit(".", 1)[-1]):
+        # Require a multi-label public-style hostname with valid RFC 1123 LDH labels and valid TLD
+        if len(host) > 253 or "." not in host:
+            return False
+        labels = host.split(".")
+        if not all(_DNS_LABEL_RE.fullmatch(lbl) for lbl in labels):
+            return False
+        if not _SAFE_TLD_RE.fullmatch(labels[-1]):
             return False
         return True
     except Exception:
@@ -1161,9 +1174,7 @@ class ClinSymQBankWindow(QMainWindow):
         updates = {s_key: patch[k] for k, s_key in mapping.items() if k in patch}
         if updates:
             try:
-                latest = load_settings()
-                latest.update(updates)
-                self.settings = save_settings(latest)
+                self.settings = update_settings(updates)
             except OSError:
                 pass
 
