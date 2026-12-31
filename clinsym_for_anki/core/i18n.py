@@ -59,6 +59,12 @@ def get_prompt_language_instruction(lang: Any) -> str:
     )
 
 
+def is_singular(lang: Any, count: int) -> bool:
+    """CLDR cardinal `one` check for the 5 supported languages (`fr`: 0 and 1; `it/en/es/de`: 1)."""
+    n = abs(int(count))
+    return n in (0, 1) if normalize_lang(lang) == "fr" else n == 1
+
+
 def tr(
     lang: Any,
     it: str,
@@ -94,6 +100,7 @@ def get_qbank_ui_strings(lang: Any) -> dict[str, str]:
     """Localized interface strings injected into the QBank WebView."""
     l = normalize_lang(lang)
     return {
+        "card_in_filter_one": tr(l, it="carta nel filtro", en="card in filter", es="tarjeta en el filtro", fr="carte dans le filtre", de="Karte im Filter"),
         "cards_in_filter": tr(l, it="carte nel filtro", en="cards in filter", es="tarjetas en el filtro", fr="cartes dans le filtre", de="Karten im Filter"),
         "correct_short": tr(l, it="corrette", en="correct", es="correctas", fr="correctes", de="richtig"),
         "btn_params": tr(l, it="Parametri", en="Parameters", es="Parámetros", fr="Paramètres", de="Parameter"),
@@ -102,17 +109,18 @@ def get_qbank_ui_strings(lang: Any) -> dict[str, str]:
         "btn_zero_cards": tr(l, it="0 carte — Modifica filtro", en="0 cards — Edit filter", es="0 tarjetas — Cambiar filtro", fr="0 carte — Modifier filtre", de="0 Karten — Filter ändern"),
         "btn_next_q": tr(l, it="Prossimo quesito", en="Next question", es="Siguiente pregunta", fr="Question suivante", de="Nächste Frage"),
         "btn_new_pill": tr(l, it="Nuovo", en="New", es="Nueva", fr="Nouvelle", de="Neu"),
-        "ai_offline_tip": tr(l, it="API Gemini non raggiungibile: verifica la chiave in Impostazioni", en="Gemini API unreachable: check your API key in Settings", es="API Gemini no disponible: revisa tu clave en Ajustes", fr="API Gemini indisponible : vérifiez votre clé dans Paramètres", de="Gemini API nicht erreichbar: Schlüssel in Einstellungen prüfen"),
+        "ai_offline_tip": tr(l, it="API Gemini non raggiungibile: verifica la chiave in Impostazioni", en="Gemini API unreachable: check your API key in Settings", es="API Gemini no disponible: revisa tu clave en Ajustes", fr="API Gemini indisponible : vérifiez votre clé dans Réglages", de="Gemini API nicht erreichbar: Schlüssel in Einstellungen prüfen"),
         "no_cards_tip": tr(l, it="Nessuna flashcard corrisponde al filtro attivo", en="No flashcards match the active filter", es="Ninguna tarjeta coincide con el filtro", fr="Aucune carte ne correspond au filtre", de="Keine Karte entspricht dem Filter"),
         "gen_next_tip": tr(l, it="Genera il quesito successivo", en="Generate the next clinical question", es="Generar la siguiente pregunta", fr="Générer la question suivante", de="Nächste Frage erstellen"),
         "params_title": tr(l, it="Parametri della sessione", en="Session parameters", es="Parámetros de la sesión", fr="Paramètres de session", de="Sitzungsparameter"),
+        "remaining_lbl_one": tr(l, it="non ancora vista", en="unseen", es="pendiente", fr="non vue", de="offen"),
         "remaining_lbl": tr(l, it="non ancora viste", en="unseen", es="pendientes", fr="non vues", de="offen"),
         "ai_checking": tr(l, it="Verifica connessione Gemini...", en="Checking Gemini connection...", es="Verificando conexión Gemini...", fr="Vérification de Gemini...", de="Verbindung wird geprüft..."),
         "ai_active": tr(l, it="Modello:", en="Model:", es="Modelo:", fr="Modèle :", de="Modell:"),
         "ai_unreachable": tr(l, it="Gemini non raggiungibile", en="Gemini API unreachable", es="API Gemini no disponible", fr="API Gemini indisponible", de="Gemini API nicht erreichbar"),
         "btn_local_docs": tr(l, it="Documenti", en="Documents", es="Documentos", fr="Documents", de="Dokumente"),
         "btn_local_docs_tip": tr(l, it="Gestisci dispense, libri e linee guida locali (PDF, DOCX, MD, TXT)", en="Manage local notes, textbooks, and guidelines (PDF, DOCX, MD, TXT)", es="Gestionar apuntes y libros locales (PDF, DOCX, MD, TXT)", fr="Gérer vos documents locaux (PDF, DOCX, MD, TXT)", de="Lokale Dokumente verwalten (PDF, DOCX, MD, TXT)"),
-        "btn_settings": tr(l, it="Impostazioni", en="Settings", es="Ajustes", fr="Paramètres", de="Einstellungen"),
+        "btn_settings": tr(l, it="Impostazioni", en="Settings", es="Ajustes", fr="Réglages", de="Einstellungen"),
         "lbl_filter": tr(l, it="Filtro flashcard", en="Flashcard filter", es="Filtro de tarjetas", fr="Filtre des cartes", de="Kartenfilter"),
         "flt_all": tr(l, it="Tutte le selezionate", en="All selected", es="Todas las seleccionadas", fr="Toutes sélectionnées", de="Alle ausgewählten"),
         "flt_lapsed": tr(l, it="Solo con errori di ripasso", en="Lapsed cards only", es="Solo con fallos", fr="Cartes avec oublis uniquement", de="Nur Karten mit Fehlern"),
@@ -140,16 +148,19 @@ def get_qbank_ui_strings(lang: Any) -> dict[str, str]:
         "lbl_qlang": tr(l, it="Lingua quesiti", en="Question language", es="Idioma de preguntas", fr="Langue des questions", de="Fragensprache"),
         "qlang_auto": tr(l, it="Come interfaccia", en="Match interface", es="Igual que la interfaz", fr="Comme l'interface", de="Wie Oberfläche"),
         "chk_exclude_susp": tr(l, it="Escludi carte sospese", en="Exclude suspended cards", es="Excluir tarjetas suspendidas", fr="Exclure les cartes suspendues", de="Ausgesetzte Karten ausschließen"),
+        "suspended_word_one": tr(l, it="sospesa", en="suspended", es="suspendida", fr="suspendue", de="ausgesetzt"),
         "suspended_word": tr(l, it="sospese", en="suspended", es="suspendidas", fr="suspendues", de="ausgesetzt"),
         "chk_open_media": tr(l, it="Immagini diagnostiche Open Access", en="Open-Access diagnostic imaging", es="Imágenes diagnósticas Open Access", fr="Imagerie diagnostique Open Access", de="Open-Access Bildgebung"),
         "zero_filter_warn": tr(l, it="Nessuna flashcard corrisponde al filtro attivo. Modifica il filtro o includi le carte sospese.", en="No flashcards match the active filter. Adjust the filter or include suspended cards.", es="Ninguna tarjeta coincide con el filtro activo. Modifica el filtro o incluye las suspendidas.", fr="Aucune carte ne correspond au filtre. Modifiez le filtre ou incluez les cartes suspendues.", de="Keine Karte entspricht dem Filter. Bitte Filter oder Ausgesetzte anpassen."),
         "welcome_title": tr(l, it="Sessione clinica pronta", en="Clinical session ready", es="Sesión clínica lista", fr="Session clinique prête", de="Klinische Sitzung bereit"),
         "welcome_body_1": tr(l, it="Generazione progressiva", en="On-demand clinical cases", es="Generación progresiva", fr="Génération progressive", de="Schrittweise Fallerstellung"),
         "welcome_body_strong": tr(l, it="un caso alla volta", en="one case at a time", es="un caso a la vez", fr="un cas à la fois", de="ein Fall nach dem anderen"),
+        "welcome_body_2_one": tr(l, it="da", en="from", es="a partir de", fr="à partir de", de="aus"),
         "welcome_body_2": tr(l, it="dalle", en="from", es="a partir de", fr="à partir des", de="aus"),
+        "welcome_body_3_one": tr(l, it="flashcard selezionata", en="selected flashcard", es="tarjeta seleccionada", fr="carte sélectionnée", de="ausgewählten Karte"),
         "welcome_body_3": tr(l, it="flashcard selezionate", en="selected flashcards", es="tarjetas seleccionadas", fr="cartes sélectionnées", de="ausgewählten Karten"),
         "welcome_body_4": tr(l, it="Puoi modificare complessità, filtri, fonti e lingua tra un quesito e il successivo.", en="Adjust difficulty, filters, sources, and language at any point between cases.", es="Puedes modificar dificultad, filtros, fuentes e idioma entre casos.", fr="Modifiez difficulté, filtres, sources et langue entre chaque cas.", de="Schwierigkeit, Filter, Quellen und Sprache sind jederzeit anpassbar."),
-        "ai_offline_msg": tr(l, it="Configura una chiave API Google Gemini in Impostazioni per avviare la generazione.", en="Configure a Google Gemini API key in Settings to start generating cases.", es="Configura una clave API de Google Gemini en Ajustes para comenzar.", fr="Configurez une clé API Google Gemini dans Paramètres pour commencer.", de="Bitte einen Google Gemini API-Schlüssel in den Einstellungen hinterlegen."),
+        "ai_offline_msg": tr(l, it="Configura una chiave API Google Gemini in Impostazioni per avviare la generazione.", en="Configure a Google Gemini API key in Settings to start generating cases.", es="Configura una clave API de Google Gemini en Ajustes para comenzar.", fr="Configurez une clé API Google Gemini dans Réglages pour commencer.", de="Bitte einen Google Gemini API-Schlüssel in den Einstellungen hinterlegen."),
         "btn_reprobe": tr(l, it="Verifica connessione", en="Check connection", es="Comprobar conexión", fr="Vérifier la connexion", de="Verbindung prüfen"),
         "btn_gen_first": tr(l, it="Genera primo quesito", en="Generate first question", es="Generar primera pregunta", fr="Générer la première question", de="Erste Frage erstellen"),
         "generating_q": tr(l, it="Preparazione caso clinico", en="Preparing clinical case", es="Preparando caso clínico", fr="Préparation du cas clinique", de="Klinischer Fall wird erstellt"),
@@ -176,7 +187,7 @@ def get_qbank_ui_strings(lang: Any) -> dict[str, str]:
         "click_zoom": tr(l, it="clicca per ingrandire", en="click to enlarge", es="clic para ampliar", fr="cliquer pour agrandir", de="zum Vergrößern klicken"),
         "multi_view_note": tr(l, it="proiezioni dello stesso esame", en="complementary views of the same exam", es="proyecciones del mismo estudio", fr="incidences du même examen", de="Ansichten derselben Untersuchung"),
         "card_mcq": tr(l, it="Quesito clinico", en="Clinical question", es="Pregunta clínica", fr="Question clinique", de="Klinische Frage"),
-        "mcq_shortcuts": tr(l, it="Tasto destro: escludi opzione • A–E / 1–5 • Invio: conferma • V: soluzione • K: indizi • H: suggerimento", en="Right-click: strike out • A–E / 1–5 • Enter: submit • V: solution • K: clues • H: tip", es="Clic derecho: tachar • A–E / 1–5 • Enter: confirmar • V: solución • K: pistas • H: pista", fr="Clic droit : barrer • A–E / 1–5 • Entrée : valider • V : solution • K : indices • H : conseil", de="Rechtsklick: streichen • A–E / 1–5 • Enter: bestätigen • V: Lösung • K: Hinweise • H: Tipp"),
+        "mcq_shortcuts": tr(l, it="Tasto destro: escludi opzione • A–E / 1–5 • Invio: conferma • V: soluzione • K: indizi • H: suggerimento", en="Right-click: strike out • A–E / 1–5 • Enter: submit • V: solution • K: clues • H: tip", es="Clic derecho: tachar • A–E / 1–5 • Enter: confirmar • V: solución • K: pistas • H: sugerencia", fr="Clic droit : barrer • A–E / 1–5 • Entrée : valider • V : solution • K : indices • H : conseil", de="Rechtsklick: streichen • A–E / 1–5 • Enter: bestätigen • V: Lösung • K: Hinweise • H: Tipp"),
         "btn_tip": tr(l, it="Suggerimento", en="Clinical hint", es="Sugerencia", fr="Indice clinique", de="Klinischer Hinweis"),
         "btn_reveal": tr(l, it="Mostra soluzione", en="Show solution", es="Ver solución", fr="Voir la solution", de="Lösung anzeigen"),
         "btn_reveal_tip": tr(l, it="Visualizza subito la risposta corretta e il commento differenziale senza rispondere (V)", en="View the correct answer and differential rationale directly (V)", es="Ver la respuesta correcta y explicación sin responder (V)", fr="Afficher la solution et les explications directement (V)", de="Lösung und Begründung direkt anzeigen (V)"),

@@ -689,8 +689,18 @@ class ClinSymQBankWindow(QMainWindow):
     def _is_generating(self) -> bool:
         return bool(self._gen_active)
 
-    def _build_active_question_payload(self, question: dict[str, Any], is_dark: bool, ui_lang: str = "it") -> dict[str, Any]:
+    def _build_active_question_payload(
+        self,
+        question: dict[str, Any],
+        is_dark: bool,
+        ui_lang: str = "it",
+        question_lang: str | None = None,
+    ) -> dict[str, Any]:
         q_copy = copy.deepcopy(question)
+        q_lang = resolve_question_language(
+            q_copy.get("question_language") or question_lang or "auto",
+            ui_lang,
+        )
         paz = q_copy.get("paziente") if isinstance(q_copy.get("paziente"), dict) else {}
         vit = q_copy.get("parametri_vitali") if isinstance(q_copy.get("parametri_vitali"), dict) else {}
         vign = q_copy.get("vignetta_clinica") if isinstance(q_copy.get("vignetta_clinica"), dict) else {}
@@ -707,7 +717,7 @@ class ClinSymQBankWindow(QMainWindow):
         for rep in q_copy.get("esami_effettuati") or []:
             if not isinstance(rep, dict):
                 continue
-            ega_raw = get_report_ega_svg(rep, is_dark=is_dark, lang=ui_lang)
+            ega_raw = get_report_ega_svg(rep, is_dark=is_dark, lang=q_lang)
             rep["_ega_svg_uri"] = _svg_to_data_uri(ega_raw) if ega_raw else ""
             raw_list = rep.get("open_access_media_list")
             if not isinstance(raw_list, list) or not raw_list:
@@ -748,8 +758,17 @@ class ClinSymQBankWindow(QMainWindow):
         slots_payload: list[dict[str, Any]] = []
         for s in self.session.slots:
             if s.index == cur_idx:
+                slot_q_lang = (
+                    (s.used_params or {}).get("question_language")
+                    or self.session.quiz_params.get("question_language", "auto")
+                )
                 q_copy = (
-                    self._build_active_question_payload(s.question, is_dark=is_dark, ui_lang=ui_lang)
+                    self._build_active_question_payload(
+                        s.question,
+                        is_dark=is_dark,
+                        ui_lang=ui_lang,
+                        question_lang=str(slot_q_lang or "auto"),
+                    )
                     if isinstance(s.question, dict)
                     else None
                 )

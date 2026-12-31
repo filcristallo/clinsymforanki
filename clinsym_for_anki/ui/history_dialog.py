@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import html
+import math
 from typing import Any
 
 from aqt.qt import (  # type: ignore
@@ -23,7 +24,7 @@ from aqt.qt import (  # type: ignore
 )
 from aqt.utils import askUser, showWarning, tooltip  # type: ignore
 
-from ..core.i18n import localize_difficulty, normalize_lang, tr
+from ..core.i18n import is_singular, localize_difficulty, normalize_lang, tr
 from ..core.session_manager import QBankSession
 from ..core.storage import MAX_STORED_SESSIONS, delete_session_snapshot, load_session_history, load_settings
 from . import SERVICES
@@ -41,6 +42,58 @@ from .theme import (
     qt_text,
     set_expanding_label,
 )
+
+
+_LANG_TO_LOCALE: dict[str, str] = {
+    "it": "it_IT",
+    "en": "en_US",
+    "es": "es_ES",
+    "fr": "fr_FR",
+    "de": "de_DE",
+}
+
+
+def _format_local_datetime(ts: float, lang: str) -> str:
+    """Format a POSIX timestamp according to the active UI locale using QLocale (with safe fallback)."""
+    if not math.isfinite(ts) or ts <= 0 or ts > 253402300799:
+        return ""
+    code = normalize_lang(lang)
+    try:
+        from aqt.qt import QDateTime, QLocale  # type: ignore
+
+        loc = QLocale(_LANG_TO_LOCALE.get(code, "en_US"))
+        fmt_enum = getattr(QLocale, "FormatType", QLocale)
+        short_fmt = getattr(fmt_enum, "ShortFormat", 1)
+        dt = QDateTime.fromSecsSinceEpoch(int(ts))
+        if dt.isValid():
+            return str(loc.toString(dt, short_fmt))
+    except Exception:
+        pass
+    try:
+        dt_py = datetime.datetime.fromtimestamp(ts)
+        if code == "en":
+            return dt_py.strftime("%Y-%m-%d %H:%M")
+        if code == "de":
+            return dt_py.strftime("%d.%m.%Y %H:%M")
+        return dt_py.strftime("%d/%m/%Y %H:%M")
+    except (OSError, OverflowError, ValueError):
+        return ""
+
+
+def _format_local_decimal(val: float, lang: str, decimals: int = 1) -> str:
+    """Format a decimal value according to the active UI locale using QLocale (with safe fallback)."""
+    code = normalize_lang(lang)
+    fval = float(val) if math.isfinite(float(val)) else 0.0
+    try:
+        from aqt.qt import QLocale  # type: ignore
+
+        loc = QLocale(_LANG_TO_LOCALE.get(code, "en_US"))
+        return str(loc.toString(fval, "f", int(decimals)))
+    except Exception:
+        s = f"{fval:.{int(decimals)}f}"
+        if code in ("it", "es", "fr", "de"):
+            return s.replace(".", ",")
+        return s
 
 
 class HistoryDialog(QDialog):
@@ -144,16 +197,16 @@ class HistoryDialog(QDialog):
             except (ValueError, TypeError):
                 continue
 
-        avg_acc_str = f"{(100.0 * tot_corr / tot_ans):.1f}%" if tot_ans > 0 else "—"
+        avg_acc_str = f"{_format_local_decimal(100.0 * tot_corr / tot_ans, self.lang, 1)}%" if tot_ans > 0 else "—"
         n_sess = len(entries)
         sess_lbl = (
             tr(self.lang, it="sessione salvata", en="saved session", es="sesión guardada", fr="session enregistrée", de="gespeicherte Sitzung")
-            if n_sess == 1
+            if is_singular(self.lang, n_sess)
             else tr(self.lang, it="sessioni salvate", en="saved sessions", es="sesiones guardadas", fr="sessions enregistrées", de="gespeicherte Sitzungen")
         )
         q_lbl = (
             tr(self.lang, it="quesito risposto", en="answered question", es="pregunta respondida", fr="question répondue", de="beantwortete Frage")
-            if tot_ans == 1
+            if is_singular(self.lang, tot_ans)
             else tr(self.lang, it="quesiti risposti", en="answered questions", es="preguntas respondidas", fr="questions répondues", de="beantwortete Fragen")
         )
         acc_lbl = tr(self.lang, it="Accuratezza media", en="Average accuracy", es="Precisión media", fr="Précision moyenne", de="Durchschn. Genauigkeit")
@@ -189,7 +242,7 @@ class HistoryDialog(QDialog):
                 if not sid:
                     continue
                 ts = float(e.get("updated_at") or e.get("created_at") or 0)
-                date_str = datetime.datetime.fromtimestamp(ts).strftime("%d/%m/%Y %H:%M") if ts > 0 else ""
+                date_str = _format_local_datetime(ts, self.lang)
                 completed = bool(e.get("completed"))
                 ans = int(e.get("answered_count", 0) or 0)
                 rev = int(e.get("revealed_count", 0) or 0)
@@ -197,7 +250,7 @@ class HistoryDialog(QDialog):
                 tot = int(e.get("total_questions", 0) or 0)
                 corr = int(e.get("correct_count", 0) or 0)
                 wrong = int(e.get("wrong_count", 0) or 0)
-                acc_str = f"{(100.0 * corr / ans):.1f}%" if ans > 0 else "—"
+                acc_str = f"{_format_local_decimal(100.0 * corr / ans, self.lang, 1)}%" if ans > 0 else "—"
                 diff = html.escape(localize_difficulty(e.get("difficulty") or "Intermedio", self.lang))
                 title_safe = html.escape(str(e.get("title") or "ClinSym"))
                 if completed:

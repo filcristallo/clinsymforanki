@@ -1,6 +1,6 @@
 # ClinSym for Anki — Configuration
 
-You can manage all settings visually from **Tools → ClinSym → Settings** or from **Browse → ClinSym → Settings**.
+Opening **Tools → Add-ons → Config** launches the graphical **ClinSym Settings** dialog (also accessible from **Tools → ClinSym → ClinSym Settings...** and **Browse → ClinSym → ClinSym Settings...**).
 
 ## Main parameters
 
@@ -14,12 +14,12 @@ You can manage all settings visually from **Tools → ClinSym → Settings** or 
 - `thinking_mode` / `thinking_level`: Enables extended reasoning (`low`, `medium`, `high`) on compatible Gemini models.
 - `guideline_profile`: Clinical guideline profile (`"auto"`, `"it_eu"`, `"us_msd"`, `"uk_nice"`, `"intl_who"`). Default: `"auto"` (`"it_eu"` when Italian, otherwise `"intl_who"`).
 - `guideline_conflict_mode`: Conflict policy between regional guidelines and other sources (`"local_priority"`, `"active_comparison"`).
-- `default_source_mode`: Default source mode (`"hybrid"`, `"cards_only"`, `"cards_rag"`).
-- `default_difficulty`: Default difficulty (`"Principiante"`, `"Intermedio"`, `"Esperto"`).
-- `default_question_type`: Default question focus (`"mixed"`, `"diagnosis"`, `"workup"`, `"therapy"`, `"mechanism"`).
-- `default_card_filter`: Default card state filter (`"all"`, `"lapsed"`, `"new_learning"`, `"mature"`).
-- `exclude_suspended`: Independent filter to exclude suspended cards alongside any card filter (default: `true`).
-- `default_sampling_strategy`: Card sampling strategy (`"spread"`, `"lapses_first"`, `"random"`, `"order"`).
+- `default_source_mode`: Default source mode (`"hybrid"`, `"cards_only"`, `"cards_rag"`). Saved automatically when changed in *Session parameters*.
+- `default_difficulty`: Default difficulty (`"Principiante"`, `"Intermedio"`, `"Esperto"`). Saved automatically when changed in *Session parameters*.
+- `default_question_type`: Default question focus (`"mixed"`, `"diagnosis"`, `"workup"`, `"therapy"`, `"mechanism"`). Saved automatically when changed in *Session parameters*.
+- `default_card_filter`: Default card state filter (`"all"`, `"lapsed"`, `"new_learning"`, `"mature"`). Editable in **ClinSym Settings → Language & Interface** and overridable per session in *Session parameters*.
+- `exclude_suspended`: Independent filter to exclude suspended cards alongside any card filter (default: `true`). Editable in **ClinSym Settings → Language & Interface** and overridable per session in *Session parameters*.
+- `default_sampling_strategy`: Card sampling strategy (`"spread"`, `"lapses_first"`, `"random"`, `"order"`). Saved automatically when changed in *Session parameters*.
 - `open_access_media_enabled`: Fetches Open-Access diagnostic images/ECGs/imaging with reusable pattern-level local caching.
 - `browser_toolbar_button`: Shows the quick **ClinSym** button in Anki's Browse window.
 - `browser_shortcut`: Keyboard shortcut in Anki's Browse window (default `"Ctrl+Shift+K"`, `Cmd+Shift+K` on macOS).

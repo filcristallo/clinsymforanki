@@ -2030,6 +2030,28 @@ QBANK_SCRIPT_JS = r"""
     return dict[key] !== undefined ? String(dict[key]) : String(fallback || "");
   }
 
+  function isSingular(n) {
+    var v = Math.abs(Number(n) || 0);
+    var lang = (state && state.ui_language) ? String(state.ui_language) : "en";
+    return lang === "fr" ? (v === 0 || v === 1) : (v === 1);
+  }
+
+  function fmtDec(val, digits) {
+    var n = Number(val);
+    var d = typeof digits === "number" ? digits : 1;
+    if (!isFinite(n)) n = 0;
+    var lang = (state && state.ui_language) ? String(state.ui_language) : "en";
+    try {
+      if (typeof Intl !== "undefined" && Intl.NumberFormat) {
+        return new Intl.NumberFormat(lang, {
+          minimumFractionDigits: d,
+          maximumFractionDigits: d
+        }).format(n);
+      }
+    } catch (_e) {}
+    return n.toFixed(d);
+  }
+
   function isParamsVisible() {
     if (paramsOpen !== null) return paramsOpen;
     return !state || !(Array.isArray(state.slots) && state.slots.length);
@@ -2089,13 +2111,13 @@ QBANK_SCRIPT_JS = r"""
       + supLangs.map(function(l) { return opt(l.code, l.label, p.question_language || "auto"); }).join("");
 
     var exclSuspLbl = T("chk_exclude_susp", "Escludi carte sospese")
-      + (suspCnt > 0 ? (" (" + suspCnt + " " + T("suspended_word", "sospese") + ")") : "");
+      + (suspCnt > 0 ? (" (" + suspCnt + " " + (isSingular(suspCnt) ? T("suspended_word_one", "sospesa") : T("suspended_word", "sospese")) + ")") : "");
 
     return '<div class="params-drawer">'
       + '<div class="params-head">'
       + '<div class="params-title">' + ico("sliders") + ' ' + esc(T("params_title", "Parametri della sessione"))
       + ' <span style="font-weight:600;font-size:0.78rem;color:var(--text-muted);">('
-      + matching + ' ' + esc(T("cards_in_filter", "carte nel filtro")) + ' • ' + remaining + ' ' + esc(T("remaining_lbl", "non ancora viste")) + ')</span></div>'
+      + matching + ' ' + esc(isSingular(matching) ? T("card_in_filter_one", "carta nel filtro") : T("cards_in_filter", "carte nel filtro")) + ' • ' + remaining + ' ' + esc(isSingular(remaining) ? T("remaining_lbl_one", "non ancora vista") : T("remaining_lbl", "non ancora viste")) + ')</span></div>'
       + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
       + aiChip
       + '<button type="button" class="pill-btn" title="' + esc(T("btn_local_docs_tip")) + '" onclick="ClinSymApp.openSources()">' + ico("book") + ' ' + esc(T("btn_local_docs", "Documenti")) + ' (' + nRag + ')</button>'
@@ -2173,7 +2195,7 @@ QBANK_SCRIPT_JS = r"""
       [lblHr, String(fc), "bpm", String(vit.ritmo_polso || T("vit_reg", "Regolare")), vitalSeverity("fc", fc)],
       ["SpO₂", spo2 + "%", "", String(vit.ossigenoterapia_ingresso || T("vit_ra", "in aria ambiente")), vitalSeverity("spo2", spo2)],
       [lblRr, String(fr), T("vit_rr_unit", "atti/min"), lblRr, vitalSeverity("fr", fr)],
-      [lblTemp, tc.toFixed(1), "°C", lblTemp, vitalSeverity("tc", tc)],
+      [lblTemp, fmtDec(tc, 1), "°C", lblTemp, vitalSeverity("tc", tc)],
       ["GCS", gcs + "/15", "", "GCS", vitalSeverity("gcs", gcs)]
     ];
     return '<div class="vitals-grid">' + tiles.map(function(t) {
@@ -2318,7 +2340,7 @@ QBANK_SCRIPT_JS = r"""
     var revQ = Number(sum.revealed_count || 0);
     var unansQ = Number(sum.unanswered_count || 0);
 
-    var accStr = ansQ > 0 ? (Number(sum.accuracy_pct || 0).toFixed(1) + "%") : "—";
+    var accStr = ansQ > 0 ? (fmtDec(Number(sum.accuracy_pct || 0), 1) + "%") : "—";
     var specHtml = specs.length ? ('<div class="card"><div class="card-header"><div class="card-title">' + esc(T("sum_by_spec", "Rendimento per area clinica")) + '</div></div>'
       + specs.map(function(sp) {
         return '<div style="margin-bottom:10px;"><div style="display:flex;justify-content:space-between;font-size:0.84rem;font-weight:700;">'
@@ -2359,7 +2381,7 @@ QBANK_SCRIPT_JS = r"""
       ? '<button type="button" class="pill-btn primary" onclick="ClinSymApp.generateNext()" ' + (isAiOnline() && !state.is_generating ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("sum_continue", "Nuovo quesito")) + '</button>'
       : '<button type="button" class="pill-btn warn-btn" onclick="ClinSymApp.toggleParams(true)">' + ico("alert") + ' ' + esc(T("btn_zero_cards", "0 carte — Modifica filtro")) + '</button>';
 
-    var qCountWord = totQ === 1 ? T("q_singular", "quesito") : T("q_plural", "quesiti");
+    var qCountWord = isSingular(totQ) ? T("q_singular", "quesito") : T("q_plural", "quesiti");
     return '<main class="main-wrap">'
       + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">'
       + '<div><h2 style="margin:0;font-size:1.25rem;">' + esc(T("sum_title", "Riepilogo della sessione")) + '</h2><div style="color:var(--text-muted);font-size:0.82rem;">' + totQ + ' ' + esc(qCountWord) + '</div></div>'
@@ -2659,13 +2681,14 @@ QBANK_SCRIPT_JS = r"""
           + '<button type="button" class="pill-btn" onclick="ClinSymApp.reprobeAi()">' + ico("refresh") + ' ' + esc(T("btn_reprobe", "Verifica connessione")) + '</button>'
           + '</div>';
       }
+      var totalRaw = Number(ps.total_raw !== undefined ? ps.total_raw : (ps.total || 0));
       root.innerHTML = topbar + '<main class="main-wrap">'
         + paramsBlock
         + '<div class="center-state">'
         + '<h2 style="margin:0 0 8px 0;font-size:1.22rem;">' + esc(T("welcome_title", "Sessione clinica pronta")) + '</h2>'
         + '<div style="color:var(--text-muted);max-width:560px;margin:0 auto 18px auto;font-size:0.88rem;">'
         + esc(T("welcome_body_1", "Generazione progressiva")) + ' <strong>' + esc(T("welcome_body_strong", "un caso alla volta")) + '</strong> '
-        + esc(T("welcome_body_2", "dalle")) + ' <strong>' + Number(ps.total_raw !== undefined ? ps.total_raw : (ps.total || 0)) + ' ' + esc(T("welcome_body_3", "flashcard selezionate")) + '</strong>. '
+        + esc(isSingular(totalRaw) ? T("welcome_body_2_one", "da") : T("welcome_body_2", "dalle")) + ' <strong>' + totalRaw + ' ' + esc(isSingular(totalRaw) ? T("welcome_body_3_one", "flashcard selezionata") : T("welcome_body_3", "flashcard selezionate")) + '</strong>. '
         + esc(T("welcome_body_4", "")) + '</div>'
         + warnNote
         + '<button type="button" class="pill-btn primary lg" onclick="ClinSymApp.generateNext()" ' + (canStart ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_gen_first", "Genera primo quesito")) + '</button>'

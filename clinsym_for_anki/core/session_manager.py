@@ -16,7 +16,7 @@ from typing import Any
 import uuid
 
 from .card_extractor import ExtractedCard, filter_extracted_cards, is_card_suspended, pick_next_card_seed
-from .i18n import DEFAULT_LANGUAGE, normalize_lang, normalize_question_lang, tr
+from .i18n import DEFAULT_LANGUAGE, is_singular, normalize_lang, normalize_question_lang, tr
 from .storage import (
     delete_session_snapshot,
     load_session_snapshot,
@@ -125,6 +125,12 @@ class QBankSession:
         cfg = settings or {}
         ui_lang = normalize_lang(cfg.get("ui_language", DEFAULT_LANGUAGE))
         decks = sorted({c.deck_name for c in cards if c.deck_name})
+        n_cards = len(cards)
+        card_w = (
+            tr(ui_lang, it="carta", en="card", es="tarjeta", fr="carte", de="Karte")
+            if is_singular(ui_lang, n_cards)
+            else tr(ui_lang, it="carte", en="cards", es="tarjetas", fr="cartes", de="Karten")
+        )
         if title and title.strip():
             auto_title = title.strip()
         elif len(decks) == 1:
@@ -132,20 +138,20 @@ class QBankSession:
         elif len(decks) > 1:
             auto_title = tr(
                 ui_lang,
-                it=f"{len(decks)} mazzi ({len(cards)} carte)",
-                en=f"{len(decks)} decks ({len(cards)} cards)",
-                es=f"{len(decks)} mazos ({len(cards)} tarjetas)",
-                fr=f"{len(decks)} paquets ({len(cards)} cartes)",
-                de=f"{len(decks)} Stapel ({len(cards)} Karten)",
+                it=f"{len(decks)} mazzi ({n_cards} {card_w})",
+                en=f"{len(decks)} decks ({n_cards} {card_w})",
+                es=f"{len(decks)} mazos ({n_cards} {card_w})",
+                fr=f"{len(decks)} paquets ({n_cards} {card_w})",
+                de=f"{len(decks)} Stapel ({n_cards} {card_w})",
             )
         else:
             auto_title = tr(
                 ui_lang,
-                it=f"Sessione ClinSym ({len(cards)} carte)",
-                en=f"ClinSym Session ({len(cards)} cards)",
-                es=f"Sesión ClinSym ({len(cards)} tarjetas)",
-                fr=f"Session ClinSym ({len(cards)} cartes)",
-                de=f"ClinSym-Sitzung ({len(cards)} Karten)",
+                it=f"Sessione ClinSym ({n_cards} {card_w})",
+                en=f"ClinSym Session ({n_cards} {card_w})",
+                es=f"Sesión ClinSym ({n_cards} {card_w})",
+                fr=f"Session ClinSym ({n_cards} {card_w})",
+                de=f"ClinSym-Sitzung ({n_cards} {card_w})",
             )
 
         params = {

@@ -39,14 +39,15 @@ _NEGATION_RE = re.compile(
     r"pulsatil\w*|palpabl\w*|sbiancant\w*|dolent\w*|pruriginos\w*|improntabil\w*))|"
     r"no\b|none|absent|without|denies|denied|negative\s+for|free\s+of|no\s+evidence\s+of|"
     r"not(?!\s+(?:only|just))\b|esclus\w*|assenza\s+di|nessun\w*|"
-    r"kein\w*|nicht|ohne|aucun\w*|pas\b|sans|sin)\b",
+    r"kein\w*|nicht|ohne|aucun\w*|pas\b|sans|sin|niega|ausencia\s+de|absence\s+de)\b",
     re.IGNORECASE,
 )
 
 _POST_NEG_RE = re.compile(
     r"^(?:\s*[:\-–—]?\s*(?:[a-zà-ú'-]+\s+){0,3})(?:assent\w*|negativ\w*|"
     r"non\s+(?:present\w*|rilevat\w*|apprezzabil\w*|evidenziabil\w*|visibil\w*|evident\w*|osservat\w*|indicat\w*|necessari\w*|in\s+atto)|"
-    r"absent|negative|none|no\b|excluded|ruled\s+out|not\s+(?:present|seen|noted|observed)|in\s+asse|simmetric\w*)\b",
+    r"absent\w*|negative|none|no\b|excluded|ruled\s+out|not\s+(?:present|seen|noted|observed)|in\s+asse|simmetric\w*|"
+    r"ausent\w*|descartad\w*|n[eé]gati[fv]\w*|unauff[aä]llig\w*|ausgeschlossen)\b",
     re.IGNORECASE,
 )
 
@@ -341,51 +342,86 @@ def render_patient_svg(
     is_bed_scene = scene_mode in ("bed_supine", "bed_fowler", "stretcher")
     is_seated = scene_mode in ("chair", "wheelchair")
 
-    # ---- Clinical Semiology Detection (prefix & postfix negation safe) ----
-    has_jaundice = _has_affirmative(obs_blob, r"\b(?:itter\w*|subitter\w*|icter\w*|jaundic\w*|cute\s+giall\w*|yellow(?:ish)?\s+(?:skin|sclera\w*))\b")
-    has_cyanosis = spo2 <= VITAL_THRESHOLDS["spo2"]["crit_low"] or _has_affirmative(obs_blob, r"\b(?:cianos\w*|cianotic\w*|acrocianos\w*|cyanos\w*|cyanotic|blu(?:e|ish)\s+(?:lips|nails|extremities))\b")
+    # ---- Clinical Semiology Detection (prefix & postfix negation safe; IT/EN/ES/FR/DE) ----
+    has_jaundice = _has_affirmative(
+        obs_blob,
+        r"\b(?:itter\w*|subitter\w*|ict[eéè]r\w*|subict[eéè]r\w*|(?:sub)?ikter\w*|sklerenikter\w*|"
+        r"jaundic\w*|jaunisse|gelbsucht|cute\s+giall\w*|yellow(?:ish)?\s+(?:skin|sclera\w*)|"
+        r"piel\s+amarill\w*|peau\s+jaun\w*|scl[eè]res?\s+jaun\w*|gelb(?:lich\w*)?\s+(?:haut|skler\w*))\b",
+    )
+    has_cyanosis = spo2 <= VITAL_THRESHOLDS["spo2"]["crit_low"] or _has_affirmative(
+        obs_blob,
+        r"\b(?:cianos\w*|cian[oó]tic\w*|acrocian[oó]\w*|acrocianos\w*|cyanos[eé]?\w*|cyanotic|cyanotique\w*|"
+        r"acrocyanos\w*|zyanos\w*|zyanotisch\w*|akrozyanos\w*|lippenzyanos\w*|"
+        r"blu(?:e|ish)\s+(?:lips|nails|extremities)|labios?\s+azul\w*|l[eè]vres?\s+bleut[eé]\w*|"
+        r"bl[aä]ulich\w*\s+(?:lippen|n[aä]gel|akren))\b",
+    )
     has_pallor = pas < VITAL_THRESHOLDS["pa_sistolica"]["crit_low"] or _has_affirmative(
         obs_blob,
-        r"\b(?:pallid\w*|pallor\w*|pale|esangue|ashen|(?:cute|mucose|congiuntive|aspetto)\s+anemic\w*)\b",
+        r"\b(?:pallid\w*|pallor\w*|pale|p[aá]lid\w*|palidez|p[aâ]le\w*|p[aâ]leur|blass\w*|bl[aä]sse|fahl\w*|"
+        r"esangue|ashen|(?:cute|mucose|congiuntive|aspetto)\s+anemic\w*)\b",
     )
     has_flushed = (
         tc >= VITAL_THRESHOLDS["tc"]["warn_high"]
-        or _has_affirmative(skin_insp_blob, r"\b(?:iperemic\w*|arrossat\w*|rubicond\w*|pletoric\w*|flushed|plethoric|febbril\w*)\b")
+        or _has_affirmative(
+            skin_insp_blob,
+            r"\b(?:iperemic\w*|arrossat\w*|rubicond\w*|pletoric\w*|flushed|plethoric|febbril\w*|"
+            r"enrojecid\w*|rubor\w*|febril\w*|plet[oó]ric\w*|rougeur\w*|f[eé]brile\w*|pl[eé]thorique\w*|"
+            r"ger[oö]tet\w*|gesichtsr[oö]tung|fiebrig\w*|plethorisch\w*)\b",
+        )
         or _has_affirmative(
             obs_blob,
-            r"\b(?:(?:volto|viso|faccia|cute)\s+(?:iperemic\w*|arrossat\w*)|facial\s+flushing|flushed|rubicond\w*|pletoric\w*|plethoric)\b",
+            r"\b(?:(?:volto|viso|faccia|cute)\s+(?:iperemic\w*|arrossat\w*)|facial\s+flushing|flushed|"
+            r"rubicond\w*|pletoric\w*|plethoric|gesichtsr[oö]tung|plet[oó]ric\w*|pl[eé]thorique\w*)\b",
         )
     )
     has_diaphoresis = _has_affirmative(
         obs_blob,
-        r"\b(?:diafores\w*|diaforetic\w*|sudat\w*|sudorazion\w*(?!\s+notturn\w*)|diaphores\w*|clammy|(?<!night\s)sweat\w*(?!\s+at\s+night))\b",
+        r"\b(?:diafores\w*|diafor[eé]\w*|diaforetic\w*|sudat\w*|sudorazion\w*(?!\s+notturn\w*)|"
+        r"sudoraci[oó]n(?!\s+nocturn\w*)|sudoros\w*|diaphores\w*|diaphor[eèé]\w*|diaphorese|"
+        r"sueur\w*(?!\s+nocturn\w*)|hypersudation\w*|moite\w*|"
+        r"kaltschwei[ßs]ig\w*|schwei[ßs]gebadet\w*|schwitzen\w*(?!\s+nachts)|"
+        r"clammy|(?<!night\s)sweat\w*(?!\s+at\s+night))\b",
     )
 
     eyes_closed = gcs <= 10 or _has_affirmative(
         consc_txt + ". " + insp_txt,
-        r"\b(?:coma|comatos\w*|soporos\w*|stuporos\w*|unresponsive|incoscient\w*|avpu\s*[:=]?\s*u\b)\b",
+        r"\b(?:coma|comatos\w*|comateu\w*|komat[oö]s\w*|soporos\w*|stuporos\w*|estuporos\w*|"
+        r"unresponsive|incoscient\w*|inconscient\w*|bewusstlos\w*|nicht\s+erweckbar\w*|avpu\s*[:=]?\s*u\b)\b",
     )
-    consc_is_alert = _has_affirmative(consc_txt, r"\b(?:vigil\w*|alert|awake)\b")
+    consc_is_alert = _has_affirmative(
+        consc_txt,
+        r"\b(?:vigil\w*|alert\w*|awake|conscient\w*|despiert\w*|[eé]veill[eé]\w*|wach|orientiert\w*)\b",
+    )
     eyes_drowsy = (not eyes_closed) and (
         gcs < VITAL_THRESHOLDS["gcs"]["warn_low"]
         or _has_affirmative(
             consc_txt + ". " + insp_txt,
-            r"\b(?:sonnolent\w*|torpid\w*|obnubilat\w*|obtund\w*|drowsy|letharg\w*)\b",
+            r"\b(?:sonnolent\w*|somnolient\w*|somnolent\w*|torpid\w*|obnubilat\w*|obnubilad\w*|obnubil[eé]\w*|"
+            r"obtund\w*|drowsy|letharg\w*|let[aá]rgic\w*|l[eé]thargique\w*|lethargisch\w*|"
+            r"benommen\w*|schl[aä]frig\w*)\b",
         )
-        or (not consc_is_alert and _has_affirmative(consc_txt, r"\b(?:confus\w*)\b"))
+        or (not consc_is_alert and _has_affirmative(consc_txt, r"\b(?:confus\w*|verwirrt\w*)\b"))
     )
     resp_distress = (
         fr >= 24
         or spo2 <= 91
         or _has_affirmative(
             obs_blob,
-            r"\b(?:dispne\w*(?!\s+(?:da|sotto)\s+sforzo)|(?<!exertional\s)dyspne\w*(?!\s+on\s+exertion)|"
-            r"tachipne\w*|ortopne\w*|fame\s+d'aria|respiro\s+affannos\w*|distress\s+respiratorio|shortness\s+of\s+breath\s+at\s+rest)\b",
+            r"\b(?:dispne\w*(?!\s+(?:da|sotto)\s+sforzo)|disne\w*(?!\s+de\s+esfuerzo)|"
+            r"(?<!exertional\s)dyspne\w*(?!\s+on\s+exertion)|dyspn[eé]\w*(?!\s+d'effort)|"
+            r"dyspnoe(?!\s+bei\s+belastung)|ruhedyspnoe|atemnot(?!\s+bei\s+belastung)|luftnot|"
+            r"tachipne\w*|taquipne\w*|tachypn[eé]\w*|tachypnoe|polypn[eé]\w*|ortopne\w*|orthopn[eé]\w*|orthopnoe|"
+            r"fame\s+d'aria|respiro\s+affannos\w*|distress\s+respiratorio|dificultad\s+respiratoria|tiraje|"
+            r"d[eé]tresse\s+respiratoire|shortness\s+of\s+breath\s+at\s+rest)\b",
         )
     )
     in_pain = _has_affirmative(
         symptom_blob,
-        r"\b(?:dolor[ei]\b|doloros\w*(?!\s+alla\s+palpazione)|sofferent\w*|algic\w*|pain(?!\s+on\s+palpation)|distress|anginos\w*)\b",
+        r"\b(?:dolor[ei]\b|dolor\w*(?!\s+a\s+la\s+palpaci[oó]n)(?!\s+alla\s+palpazione)|"
+        r"doloros\w*(?!\s+alla\s+palpazione)|sofferent\w*|[aá]lgic\w*|algique\w*|"
+        r"douleur\w*(?!\s+[àa]\s+la\s+palpation)|douloureux\w*|schmerz\w*(?!\s+bei\s+palpation)|"
+        r"pain(?!\s+on\s+palpation)|distress|anginos\w*)\b",
     )
 
     miosis = _has_affirmative(obs_blob, r"\b(?:miosi|miotic\w*|pupill\w*\s+puntiform\w*|pinpoint\s+pupils?)\b")
@@ -399,22 +435,28 @@ def render_patient_svg(
     )
     ptosis_txt = " ".join(ptosis_clauses).lower()
     ptosis_bilat = bool(ptosis_clauses and re.search(r"\bbilateral\w*\b", ptosis_txt))
-    ptosis_left = bool(ptosis_clauses and (ptosis_bilat or re.search(r"\b(?:sinistr\w*|left)\b", ptosis_txt)))
-    ptosis_right = bool(ptosis_clauses and (ptosis_bilat or not ptosis_left or re.search(r"\b(?:destr\w*|right)\b", ptosis_txt)))
+    ptosis_left = bool(ptosis_clauses and (ptosis_bilat or re.search(r"\b(?:sinistr\w*|left|izquierd\w*|gauche|links\w*)\b", ptosis_txt)))
+    ptosis_right = bool(ptosis_clauses and (ptosis_bilat or not ptosis_left or re.search(r"\b(?:destr\w*|right|derech\w*|droit\w*|rechts\w*)\b", ptosis_txt)))
 
     facial_droop = _has_affirmative(
         obs_blob,
         r"\b(?:deviazion\w*\s+(?:della\s+)?rima(?:\s+buccale)?|rima\s+buccale\s+(?:deviat\w*|cadent\w*|asimmetric\w*|stirat\w*)|"
-        r"spianamento\s+(?:del\s+)?solco\s+naso[\s\-]?labiale|(?:emi)?paresi\s+faccial\w*|paralisi\s+faccial\w*|facial\s+(?:droop|palsy)|bell(?:'s)?\s+palsy)\b",
+        r"spianamento\s+(?:del\s+)?solco\s+naso[\s\-]?labiale|(?:emi)?paresi\s+faccial\w*|paralisi\s+faccial\w*|"
+        r"par[aá]lisis\s+facial|desviaci[oó]n\s+(?:de\s+la\s+)?comisura|paralysie\s+faciale|d[eé]viation\s+labiale|"
+        r"fazialisparese|h[aä]ngend\w*\s+mundwinkel|facial\s+(?:droop|palsy)|bell(?:'s)?\s+palsy)\b",
     )
     has_jvd = _has_affirmative(
         obs_blob,
         r"\b(?:turgor\w*\s+(?:delle\s+vene\s+)?giugular\w*|turgescenz\w*\s+(?:delle\s+)?giugular\w*|giugular\w*\s+turgid\w*|"
-        r"distension\w*\s+giugular\w*|jugular\s+venous\s+disten\w*|elevated\s+jvp|\bjvd\b)\b",
+        r"distension\w*\s+giugular\w*|jugular\s+venous\s+disten\w*|elevated\s+jvp|\bjvd\b|"
+        r"ingurgitaci[oó]n\s+yugular|distensi[oó]n\s+(?:venosa\s+)?yugular|yugular\w*\s+ingurgitad\w*|\biyj\b|"
+        r"turgescence\s+(?:des\s+veines\s+)?jugulaire\w*|distension\s+jugulaire\w*|\btvj\b|"
+        r"halsvenenstauung\w*|gestaut\w*\s+halsvenen|jugularvenenstauung\w*)\b",
     )
     has_malar_rash = _has_affirmative(
         obs_blob,
-        r"\b(?:eritema\s+a\s+farfalla|rash\s+malar\w*|eritema\s+malar\w*|malar\s+rash|butterfly\s+rash)\b",
+        r"\b(?:eritema\s+a\s+farfalla|rash\s+malar\w*|eritema\s+malar\w*|malar\s+rash|butterfly\s+rash|"
+        r"eritema\s+(?:malar|en\s+alas\s+de\s+mariposa)|[eé]ryth[eè]me\s+(?:malaire|en\s+ailes\s+de\s+papillon)|schmetterlingserythem)\b",
     )
 
     # Site-aware rash / petechiae / purpura detection (multilingual IT/EN/ES/FR/DE + face-sparing guard)
@@ -472,16 +514,29 @@ def render_patient_svg(
     has_edema = _has_affirmative(
         obs_blob,
         r"\b(?:edem\w*\s+(?:decliv\w*|periferic\w*|pretibial\w*|malleolar\w*|improntabil\w*|agli\s+arti\s+inferiori|alle\s+caviglie)|"
-        r"segno\s+della\s+fovea|pitting\s+edema|ankle\s+edema|peripheral\s+edema|pedal\s+edema)\b",
+        r"segno\s+della\s+fovea|pitting\s+edema|ankle\s+edema|peripheral\s+edema|pedal\s+edema|"
+        r"edemas?\s+(?:con\s+f[oó]vea|maleolar\w*|perif[eé]ric\w*|pretibial\w*|en\s+miembros?\s+inferior\w*|en\s+tobillos?)|"
+        r"signo\s+de\s+la\s+f[oó]vea|"
+        r"[oœ]d[eè]mes?\s+(?:des\s+membres?\s+inf[eé]rieurs?|p[eé]riph[eé]rique\w*|pr[eé]tibia\w*|mall[eé]olaire\w*|prenant\s+le\s+godet|aux\s+chevilles?)|"
+        r"signe\s+du\s+godet|"
+        r"bein[oö]dem\w*|kn[oö]chel[oö]dem\w*|unterschenkel[oö]dem\w*|pr[aä]tibial\w*\s+[oö]dem\w*|"
+        r"peripher\w*\s+[oö]dem\w*|eindr[uü]ckbar\w*\s+[oö]dem\w*)\b",
     )
     dvt_clauses = _affirmative_clauses(
         obs_blob,
         r"\b(?:polpaccio\s+(?:tumefatt\w*|edematos\w*|teso|arrossat\w*)|tumefazion\w*\s+(?:del\s+)?polpaccio|"
-        r"edem\w*\s+monolateral\w*|segno\s+di\s+homans|unilateral\s+(?:calf|leg)\s+swelling|calf\s+swelling)\b",
+        r"edem\w*\s+monolateral\w*|segno\s+di\s+homans|unilateral\s+(?:calf|leg)\s+swelling|calf\s+swelling|"
+        r"edema\s+unilateral|tumefacci[oó]n\s+(?:de\s+la\s+)?pantorrilla|"
+        r"[oœ]d[eè]me\s+unilat[eé]ral|mollet\s+(?:tendu|gonfl[eé])|"
+        r"einseitig\w*\s+beinschwellung|wadenschwellung)\b",
     )
     has_dvt_calf = bool(dvt_clauses)
-    dvt_is_left = bool(has_dvt_calf and re.search(r"\b(?:sinistr\w*|left)\b", " ".join(dvt_clauses), re.IGNORECASE))
-    has_ascites = _has_affirmative(obs_blob, r"\b(?:ascit\w*|addome\s+(?:globos\w*|batracian\w*|disteso)|abdominal\s+disten\w*)\b")
+    dvt_is_left = bool(has_dvt_calf and re.search(r"\b(?:sinistr\w*|left|izquierd\w*|gauche|links\w*)\b", " ".join(dvt_clauses), re.IGNORECASE))
+    has_ascites = _has_affirmative(
+        obs_blob,
+        r"\b(?:ascit\w*|ascitis|ascite|aszites|addome\s+(?:globos\w*|batracian\w*|disteso)|"
+        r"abdominal\s+disten\w*|distensi[oó]n\s+abdominal|distension\s+abdominale|bauchumfangsvermehrung)\b",
+    )
 
     # ---- 4-Tier Oxygen Delivery Classification (strict room-air veto) ----
     o2_clean = o2_str.strip()

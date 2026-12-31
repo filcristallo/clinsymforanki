@@ -31,7 +31,7 @@ from aqt.qt import (  # type: ignore
 from aqt.utils import askUser, showInfo, showWarning, tooltip  # type: ignore
 
 from ..core.document_parser import MAX_DOCUMENT_BYTES, ParsingCancelledError
-from ..core.i18n import normalize_lang, tr
+from ..core.i18n import is_singular, normalize_lang, tr
 from ..core.llm_client import LLMClient, LLMRequestCancelledError
 from ..core.rag_engine import LocalRAGEngine
 from ..core.storage import load_settings, update_settings
@@ -392,8 +392,16 @@ class SourcesDialog(QDialog):
             sz_safe = html.escape(str(d.get("cache_size_human") or ""))
             sub_px = max(11, int(round(11.5 * self._sf)))
             pg_w = tr(self.lang, it="pag.", en="p.", es="pág.", fr="p.", de="S.")
-            sec_w = tr(self.lang, it="sezioni", en="sections", es="secciones", fr="sections", de="Abschnitte")
-            cap_w = tr(self.lang, it="capitoli", en="chapters", es="capítulos", fr="chapitres", de="Kapitel")
+            sec_w = (
+                tr(self.lang, it="sezione", en="section", es="sección", fr="section", de="Abschnitt")
+                if is_singular(self.lang, num_chunks)
+                else tr(self.lang, it="sezioni", en="sections", es="secciones", fr="sections", de="Abschnitte")
+            )
+            cap_w = (
+                tr(self.lang, it="capitolo", en="chapter", es="capítulo", fr="chapitre", de="Kapitel")
+                if is_singular(self.lang, ch_cnt)
+                else tr(self.lang, it="capitoli", en="chapters", es="capítulos", fr="chapitres", de="Kapitel")
+            )
             lbl = QLabel(
                 f"<b>{fname_safe}</b><br>"
                 f"<span style='font-size:{sub_px}px;color:{muted_hex};'>{tot_pages} {pg_w} • "

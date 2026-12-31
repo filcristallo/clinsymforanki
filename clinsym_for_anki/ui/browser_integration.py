@@ -556,6 +556,12 @@ def on_profile_will_close() -> None:
     SERVICES.close_all_windows()
 
 
+def on_profile_did_open() -> None:
+    """Refresh localized menu and browser button labels once the user profile is loaded."""
+    refresh_tools_menu_language()
+    refresh_browser_buttons()
+
+
 def _open_browser_hint() -> None:
     try:
         browser = dialogs.open("Browser", mw)
@@ -668,3 +674,5 @@ def register_hooks() -> None:
         gui_hooks.theme_did_change.append(on_theme_did_change)
     if hasattr(gui_hooks, "profile_will_close"):
         gui_hooks.profile_will_close.append(on_profile_will_close)
+    if hasattr(gui_hooks, "profile_did_open"):
+        gui_hooks.profile_did_open.append(on_profile_did_open)
