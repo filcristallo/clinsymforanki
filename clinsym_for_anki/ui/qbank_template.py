@@ -1629,7 +1629,7 @@ QBANK_SCRIPT_JS = r"""
     // 3. Protect safe Markdown links [label](https://...) — strictly require https://, enforce allowLinks/allowedUrls, and exclude \u0000 in URL!
     var allowLinks = !(opts && opts.allowLinks === false);
     var allowedUrls = (opts && Array.isArray(opts.allowedUrls)) ? opts.allowedUrls : null;
-    reassembled = reassembled.replace(/\[([^\]]{2,180})\]\((https?:\/\/(?:[^\s()\"<>'\u0000]+|\([^\s()\"<>'\u0000]+\))+)\)/g, function(_m, lbl, rawUrl) {
+    reassembled = reassembled.replace(/\[([^\]]{2,180})\]\((https?:\/\/[^\s()\"<>'\u0000]+(?:\([^\s()\"<>'\u0000]+\)[^\s()\"<>'\u0000]*)*)\)/g, function(_m, lbl, rawUrl) {
       var url = rawUrl.replace(/[.,;:]+$/, "");
       var trail = rawUrl.slice(url.length);
       var cleanLabel = applyEmphasis(esc(lbl));
@@ -1848,8 +1848,24 @@ QBANK_SCRIPT_JS = r"""
     return '<div class="md-body">' + htmlOut.join("") + '</div>';
   }
 
-  function formatChatText(raw) {
-    return renderMarkdown(raw);
+  function collectTurnAllowedUrls(turn) {
+    if (!turn || typeof turn !== "object") return [];
+    var raw = Array.isArray(turn.verified_urls) ? turn.verified_urls : [];
+    var out = [];
+    for (var i = 0; i < raw.length; i++) {
+      var u = String(raw[i] || "").trim();
+      if (/^https:\/\//i.test(u) && out.indexOf(u) === -1) out.push(u);
+    }
+    return out;
+  }
+
+  function formatChatText(raw, allowedUrls) {
+    var list = Array.isArray(allowedUrls)
+      ? allowedUrls.map(function(u) { return String(u || "").trim(); }).filter(function(u) { return /^https:\/\//i.test(u); })
+      : [];
+    return list.length
+      ? renderMarkdown(raw, { allowedUrls: list })
+      : renderMarkdown(raw, { allowLinks: false });
   }
 
   function safeDataUri(u) {
@@ -2491,7 +2507,7 @@ QBANK_SCRIPT_JS = r"""
       }).join("") + '</div>'
       + '<div id="tutorChatLog" class="chat-log" role="log" aria-live="polite" aria-relevant="additions text">'
       + chatTurns.map(function(t) {
-        return '<div class="chat-msg user">' + esc(t.q) + '</div><div class="chat-msg ai">' + formatChatText(t.a) + '</div>';
+        return '<div class="chat-msg user">' + esc(t.q) + '</div><div class="chat-msg ai">' + formatChatText(t.a, collectTurnAllowedUrls(t)) + '</div>';
       }).join("")
       + (chatPending ? '<div class="chat-msg ai"><em>' + esc(T("tutor_thinking", "Elaborazione risposta in corso...")) + '</em></div>' : '')
       + '</div>'
@@ -3046,7 +3062,7 @@ QBANK_SCRIPT_JS = r"""
       var pending = isChatPendingForSlot(idx);
       var cleanTurns = state.slots[idx].tutor_chat.filter(function(t) { return t && typeof t === "object"; });
       logEl.innerHTML = cleanTurns.map(function(t) {
-        return '<div class="chat-msg user">' + esc(t.q) + '</div><div class="chat-msg ai">' + formatChatText(t.a) + '</div>';
+        return '<div class="chat-msg user">' + esc(t.q) + '</div><div class="chat-msg ai">' + formatChatText(t.a, collectTurnAllowedUrls(t)) + '</div>';
       }).join("")
       + (pending ? '<div class="chat-msg ai"><em>' + esc(T("tutor_thinking", "Elaborazione risposta in corso...")) + '</em></div>' : '');
       var btns = document.querySelectorAll(".tutor-action-btn");

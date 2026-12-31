@@ -55,7 +55,7 @@ class SessionQuestionSlot:
     show_key_clues: bool = False
     show_attending_tip: bool = False
     user_highlights: list[Any] = field(default_factory=list)
-    tutor_chat: list[dict[str, str]] = field(default_factory=list)
+    tutor_chat: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _normalize_quiz_params(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -623,11 +623,23 @@ class QBankSession:
                             if fld in ("pres", "eo") and 0 <= st_i < en_i <= 30000:
                                 hl_clean.append({"field": fld, "start": st_i, "end": en_i, "text": str(x.get("text") or "")[:160]})
                 raw_chat = it.get("tutor_chat")
-                chat_clean = (
-                    [{"q": str(c.get("q") or ""), "a": str(c.get("a") or "")} for c in raw_chat if isinstance(c, dict)]
-                    if isinstance(raw_chat, list)
-                    else []
-                )
+                chat_clean: list[dict[str, Any]] = []
+                if isinstance(raw_chat, list):
+                    for c in raw_chat:
+                        if not isinstance(c, dict):
+                            continue
+                        entry: dict[str, Any] = {"q": str(c.get("q") or ""), "a": str(c.get("a") or "")}
+                        raw_vurls = c.get("verified_urls")
+                        if isinstance(raw_vurls, list):
+                            vurls: list[str] = []
+                            for raw_u in raw_vurls:
+                                u_str = str(raw_u or "").strip()
+                                if u_str.startswith("https://") and not any(ch in u_str for ch in (" ", "\t", "\r", "\n")):
+                                    if u_str not in vurls:
+                                        vurls.append(u_str)
+                            if vurls:
+                                entry["verified_urls"] = vurls
+                        chat_clean.append(entry)
                 raw_seeds = it.get("seed_cards")
                 seeds_clean = [sc for sc in raw_seeds if isinstance(sc, dict)] if isinstance(raw_seeds, list) else []
                 raw_up = it.get("used_params")

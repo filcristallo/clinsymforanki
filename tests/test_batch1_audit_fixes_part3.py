@@ -10,9 +10,12 @@ TDD regression suite for Batch 1 (Sessione 3) remaining ALTO audit findings:
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 
 from clinsym_for_anki.core import i18n
@@ -696,6 +699,67 @@ if (!/class="center-state"[^>]*role="alert"/.test(appHtml)) {
         self.assertIn("scripts/build_addon.py", ci_txt)
         self.assertIn(".pyc", ci_txt)
         self.assertIn(".DS_Store", ci_txt)
+
+        # 4. GATE-R1-001: Execute the exact Verify repository hygiene snippet from ci.yml
+        m_hygiene = re.search(
+            r"name:\s*Verify repository hygiene\s+run:\s*\|\s+python\s+-B\s+-c\s+\"(.*?)\"",
+            ci_txt,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m_hygiene, "Could not extract Verify repository hygiene script from ci.yml")
+        hygiene_script = textwrap.dedent(m_hygiene.group(1)).strip()
+
+        real_proc = subprocess.run(
+            [sys.executable, "-B", "-c", hygiene_script],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(
+            real_proc.returncode,
+            0,
+            f"CI Verify repository hygiene failed on tracked repo files:\nSTDOUT: {real_proc.stdout}\nSTDERR: {real_proc.stderr}",
+        )
+        self.assertIn("Repository hygiene OK", real_proc.stdout)
+
+        def _run_hygiene_with_mocked_tracked(files_list: list[str]) -> subprocess.CompletedProcess:
+            wrapper = (
+                "import subprocess\n"
+                f"_FAKE = {files_list!r}\n"
+                "subprocess.check_output = lambda *a, **kw: '\\n'.join(_FAKE) + '\\n'\n"
+                f"exec({hygiene_script!r}, {{}})\n"
+            )
+            return subprocess.run(
+                [sys.executable, "-B", "-c", wrapper],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+
+        allowed_proc = _run_hygiene_with_mocked_tracked(
+            [".vscode/settings.json", "clinsym_for_anki/user_files/.gitkeep", "README.md"]
+        )
+        self.assertEqual(
+            allowed_proc.returncode,
+            0,
+            f"CI hygiene must allow .vscode/settings.json and user_files/.gitkeep: {allowed_proc.stderr}",
+        )
+
+        for forbidden_path in (
+            "clinsym_for_anki/user_files/settings.json",
+            "clinsym_for_anki/settings.json",
+            "settings.json",
+            "clinsym_for_anki/user_files/session_history.json",
+            "clinsym_for_anki/meta.json",
+        ):
+            bad_proc = _run_hygiene_with_mocked_tracked([".vscode/settings.json", forbidden_path])
+            self.assertNotEqual(
+                bad_proc.returncode,
+                0,
+                f"CI hygiene MUST reject forbidden tracked path {forbidden_path!r}",
+            )
 
 
 if __name__ == "__main__":

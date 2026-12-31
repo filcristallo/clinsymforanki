@@ -48,6 +48,7 @@ from ..core.session_manager import QBankSession
 from ..core.ssm_generator import (
     GenerationCancelledError,
     answer_ssm_tutor_chat,
+    answer_ssm_tutor_chat_with_sources,
     generate_ssm_question_from_cards,
 )
 from ..core.storage import load_settings, save_settings, update_settings
@@ -360,8 +361,8 @@ class _AIProbeWorker(QThread):
 
 
 class _TutorChatWorker(QThread):
-    # (req_id, str slot_key, user_msg, answer_txt) — NEVER pass 64-bit `id(obj)` through 32-bit `int` pyqtSignal!
-    reply_ready = pyqtSignal(int, str, str, str)
+    # (req_id, str slot_key, user_msg, answer_txt, verified_urls) — NEVER pass 64-bit `id(obj)` through 32-bit `int` pyqtSignal!
+    reply_ready = pyqtSignal(int, str, str, str, object)
 
     def __init__(
         self,
@@ -369,7 +370,7 @@ class _TutorChatWorker(QThread):
         slot_key: str,
         question: dict[str, Any],
         selected_letter: str | None,
-        history: list[dict[str, str]],
+        history: list[dict[str, Any]],
         user_message: str,
         settings: dict[str, Any],
         quiz_params: dict[str, Any],
@@ -404,6 +405,7 @@ class _TutorChatWorker(QThread):
             ui_lang,
         )
         llm: LLMClient | None = None
+        verified_urls: list[str] = []
         try:
             api_key = str(self.settings.get("gemini_api_key") or "").strip()
             if not api_key:
@@ -438,7 +440,7 @@ class _TutorChatWorker(QThread):
                     allow_web = bool(self.settings.get("gemini_web_search_enabled", True)) and str(
                         self.quiz_params.get("source_mode", "hybrid")
                     ) == "hybrid"
-                    ans = answer_ssm_tutor_chat(
+                    ans, verified_urls = answer_ssm_tutor_chat_with_sources(
                         llm=llm,
                         model=model,
                         question=self.question,
@@ -467,7 +469,7 @@ class _TutorChatWorker(QThread):
                 llm.close()
             self._llm = None
         if not self._stop_event.is_set():
-            self.reply_ready.emit(self.req_id, self.slot_key, self.user_message, str(ans or "").strip() or "—")
+            self.reply_ready.emit(self.req_id, self.slot_key, self.user_message, str(ans or "").strip() or "—", list(verified_urls))
             self.emitted = True
 
 
@@ -1093,7 +1095,14 @@ class ClinSymQBankWindow(QMainWindow):
             except Exception:
                 pass
 
-    def _on_tutor_reply(self, req_id: int, slot_key: str, question_txt: str, answer_txt: str) -> None:
+    def _on_tutor_reply(
+        self,
+        req_id: int,
+        slot_key: str,
+        question_txt: str,
+        answer_txt: str,
+        verified_urls: list[str] | None = None,
+    ) -> None:
         if self._closing or self._chat_active_req_ids.get(slot_key) != req_id:
             return
         self._chat_active_req_ids.pop(slot_key, None)
@@ -1102,7 +1111,17 @@ class ClinSymQBankWindow(QMainWindow):
         self._chat_workers.pop(slot_key, None)
         slot = self._slot_by_key(slot_key)
         if slot:
-            slot.tutor_chat.append({"q": question_txt, "a": answer_txt})
+            clean_urls: list[str] = []
+            if isinstance(verified_urls, list):
+                for raw_u in verified_urls:
+                    u_str = str(raw_u or "").strip()
+                    if u_str.startswith("https://") and not any(ch in u_str for ch in (" ", "\t", "\r", "\n")):
+                        if u_str not in clean_urls:
+                            clean_urls.append(u_str)
+            turn_entry: dict[str, Any] = {"q": question_txt, "a": answer_txt}
+            if clean_urls:
+                turn_entry["verified_urls"] = clean_urls
+            slot.tutor_chat.append(turn_entry)
             self._safe_save_session()
             self._eval_web_patch(
                 f"if (window.ClinSymApp) window.ClinSymApp.patchTutorChat({int(slot.index)}, "

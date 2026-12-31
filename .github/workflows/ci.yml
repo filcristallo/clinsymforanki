@@ -43,8 +43,8 @@ jobs:
               or f.endswith('.DS_Store')
               or f.endswith('.ankiaddon')
               or f.endswith('/meta.json') or f == 'meta.json'
-              or f.endswith('/settings.json') or f == 'settings.json'
-              or f == 'clinsym_for_anki/user_files/session_history.json'
+              or f in ('clinsym_for_anki/user_files/settings.json', 'clinsym_for_anki/settings.json', 'settings.json')
+              or (f.startswith('clinsym_for_anki/user_files/') and f != 'clinsym_for_anki/user_files/.gitkeep')
           ]
           if bad:
               print('Forbidden tracked files found:', bad, file=sys.stderr)

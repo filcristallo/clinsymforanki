@@ -232,7 +232,11 @@ const sampleState = {
     index: 0, status: "ready", submitted: true, selected_letter: "A", is_correct: true, strikethrough: [],
     tutor_chat: [{
       q: "Shock?",
-      a: "See [Shock raw](https://en.wikipedia.org/wiki/Shock_(circulatory)) and [Shock enc](https://en.wikipedia.org/wiki/Shock_%28circulatory%29)."
+      a: "See [Shock raw](https://en.wikipedia.org/wiki/Shock_(circulatory)) and [Shock enc](https://en.wikipedia.org/wiki/Shock_%28circulatory%29).",
+      verified_urls: [
+        "https://en.wikipedia.org/wiki/Shock_(circulatory)",
+        "https://en.wikipedia.org/wiki/Shock_%28circulatory%29"
+      ]
     }],
     question: {
       paziente: { iniziali: "A.B.", eta: 50, sesso: "M" }, parametri_vitali: {}, vignetta_clinica: {},
