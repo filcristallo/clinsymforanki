@@ -19,5 +19,6 @@
   "open_access_media_enabled": true,
   "browser_toolbar_button": true,
   "browser_shortcut": "Ctrl+Shift+K",
+  "single_key_shortcuts": true,
   "active_doc_hashes": []
 }

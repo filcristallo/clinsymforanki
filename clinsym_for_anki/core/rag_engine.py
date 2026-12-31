@@ -28,6 +28,7 @@ from typing import Any, Callable, Optional
 import unicodedata
 
 from .document_parser import ParsedDocument, ParsingCancelledError, compute_bytes_hash, parse_document
+from .http_client import redact_secrets
 from .i18n import DEFAULT_LANGUAGE, tr
 from .llm_client import LLMClient, LLMRequestCancelledError
 from .logging_utils import log_exception
@@ -882,6 +883,7 @@ class LocalRAGEngine:
                                     meta_up = dict(meta)
                                     meta_up["embed_model"] = embed_model
                                     meta_up["embed_dim"] = new_dim
+                                    meta_up["embed_fallback_reason"] = ""
                                     atomic_write_text(
                                         folder / "meta.json",
                                         json.dumps(meta_up, ensure_ascii=False, indent=2),
@@ -959,6 +961,7 @@ class LocalRAGEngine:
         texts_for_embed = [f"Argomento: {c.chapter_hint}\n{c.text}" if c.chapter_hint else c.text for c in chunks]
         embeddings: list[list[float]] = []
         used_embed_model = "bm25_only"
+        embed_fallback_reason = ""
 
         if embed_model and embed_model != "bm25_only":
             _check_stop()
@@ -990,12 +993,15 @@ class LocalRAGEngine:
                 if len(embeddings) == len(chunks):
                     used_embed_model = embed_model
                 else:
+                    embed_fallback_reason = f"embedding count mismatch ({len(embeddings)}/{len(chunks)})"
                     embeddings = []
             except (ParsingCancelledError, LLMRequestCancelledError):
                 raise
             except Exception as exc:
                 _check_stop()
                 log_exception("rag_engine.index_file.embed_fallback_bm25", exc)
+                secret_key = str(getattr(self.llm, "gemini_api_key", "") or "")
+                embed_fallback_reason = redact_secrets(str(exc), (secret_key,) if secret_key else ())[:220]
                 embeddings = []
                 used_embed_model = "bm25_only"
 
@@ -1017,6 +1023,7 @@ class LocalRAGEngine:
                 "chapters": parsed.chapters,
                 "embed_model": used_embed_model,
                 "embed_dim": embed_dim,
+                "embed_fallback_reason": embed_fallback_reason if embed_dim == 0 else "",
                 "indexed_at": time.time(),
             }
             atomic_write_text(folder / "chunks.json", json.dumps([asdict(c) for c in chunks], ensure_ascii=False), mode=0o600)
@@ -1047,6 +1054,8 @@ class LocalRAGEngine:
                     de="Stichwortsuche",
                 )
             )
+            if embed_dim == 0 and embed_fallback_reason:
+                mode_note = f"{mode_note} — {embed_fallback_reason}"
             status_callback(
                 1.0,
                 tr(

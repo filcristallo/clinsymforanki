@@ -287,7 +287,39 @@ class SettingsDialog(QDialog):
         set_plain_text_format(self.lbl_gm_status)
         set_expanding_label(self.lbl_gm_status)
         self.lbl_gm_status.setProperty("muted", "true")
-        gem_lay.addWidget(self.lbl_gm_status)
+        row_gm_info = QHBoxLayout()
+        row_gm_info.setSpacing(8)
+        row_gm_info.addWidget(self.lbl_gm_status, 1)
+        self.btn_ai_studio = QPushButton(
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Ottieni chiave API (Google AI Studio)",
+                    en="Get API key (Google AI Studio)",
+                    es="Obtener clave API (Google AI Studio)",
+                    fr="Obtenir une clé API (Google AI Studio)",
+                    de="API-Schlüssel abrufen (Google AI Studio)",
+                )
+            )
+        )
+        self.btn_ai_studio.setMinimumHeight(self._ctrl_h)
+        self.btn_ai_studio.clicked.connect(lambda _c=False: openLink("https://aistudio.google.com/apikey"))
+        row_gm_info.addWidget(self.btn_ai_studio)
+        gem_lay.addLayout(row_gm_info)
+
+        self.lbl_ai_privacy = QLabel(
+            tr(
+                self.lang,
+                it="Privacy: flashcard selezionate, testo dei documenti RAG e chat Tutor vengono inviati direttamente a Google Gemini con la tua chiave (nessun server proprio; non caricare PHI/PII di pazienti reali).",
+                en="Privacy: selected flashcards, RAG document text, and Tutor chat are sent directly to Google Gemini using your key (no developer servers; never upload real patient PHI/PII).",
+                es="Privacidad: las tarjetas seleccionadas, el texto de los documentos RAG y el chat Tutor se envían directamente a Google Gemini con tu clave (sin servidores propios; no subas PHI/PII de pacientes reales).",
+                fr="Confidentialité : les cartes sélectionnées, le texte des documents RAG et le chat Tuteur sont envoyés directement à Google Gemini avec votre clé (aucun serveur propre ; ne téléversez jamais de PHI/PII de patients réels).",
+                de="Datenschutz: ausgewählte Karten, RAG-Dokumenttexte und Tutor-Chats werden direkt mit deinem Schlüssel an Google Gemini gesendet (keine eigenen Server; niemals echte Patienten-PHI/PII hochladen).",
+            )
+        )
+        set_expanding_label(self.lbl_ai_privacy)
+        self.lbl_ai_privacy.setProperty("muted", "true")
+        gem_lay.addWidget(self.lbl_ai_privacy)
 
         mod_grid = QGridLayout()
         mod_grid.setHorizontalSpacing(14)
@@ -605,6 +637,22 @@ class SettingsDialog(QDialog):
         self.chk_media_def.setMinimumHeight(self._chk_h)
         self.chk_media_def.setChecked(bool(self.settings.get("open_access_media_enabled", True)))
         self._add_grid_row(g1, 4, "", self.chk_media_def, min_h=self._chk_h)
+
+        self.chk_single_key_shortcuts = QCheckBox(
+            qt_text(
+                tr(
+                    self.lang,
+                    it="Abilita scorciatoie da tastiera a tasto singolo nel QBank (A–E, 1–5, P, K, H, V)",
+                    en="Enable single-key QBank keyboard shortcuts (A–E, 1–5, P, K, H, V)",
+                    es="Activar atajos de una sola tecla en QBank (A–E, 1–5, P, K, H, V)",
+                    fr="Activer les raccourcis clavier à touche unique dans le QBank (A–E, 1–5, P, K, H, V)",
+                    de="Einzel-Tasten-Kürzel im QBank aktivieren (A–E, 1–5, P, K, H, V)",
+                )
+            )
+        )
+        self.chk_single_key_shortcuts.setMinimumHeight(self._chk_h)
+        self.chk_single_key_shortcuts.setChecked(bool(self.settings.get("single_key_shortcuts", True)))
+        self._add_grid_row(g1, 5, "", self.chk_single_key_shortcuts, min_h=self._chk_h)
 
         lay.addWidget(g_theme)
         lay.addStretch(1)
@@ -1167,6 +1215,7 @@ class SettingsDialog(QDialog):
         updated["browser_toolbar_button"] = bool(self.chk_browser_btn.isChecked())
         updated["browser_shortcut"] = self.inp_shortcut.text().strip() or "Ctrl+Shift+K"
         updated["open_access_media_enabled"] = bool(self.chk_media_def.isChecked())
+        updated["single_key_shortcuts"] = bool(self.chk_single_key_shortcuts.isChecked())
 
         ai_changed = (
             updated["gemini_api_key"] != old_key

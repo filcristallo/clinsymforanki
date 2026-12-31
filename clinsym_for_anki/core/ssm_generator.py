@@ -1688,8 +1688,9 @@ def answer_ssm_tutor_chat(
                     continue
                 seen_ref_keys.add(ref_key)
                 u_ref = str(r.get("url") or "").strip()
-                if u_ref.startswith("https://") and not any(ch in u_ref for ch in (" ", "\t", "\r", "\n", ")")):
-                    lines_out.append(f"- [{t_lbl}]({u_ref})")
+                u_ref_safe = u_ref.replace("(", "%28").replace(")", "%29")
+                if u_ref_safe.startswith("https://") and not any(ch in u_ref_safe for ch in (" ", "\t", "\r", "\n")):
+                    lines_out.append(f"- [{t_lbl}]({u_ref_safe})")
                 else:
                     lines_out.append(f"- {t_lbl}")
                 if len(lines_out) >= 4:

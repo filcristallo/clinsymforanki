@@ -50,7 +50,7 @@ def configure_tab_widget(tabs: Any) -> None:
         from aqt.qt import Qt  # type: ignore
 
         if hasattr(tabs, "setUsesScrollButtons"):
-            tabs.setUsesScrollButtons(False)
+            tabs.setUsesScrollButtons(True)
         em = getattr(Qt, "TextElideMode", Qt)
         elide_none = getattr(em, "ElideNone", None)
         if elide_none is not None and hasattr(tabs, "setElideMode"):
@@ -58,7 +58,7 @@ def configure_tab_widget(tabs: Any) -> None:
         tb = tabs.tabBar() if hasattr(tabs, "tabBar") else None
         if tb is not None:
             if hasattr(tb, "setUsesScrollButtons"):
-                tb.setUsesScrollButtons(False)
+                tb.setUsesScrollButtons(True)
             if hasattr(tb, "setExpanding"):
                 tb.setExpanding(False)
             if elide_none is not None and hasattr(tb, "setElideMode"):
@@ -88,8 +88,7 @@ def is_dark_mode(settings: dict[str, Any] | None = None) -> bool:
         from aqt.theme import theme_manager  # type: ignore
 
         if hasattr(theme_manager, "night_mode"):
-            if bool(theme_manager.night_mode):
-                return True
+            return bool(theme_manager.night_mode)
     except Exception:
         pass
 
@@ -538,7 +537,7 @@ def get_scoped_dialog_stylesheet(is_dark: bool, ui_scale: str = "normal") -> str
     QTabBar::tab:selected {{
         background-color: {surface};
         color: {accent_text};
-        border-bottom: 2px solid {accent};
+        border-bottom: 2px solid {focus_col};
     }}
     QTabBar::tab:focus {{
         border: 2px solid {focus_col};
@@ -564,7 +563,7 @@ def get_scoped_dialog_stylesheet(is_dark: bool, ui_scale: str = "normal") -> str
     }}
     QCheckBox::indicator:checked {{
         background-color: {accent};
-        border-color: {accent};
+        border-color: {focus_col};
         {check_img_rule}
     }}
     QCheckBox::indicator:disabled {{

@@ -104,6 +104,33 @@ class HistoryDialog(QDialog):
 
         self._reload()
 
+    def _update_row_size_hints(self) -> None:
+        vp = self.list_w.viewport() if hasattr(self.list_w, "viewport") else self.list_w
+        vp_w = vp.width() if hasattr(vp, "width") else 0
+        target_w = max(320, vp_w - 8) if vp_w > 120 else 440
+        min_floor = max(int(round(72 * self._sf)), self._ctrl_h + int(round(34 * self._sf)))
+        for i in range(self.list_w.count()):
+            item = self.list_w.item(i)
+            if item is None:
+                continue
+            row_w = self.list_w.itemWidget(item)
+            if row_w is None:
+                continue
+            row_w.resize(target_w, 0)
+            lay = row_w.layout()
+            if lay is not None:
+                lay.activate()
+            hint_h = row_w.sizeHint().height() if hasattr(row_w, "sizeHint") else 0
+            item.setSizeHint(QSize(0, max(hint_h + 8, min_floor)))
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._update_row_size_hints()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._update_row_size_hints()
+
     def _reload(self) -> None:
         self.list_w.clear()
         entries = load_session_history()

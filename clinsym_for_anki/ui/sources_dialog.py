@@ -64,6 +64,7 @@ class _IndexWorker(QThread):
         self.settings = dict(settings)
         self.lang = normalize_lang(lang)
         self._stop_event = threading.Event()
+        self.indexed_hashes: list[str] = []
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -115,7 +116,9 @@ class _IndexWorker(QThread):
                     stop_event=self._stop_event,
                     lang=self.lang,
                 )
-                indexed_hashes.append(str(meta["doc_hash"]))
+                h_str = str(meta["doc_hash"])
+                indexed_hashes.append(h_str)
+                self.indexed_hashes.append(h_str)
             if not self._stop_event.is_set():
                 self.finished_ok.emit(indexed_hashes)
         except (ParsingCancelledError, LLMRequestCancelledError):
@@ -236,10 +239,19 @@ class SourcesDialog(QDialog):
         self.btn_none = QPushButton(qt_text(tr(self.lang, it="Disattiva tutti", en="Disable all", es="Desactivar todos", fr="Tout désactiver", de="Alle deaktivieren")))
         self.btn_none.setMinimumHeight(self._ctrl_h)
         self.btn_none.clicked.connect(lambda: self._toggle_all(False))
-        top_bar.addStretch(1)
-        top_bar.addWidget(self.btn_all)
-        top_bar.addWidget(self.btn_none)
-        root.addLayout(top_bar)
+        if self._sf >= 1.15:
+            top_bar.addWidget(self.btn_upload, 1)
+            root.addLayout(top_bar)
+            toggle_bar = QHBoxLayout()
+            toggle_bar.addStretch(1)
+            toggle_bar.addWidget(self.btn_all)
+            toggle_bar.addWidget(self.btn_none)
+            root.addLayout(toggle_bar)
+        else:
+            top_bar.addStretch(1)
+            top_bar.addWidget(self.btn_all)
+            top_bar.addWidget(self.btn_none)
+            root.addLayout(top_bar)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setTextVisible(False)
@@ -268,6 +280,33 @@ class SourcesDialog(QDialog):
         root.addLayout(foot)
 
         self._reload_list()
+
+    def _update_row_size_hints(self) -> None:
+        vp = self.list_docs.viewport() if hasattr(self.list_docs, "viewport") else self.list_docs
+        vp_w = vp.width() if hasattr(vp, "width") else 0
+        target_w = max(320, vp_w - 8) if vp_w > 120 else 440
+        min_floor = max(int(round(72 * self._sf)), self._ctrl_h + int(round(34 * self._sf)))
+        for i in range(self.list_docs.count()):
+            item = self.list_docs.item(i)
+            if item is None:
+                continue
+            row_w = self.list_docs.itemWidget(item)
+            if row_w is None:
+                continue
+            row_w.resize(target_w, 0)
+            lay = row_w.layout()
+            if lay is not None:
+                lay.activate()
+            hint_h = row_w.sizeHint().height() if hasattr(row_w, "sizeHint") else 0
+            item.setSizeHint(QSize(0, max(hint_h + 8, min_floor)))
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._update_row_size_hints()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._update_row_size_hints()
 
     def _set_indexing_state(self, active: bool) -> None:
         self._indexing = active
@@ -361,16 +400,26 @@ class SourcesDialog(QDialog):
                 f"{num_chunks} {sec_w} • {ch_cnt} {cap_w} • {emb_tag} ({sz_safe})</span>"
             )
             set_expanding_label(lbl)
-            lbl.setToolTip(
-                tr(
-                    self.lang,
-                    it="Parole chiave (BM25): indice testuale locale pronto anche offline.\nRicerca semantica (Gemini): attiva configurando la tua chiave API Gemini in Impostazioni.",
-                    en="Keyword search (BM25): instant local offline index.\nSemantic search (Gemini): enabled automatically when a Gemini API key is configured in Settings.",
-                    es="Palabras clave (BM25): índice textual local disponible sin conexión.\nBúsqueda semántica (Gemini): se activa automáticamente con tu clave API en Ajustes.",
-                    fr="Mots-clés (BM25) : index textuel local disponible hors ligne.\nRecherche sémantique (Gemini) : activée automatiquement avec une clé API dans Paramètres.",
-                    de="Stichwortsuche (BM25): lokaler Offline-Textindex.\nSemantische Suche (Gemini): automatisch aktiv mit hinterlegtem Gemini-API-Schlüssel.",
-                )
+            base_tip = tr(
+                self.lang,
+                it="Parole chiave (BM25): indice testuale locale pronto anche offline.\nRicerca semantica (Gemini): attiva configurando la tua chiave API Gemini in Impostazioni.",
+                en="Keyword search (BM25): instant local offline index.\nSemantic search (Gemini): enabled automatically when a Gemini API key is configured in Settings.",
+                es="Palabras clave (BM25): índice textual local disponible sin conexión.\nBúsqueda semántica (Gemini): se activa automáticamente con tu clave API en Ajustes.",
+                fr="Mots-clés (BM25) : index textuel local disponible hors ligne.\nRecherche sémantique (Gemini) : activée automatiquement avec une clé API dans Paramètres.",
+                de="Stichwortsuche (BM25): lokaler Offline-Textindex.\nSemantische Suche (Gemini): automatisch aktiv mit hinterlegtem Gemini-API-Schlüssel.",
             )
+            fb_reason = str(d.get("embed_fallback_reason") or "").strip()
+            if not is_vec and fb_reason:
+                fb_lbl = tr(
+                    self.lang,
+                    it="Motivo fallback BM25",
+                    en="BM25 fallback reason",
+                    es="Motivo de reserva BM25",
+                    fr="Motif du repli BM25",
+                    de="Grund für BM25-Fallback",
+                )
+                base_tip = f"{base_tip}\n{fb_lbl}: {fb_reason}"
+            lbl.setToolTip(base_tip)
             row_l.addWidget(lbl, 1)
 
             btn_h = self._ctrl_h
@@ -569,10 +618,22 @@ class SourcesDialog(QDialog):
         tooltip(msg, parent=self)
 
     def _on_index_err(self, err: str) -> None:
+        partial_hashes = list(getattr(self._worker, "indexed_hashes", []) or [])
         self._worker = None
         if self._closing:
             return
         self._set_indexing_state(False)
+        if partial_hashes:
+            cur = list(self.settings.get("active_doc_hashes") or [])
+            changed = False
+            for h in partial_hashes:
+                if h not in cur:
+                    cur.append(h)
+                    changed = True
+            if changed:
+                self.settings = update_settings({"active_doc_hashes": cur})
+            SERVICES.notify_settings_changed(ai_changed=False)
+        self._reload_list()
         showWarning(
             tr(
                 self.lang,

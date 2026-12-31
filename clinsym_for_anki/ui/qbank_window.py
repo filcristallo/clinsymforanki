@@ -60,7 +60,7 @@ from .qbank_template import (
     build_initial_qbank_bootstrap_js,
     encode_safe_js_json,
 )
-from .theme import is_dark_mode, load_clinsym_icon, normalize_ui_scale
+from .theme import clamp_dialog_to_screen, is_dark_mode, load_clinsym_icon, normalize_ui_scale
 
 
 def _svg_to_data_uri(svg_markup: str) -> str:
@@ -509,7 +509,7 @@ class ClinSymQBankWindow(QMainWindow):
         if icon is not None:
             self.setWindowIcon(icon)
         self.setMinimumSize(760, 560)
-        self.resize(1160, 820)
+        clamp_dialog_to_screen(self, 1160, 820)
 
         central = QWidget(self)
         layout = QVBoxLayout(central)
@@ -679,7 +679,12 @@ class ClinSymQBankWindow(QMainWindow):
             return
         self._probe_worker = None
         self._ai_status = dict(info)
-        self._push_state_to_web()
+        if self._web_ready:
+            self._eval_web_patch(
+                f"if (window.ClinSymApp) window.ClinSymApp.patchAiStatus({encode_safe_js_json(self._ai_status)});"
+            )
+        else:
+            self._push_state_to_web()
 
     def _is_generating(self) -> bool:
         return bool(self._gen_active)
@@ -790,6 +795,7 @@ class ClinSymQBankWindow(QMainWindow):
             "ui_strings": get_qbank_ui_strings(ui_lang),
             "supported_languages": [{"code": k, "label": v["label"]} for k, v in SUPPORTED_LANGUAGES.items()],
             "ui_scale": normalize_ui_scale(self.settings.get("ui_scale", "normal")),
+            "single_key_shortcuts": bool(self.settings.get("single_key_shortcuts", True)),
             "current_index": cur_idx,
             "completed": self.session.completed,
             "is_generating": self._is_generating(),
@@ -1020,7 +1026,11 @@ class ClinSymQBankWindow(QMainWindow):
         if slot:
             slot.status = "generating"
             slot.status_message = msg
-            self._push_state_to_web()
+            if idx != self.session.current_index:
+                return
+            self._eval_web_patch(
+                f"if (window.ClinSymApp) window.ClinSymApp.patchGenerationStatus({int(idx)}, {encode_safe_js_json(msg)});"
+            )
 
     def _on_slot_ready(self, req_id: int, idx: int, q_data: dict[str, Any]) -> None:
         if self._closing or req_id != self._gen_req_id or self._gen_worker is None:
@@ -1255,20 +1265,11 @@ class ClinSymQBankWindow(QMainWindow):
         elif action == "cancel_generation":
             cur_gen_idx = self._gen_slot_index
             self._stop_active_gen_worker()
-            ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
             target_idx = cur_gen_idx if cur_gen_idx is not None else self.session.current_index
             slot = self.session.get_slot(target_idx)
             if slot and slot.status in ("generating", "pending"):
                 slot.status = "error"
-                slot.error_message = tr(
-                    ui_lang,
-                    it="Generazione annullata dall'utente.",
-                    en="Generation cancelled by user.",
-                    es="Generación cancelada por el usuario.",
-                    fr="Génération annulée par l'utilisateur.",
-                    de="Erstellung vom Benutzer abgebrochen.",
-                )
-                self._safe_save_session()
+                self.session.discard_error_slot(target_idx)
             self._push_state_to_web()
 
         elif action == "submit_answer":

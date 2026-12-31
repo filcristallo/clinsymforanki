@@ -239,8 +239,16 @@ input[type="checkbox"] {
   background: var(--surface-hover);
 }
 .pill-btn:focus-visible {
-  outline: 2px solid var(--accent-ui);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+.pill-btn.tutor-chip {
+  height: auto;
+  min-height: 2.15rem;
+  padding: 0.42rem 0.85rem;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.3;
 }
 .pill-btn:disabled {
   opacity: 0.45;
@@ -295,12 +303,13 @@ input[type="checkbox"] {
   flex-shrink: 0;
 }
 .q-pill:hover:not(:disabled) { border-color: var(--accent-ui); }
+.q-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .q-pill:disabled { opacity: 0.45; cursor: not-allowed; }
 .q-pill.correct { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
 .q-pill.wrong { background: var(--crit-bg); border-color: var(--crit-border); color: var(--crit); }
 .q-pill.revealed { background: var(--accent-bg); border-color: var(--accent-ui); color: var(--accent); }
 .q-pill.generating { opacity: 0.82; border-style: dashed; }
-.q-pill.current { outline: 2px solid var(--accent-ui); outline-offset: 1px; border-color: var(--accent-ui); }
+.q-pill.current { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
 .q-pill.current:not(.correct):not(.wrong):not(.revealed) { background: var(--accent-bg); color: var(--accent); }
 .q-pill.add-next { border-style: dashed; border-color: var(--accent-ui); color: var(--accent); font-family: var(--font-sans); padding: 0 0.72rem; }
 
@@ -333,7 +342,7 @@ input[type="checkbox"] {
   aspect-ratio: 280 / 436;
   outline: none;
 }
-.patient-svg-frame:focus-visible { box-shadow: 0 0 0 2px var(--accent-ui); }
+.patient-svg-frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; box-shadow: 0 0 0 2px var(--accent); }
 .patient-svg-frame img {
   width: 100%;
   height: 100%;
@@ -457,7 +466,7 @@ input[type="checkbox"] {
   font-weight: 500;
 }
 .cs-select option { background: var(--surface); color: var(--text); }
-.cs-select:focus { outline: none; border-color: var(--accent-ui); }
+.cs-select:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
 .params-warn {
   margin-top: 10px;
   padding: 8px 12px;
@@ -497,6 +506,9 @@ input[type="checkbox"] {
   align-items: center;
   gap: 6px;
   height: 2.15rem;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 0.77rem;
   font-weight: 600;
   padding: 0 0.72rem;
@@ -772,7 +784,7 @@ mark.user-hl {
   line-height: 0;
 }
 .ega-wrap .img-zoom-btn { display: block; width: 100%; max-width: 760px; margin: 0 auto; }
-.img-zoom-btn:focus-visible { outline: 2px solid var(--accent-ui); outline-offset: 2px; }
+.img-zoom-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .media-gallery-note {
   font-size: 0.74rem;
   font-weight: 700;
@@ -849,11 +861,11 @@ mark.user-hl {
   transition: background 0.14s ease, border-color 0.14s ease;
   user-select: none;
 }
-.opt-item:focus-visible { outline: 2px solid var(--accent-ui); outline-offset: 1px; }
+.opt-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .opt-item.locked { cursor: default; user-select: text; }
 .opt-item:hover:not(.locked) { border-color: var(--accent-ui); background: var(--surface-hover); }
 .opt-item.selected { border-color: var(--accent-ui); background: var(--accent-bg); box-shadow: 0 0 0 2px var(--accent-bg); }
-.opt-item.struck .opt-text { text-decoration: line-through; color: var(--text-muted); opacity: 0.72; }
+.opt-item.struck .opt-text { text-decoration: line-through; color: var(--text-muted); }
 .opt-item.reveal-correct { border-color: var(--ok-border); background: var(--ok-bg); }
 .opt-item.reveal-wrong { border-color: var(--crit-border); background: var(--crit-bg); }
 .opt-letter {
@@ -901,7 +913,7 @@ mark.user-hl {
   flex-shrink: 0;
 }
 .strike-btn:hover { border-color: var(--crit); color: var(--crit); }
-.strike-btn:focus-visible { outline: 2px solid var(--accent-ui); outline-offset: 1px; }
+.strike-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .opt-row.struck > .strike-btn,
 .opt-item.struck .strike-btn { background: var(--crit-bg); border-color: var(--crit-border); color: var(--crit); }
 
@@ -1069,7 +1081,7 @@ ol.md-list ol.md-list { list-style-type: lower-alpha; }
   font-family: var(--font-sans);
   font-size: 0.86rem;
 }
-.chat-input:focus { outline: none; border-color: var(--accent-ui); }
+.chat-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
 
 /* Center / Welcome / Loading States */
 .center-state {
@@ -1142,7 +1154,7 @@ ol.md-list ol.md-list { list-style-type: lower-alpha; }
   justify-content: center;
 }
 .lightbox-close:hover { border-color: var(--accent-ui); color: var(--accent); }
-.lightbox-close:focus-visible { outline: 2px solid var(--accent-ui); outline-offset: 1px; }
+.lightbox-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .lightbox-img {
   max-width: 88vw;
   max-height: 78vh;
@@ -1617,7 +1629,7 @@ QBANK_SCRIPT_JS = r"""
     // 3. Protect safe Markdown links [label](https://...) — strictly require https://, enforce allowLinks/allowedUrls, and exclude \u0000 in URL!
     var allowLinks = !(opts && opts.allowLinks === false);
     var allowedUrls = (opts && Array.isArray(opts.allowedUrls)) ? opts.allowedUrls : null;
-    reassembled = reassembled.replace(/\[([^\]]{2,180})\]\((https?:\/\/[^\s\)\"<>'\u0000]+)\)/g, function(_m, lbl, rawUrl) {
+    reassembled = reassembled.replace(/\[([^\]]{2,180})\]\((https?:\/\/(?:[^\s()\"<>'\u0000]+|\([^\s()\"<>'\u0000]+\))+)\)/g, function(_m, lbl, rawUrl) {
       var url = rawUrl.replace(/[.,;:]+$/, "");
       var trail = rawUrl.slice(url.length);
       var cleanLabel = applyEmphasis(esc(lbl));
@@ -2011,6 +2023,7 @@ QBANK_SCRIPT_JS = r"""
   var paramsOpen = null;
   var highlightHint = "";
   var lastRenderedSlotIdx = -1;
+  var revealKeyArm = { idx: -1, until: 0 };
 
   function T(key, fallback) {
     var dict = (state && state.ui_strings) || {};
@@ -2452,7 +2465,7 @@ QBANK_SCRIPT_JS = r"""
     var chatHtml = '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_tutor", "Approfondimento con Tutor clinico")) + '</div></div>'
       + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">'
       + quickChips.map(function(qp) {
-        return '<button type="button" class="pill-btn tutor-action-btn" data-prompt="' + esc(qp) + '" ' + (chatPending ? 'disabled' : '') + ' onclick="ClinSymApp.askTutor(this.getAttribute(\'data-prompt\'))">' + esc(qp) + '</button>';
+        return '<button type="button" class="pill-btn tutor-action-btn tutor-chip" data-prompt="' + esc(qp) + '" ' + (chatPending ? 'disabled' : '') + ' onclick="ClinSymApp.askTutor(this.getAttribute(\'data-prompt\'))">' + esc(qp) + '</button>';
       }).join("") + '</div>'
       + '<div id="tutorChatLog" class="chat-log" role="log" aria-live="polite" aria-relevant="additions text">'
       + chatTurns.map(function(t) {
@@ -2641,7 +2654,10 @@ QBANK_SCRIPT_JS = r"""
         warnNote = '<div role="status" aria-live="polite" style="color:var(--text-muted);font-weight:600;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_checking", "Verifica connessione Gemini...")) + '</div>';
       } else if (!aiOnline) {
         warnNote = '<div role="alert" style="color:var(--warn);font-weight:700;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_offline_msg")) + '</div>'
-          + '<div style="margin-bottom:14px;"><button type="button" class="pill-btn" onclick="ClinSymApp.reprobeAi()">' + ico("refresh") + ' ' + esc(T("btn_reprobe", "Verifica connessione")) + '</button></div>';
+          + '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:14px;">'
+          + '<button type="button" class="pill-btn primary" onclick="ClinSymApp.openSettings()">' + ico("settings") + ' ' + esc(T("btn_settings", "Impostazioni")) + '</button>'
+          + '<button type="button" class="pill-btn" onclick="ClinSymApp.reprobeAi()">' + ico("refresh") + ' ' + esc(T("btn_reprobe", "Verifica connessione")) + '</button>'
+          + '</div>';
       }
       root.innerHTML = topbar + '<main class="main-wrap">'
         + paramsBlock
@@ -2653,7 +2669,7 @@ QBANK_SCRIPT_JS = r"""
         + esc(T("welcome_body_4", "")) + '</div>'
         + warnNote
         + '<button type="button" class="pill-btn primary lg" onclick="ClinSymApp.generateNext()" ' + (canStart ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_gen_first", "Genera primo quesito")) + '</button>'
-        + '</div></main>';
+        + '</div>' + renderLegalFooter() + '</main>';
       lastRenderedSlotIdx = -1;
       restoreFocusAfterRender();
       return;
@@ -2665,7 +2681,7 @@ QBANK_SCRIPT_JS = r"""
         + '<div class="center-state" role="status" aria-live="polite" aria-busy="true">'
         + '<div class="spinner" aria-hidden="true"></div>'
         + '<h3 style="margin:0 0 6px 0;font-size:1.05rem;">' + esc(T("generating_q", "Preparazione caso clinico")) + ' #' + (curIdx + 1) + '</h3>'
-        + '<div style="color:var(--text-muted);font-size:0.86rem;margin-bottom:16px;">' + esc(slot.status_message || "...") + '</div>'
+        + '<div id="genStatusMsg" data-slot-index="' + curIdx + '" style="color:var(--text-muted);font-size:0.86rem;margin-bottom:16px;">' + esc(slot.status_message || "...") + '</div>'
         + '<button type="button" class="pill-btn" onclick="ClinSymApp.cancelGeneration()">' + ico("x") + ' ' + esc(T("btn_cancel_gen", "Annulla")) + '</button>'
         + '</div></main>';
       lastRenderedSlotIdx = curIdx;
@@ -2839,12 +2855,14 @@ QBANK_SCRIPT_JS = r"""
     }
 
     var domandaTxt = q.domanda || q.domanda_ssm || "";
+    var shortcutsEnabled = state.single_key_shortcuts !== false;
     var mcqCard = '<div class="card">'
       + '<div class="card-header"><div class="card-title">' + esc(T("card_mcq", "Quesito clinico")) + '</div>'
-      + '<span style="font-size:0.74rem;color:var(--text-muted);">' + esc(T("mcq_shortcuts")) + '</span></div>'
+      + (shortcutsEnabled ? ('<span style="font-size:0.74rem;color:var(--text-muted);">' + esc(T("mcq_shortcuts")) + '</span>') : '') + '</div>'
       + tipHtml
       + '<div class="question-stem">' + renderInlineMarkdown(domandaTxt, qNoLinks) + '</div>'
       + '<div class="opt-list" role="radiogroup" aria-label="' + esc(T("aria_options_group", "Opzioni di risposta")) + '">' + optsHtml + '</div>'
+      + '<div id="revealConfirmHint" role="status" aria-live="polite" style="font-size:0.78rem;color:var(--warn);font-weight:700;margin-top:6px;"></div>'
       + actionRow
       + '</div>';
 
@@ -2910,8 +2928,47 @@ QBANK_SCRIPT_JS = r"""
     updateState: function(newState) {
       state = newState;
       highlightHint = "";
+      revealKeyArm = { idx: -1, until: 0 };
       if (state.force_summary) viewSummary = true;
       if (state.collapse_params) paramsOpen = false;
+      renderApp();
+    },
+    patchGenerationStatus: function(idx, msg) {
+      if (!state || !Array.isArray(state.slots) || !state.slots[idx]) return;
+      state.slots[idx].status = "generating";
+      state.slots[idx].status_message = String(msg || "");
+      if (viewSummary || Number(state.current_index) !== Number(idx)) return;
+      var el = document.getElementById("genStatusMsg");
+      if (el && Number(el.getAttribute("data-slot-index")) === Number(idx)) {
+        el.textContent = String(msg || "...");
+      } else {
+        renderApp();
+      }
+    },
+    patchAiStatus: function(aiStatus) {
+      if (!state) return;
+      state.ai_status = (aiStatus && typeof aiStatus === "object") ? aiStatus : {};
+      var slots = Array.isArray(state.slots) ? state.slots : [];
+      var slot = slots[Number(state.current_index || 0)] || null;
+      if (!viewSummary && slot && slot.status === "ready" && !isParamsVisible()) {
+        var matching = Number((state.pool_stats || {}).matching || 0);
+        var aiOnline = isAiOnline();
+        var canGenNext = !Boolean(state.is_generating) && matching > 0 && aiOnline;
+        var nextTitle = !aiOnline
+          ? T("ai_offline_tip", "Gemini API non raggiungibile")
+          : (matching === 0 ? T("no_cards_tip", "Nessuna flashcard nel filtro") : T("gen_next_tip", "Genera un nuovo quesito"));
+        var btnNext = document.querySelector('[data-focus-id="btn-next-q"]');
+        if (btnNext && matching > 0) {
+          btnNext.disabled = !canGenNext;
+          btnNext.title = nextTitle;
+        }
+        var pillNew = document.querySelector('[data-focus-id="q-pill-new"]');
+        if (pillNew) {
+          pillNew.disabled = !canGenNext;
+          pillNew.title = nextTitle;
+        }
+        return;
+      }
       renderApp();
     },
     patchOptionState: function(idx, selectedLetter, struckArr) {
@@ -3006,6 +3063,7 @@ QBANK_SCRIPT_JS = r"""
     goToQuestion: function(idx) {
       viewSummary = false;
       highlightHint = "";
+      revealKeyArm = { idx: -1, until: 0 };
       sendCmd("goto", { index: idx });
       window.scrollTo({ top: 0, behavior: "smooth" });
     },
@@ -3016,6 +3074,7 @@ QBANK_SCRIPT_JS = r"""
       if (!state || !VALID_LETTER_RE.test(String(ltr || ""))) return;
       var slot = (state.slots || [])[state.current_index];
       if (!slot || slot.submitted) return;
+      revealKeyArm = { idx: -1, until: 0 };
       sendCmd("select_option", { index: state.current_index, letter: ltr });
     },
     toggleStrike: function(ltr) {
@@ -3026,12 +3085,14 @@ QBANK_SCRIPT_JS = r"""
     },
     submitAnswer: function() {
       if (!state) return;
+      revealKeyArm = { idx: -1, until: 0 };
       sendCmd("submit_answer", { index: state.current_index });
     },
     revealSolution: function() {
       if (!state) return;
       var slot = (state.slots || [])[state.current_index];
       if (!slot || slot.submitted) return;
+      revealKeyArm = { idx: -1, until: 0 };
       sendCmd("reveal_solution", { index: state.current_index });
     },
     toggleKeyClues: function() {
@@ -3244,7 +3305,12 @@ QBANK_SCRIPT_JS = r"""
     if (!state) return;
 
     var k = ev.key.toLowerCase();
-    if (k === "p") { ClinSymApp.toggleParams(); return; }
+    var singleKeyOn = state.single_key_shortcuts !== false;
+    if (k === "p") {
+      if (!singleKeyOn) return;
+      ClinSymApp.toggleParams();
+      return;
+    }
     if (viewSummary) return;
 
     var slots = Array.isArray(state.slots) ? state.slots : [];
@@ -3260,12 +3326,6 @@ QBANK_SCRIPT_JS = r"""
     var slot = slots[state.current_index];
     if (!slot || slot.status !== "ready") return;
 
-    var numMap = { "1": "A", "2": "B", "3": "C", "4": "D", "5": "E" };
-    if (numMap[k] && !slot.submitted) { ClinSymApp.selectOption(numMap[k]); return; }
-    if ((k === "a" || k === "b" || k === "c" || k === "d" || k === "e") && !slot.submitted) {
-      ClinSymApp.selectOption(k.toUpperCase());
-      return;
-    }
     if (ev.key === "Enter") {
       if (ev.target && ev.target.closest && ev.target.closest("button, a, summary, [role='button'], [role='radio']")) {
         return;
@@ -3275,9 +3335,29 @@ QBANK_SCRIPT_JS = r"""
       }
       return;
     }
+    if (!singleKeyOn) return;
+
+    var numMap = { "1": "A", "2": "B", "3": "C", "4": "D", "5": "E" };
+    if (numMap[k] && !slot.submitted) { ClinSymApp.selectOption(numMap[k]); return; }
+    if ((k === "a" || k === "b" || k === "c" || k === "d" || k === "e") && !slot.submitted) {
+      ClinSymApp.selectOption(k.toUpperCase());
+      return;
+    }
     if (k === "k") { ClinSymApp.toggleKeyClues(); return; }
     if (k === "h" && !slot.submitted) { ClinSymApp.revealTip(); return; }
-    if (k === "v" && !slot.submitted) { ClinSymApp.revealSolution(); return; }
+    if (k === "v" && !slot.submitted) {
+      var nowMs = Date.now();
+      var hintEl = document.getElementById("revealConfirmHint");
+      if (revealKeyArm.idx === state.current_index && nowMs <= revealKeyArm.until) {
+        revealKeyArm = { idx: -1, until: 0 };
+        if (hintEl) hintEl.textContent = "";
+        ClinSymApp.revealSolution();
+      } else {
+        revealKeyArm = { idx: state.current_index, until: nowMs + 3000 };
+        if (hintEl) hintEl.textContent = T("reveal_confirm_hint", "Premi di nuovo V entro 3 s per mostrare la soluzione.");
+      }
+      return;
+    }
   });
 })();
 </script>

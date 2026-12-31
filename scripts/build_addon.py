@@ -56,12 +56,16 @@ def build_package() -> Path:
             raise RuntimeError("Refusing to package: non-empty gemini_api_key detected in config.json!")
 
     count = 0
-    fd, tmp_name = tempfile.mkstemp(prefix=".clinsym_build_", suffix=".ankiaddon", dir=str(ROOT))
+    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".clinsym_build_", suffix=".ankiaddon", dir=str(OUTPUT_FILE.parent))
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for path in sorted(ADDON_DIR.rglob("*")):
+                rel = path.relative_to(ADDON_DIR)
+                if any(part in EXCLUDE_DIRS or part.startswith(".") for part in rel.parts):
+                    continue
                 if path.is_symlink():
                     raise RuntimeError(f"Refusing to package symlink inside add-on tree: {path}")
                 if path.is_dir():
@@ -69,9 +73,6 @@ def build_package() -> Path:
                 resolved = path.resolve()
                 if not _path_is_relative_to(resolved, addon_root_resolved):
                     raise RuntimeError(f"Path escapes add-on directory: {path}")
-                rel = path.relative_to(ADDON_DIR)
-                if any(part in EXCLUDE_DIRS or part.startswith(".") for part in rel.parts):
-                    continue
                 if path.name in EXCLUDE_FILES or path.suffix.lower() in EXCLUDE_SUFFIXES:
                     continue
                 raw_bytes = path.read_bytes()
@@ -82,7 +83,11 @@ def build_package() -> Path:
                             raise RuntimeError(
                                 f"Refusing to package: potential {pat_label} detected in {rel.as_posix()}!"
                             )
-                zf.write(path, arcname=rel.as_posix())
+                zi = zipfile.ZipInfo(filename=rel.as_posix(), date_time=(2025, 1, 1, 0, 0, 0))
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.create_system = 3
+                zi.external_attr = 0o100644 << 16
+                zf.writestr(zi, raw_bytes)
                 count += 1
         os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, OUTPUT_FILE)

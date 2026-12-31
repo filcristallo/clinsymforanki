@@ -85,6 +85,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "open_access_media_enabled": True,
     "browser_toolbar_button": True,
     "browser_shortcut": "Ctrl+Shift+K",
+    "single_key_shortcuts": True,
     "active_doc_hashes": [],
 }
 
@@ -348,6 +349,7 @@ def _sanitize_settings(raw: dict[str, Any], *, resolve_auto: bool = True) -> dic
     out["thinking_mode"] = bool(out["thinking_mode"])
     out["open_access_media_enabled"] = bool(out["open_access_media_enabled"])
     out["browser_toolbar_button"] = bool(out["browser_toolbar_button"])
+    out["single_key_shortcuts"] = bool(out["single_key_shortcuts"])
     out["gemini_api_key"] = str(out["gemini_api_key"] or "").strip()
 
     # Keep only valid Gemini model IDs (normalize models/ prefix and lowercase gemini::)
