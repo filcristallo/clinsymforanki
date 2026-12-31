@@ -2912,7 +2912,7 @@ QBANK_SCRIPT_JS = r"""
       nextFooterBtn = '<button type="button" class="pill-btn warn-btn" onclick="ClinSymApp.toggleParams(true)">' + ico("alert") + ' ' + esc(T("btn_zero_cards", "0 carte — Modifica filtro")) + '</button>';
     } else {
       var nextCls = revealed ? "pill-btn primary" : "pill-btn";
-      nextFooterBtn = '<button type="button" class="' + nextCls + '" title="' + esc(nextDisabledTitle) + '" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_next_q", "Prossimo quesito")) + '</button>';
+      nextFooterBtn = '<button type="button" data-focus-id="btn-next-q-footer" class="' + nextCls + '" title="' + esc(nextDisabledTitle) + '" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_next_q", "Prossimo quesito")) + '</button>';
     }
 
     var footerNav = '<div class="footer-nav">'
@@ -3000,6 +3000,11 @@ QBANK_SCRIPT_JS = r"""
         if (btnNext && matching > 0) {
           btnNext.disabled = !canGenNext;
           btnNext.title = nextTitle;
+        }
+        var btnNextFooter = document.querySelector('[data-focus-id="btn-next-q-footer"]');
+        if (btnNextFooter && matching > 0) {
+          btnNextFooter.disabled = !canGenNext;
+          btnNextFooter.title = nextTitle;
         }
         var pillNew = document.querySelector('[data-focus-id="q-pill-new"]');
         if (pillNew) {

@@ -137,7 +137,8 @@ def _qbank_js_clean() -> str:
 
 def _run_node(js_code: str) -> str:
     proc = subprocess.run(
-        ["node", "-e", js_code],
+        ["node", "-"],
+        input=js_code,
         capture_output=True,
         text=True,
         timeout=10,

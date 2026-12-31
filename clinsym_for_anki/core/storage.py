@@ -29,7 +29,7 @@ _DPAPI_PREFIX = "dpapi:v1:"
 
 
 def _resolve_user_files_dir() -> Path:
-    """Resolve `USER_FILES_DIR`, refusing symlinks or directories owned by another user."""
+    """Resolve `USER_FILES_DIR`, refusing symlinks (including non-root ancestors) or directories owned by another user."""
     default_dir = ADDON_ROOT / "user_files"
     ext = os.environ.get("CLINSYM_ANKI_USER_DIR", "").strip()
     if not ext:
@@ -38,13 +38,27 @@ def _resolve_user_files_dir() -> Path:
         candidate = Path(ext).expanduser()
         if candidate.is_symlink():
             return default_dir
-        if candidate.exists():
-            if not candidate.is_dir():
+        abs_cand = candidate if candidate.is_absolute() else (Path.cwd() / candidate)
+        for p in (abs_cand, *abs_cand.parents):
+            if p == p.parent:
+                break
+            if p.is_symlink():
+                if os.name == "posix":
+                    try:
+                        if p.lstat().st_uid == 0:
+                            break
+                    except OSError:
+                        return default_dir
                 return default_dir
-            if os.name == "posix":
-                st = candidate.stat()
-                if st.st_uid != os.getuid():
+            if p.exists():
+                if not p.is_dir():
                     return default_dir
+                if os.name == "posix":
+                    st = p.stat()
+                    if st.st_uid == 0:
+                        break
+                    if st.st_uid != os.getuid():
+                        return default_dir
         return candidate
     except OSError:
         return default_dir
@@ -62,6 +76,7 @@ MAX_STORED_SESSIONS = 10
 
 _IO_LOCK = threading.RLock()
 _DOC_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
+_GEMINI_MODEL_RE = re.compile(r"^gemini-[A-Za-z0-9._-]{1,100}$", re.IGNORECASE)
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -116,13 +131,41 @@ class _DATA_BLOB(ctypes.Structure):
     ]
 
 
+def _get_dpapi_dlls() -> tuple[Any, Any]:
+    """Load isolated, explicitly typed WinDLL instances for Windows DPAPI calls."""
+    crypt32 = ctypes.WinDLL("crypt32")  # type: ignore[attr-defined]
+    kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+    crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.c_wchar_p,
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(_DATA_BLOB),
+    ]
+    crypt32.CryptProtectData.restype = ctypes.c_int
+    crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.POINTER(ctypes.c_wchar_p),
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(_DATA_BLOB),
+    ]
+    crypt32.CryptUnprotectData.restype = ctypes.c_int
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    return crypt32, kernel32
+
+
 def _dpapi_protect(plaintext: str) -> str:
     """Encrypt a secret string for the current Windows user via DPAPI (zero dependencies)."""
     raw = str(plaintext or "").encode("utf-8")
     if not raw:
         return ""
-    crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
-    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    crypt32, kernel32 = _get_dpapi_dlls()
     buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
     in_blob = _DATA_BLOB(len(raw), buf)
     out_blob = _DATA_BLOB()
@@ -141,7 +184,7 @@ def _dpapi_protect(plaintext: str) -> str:
     try:
         cipher = ctypes.string_at(out_blob.pbData, out_blob.cbData)
     finally:
-        kernel32.LocalFree(out_blob.pbData)
+        kernel32.LocalFree(ctypes.cast(out_blob.pbData, ctypes.c_void_p))
     return _DPAPI_PREFIX + base64.b64encode(cipher).decode("ascii")
 
 
@@ -153,8 +196,7 @@ def _dpapi_unprotect(stored: str) -> str:
     cipher = base64.b64decode(txt[len(_DPAPI_PREFIX) :].encode("ascii"))
     if not cipher:
         return ""
-    crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
-    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    crypt32, kernel32 = _get_dpapi_dlls()
     buf = (ctypes.c_ubyte * len(cipher)).from_buffer_copy(cipher)
     in_blob = _DATA_BLOB(len(cipher), buf)
     out_blob = _DATA_BLOB()
@@ -173,7 +215,7 @@ def _dpapi_unprotect(stored: str) -> str:
     try:
         plain = ctypes.string_at(out_blob.pbData, out_blob.cbData)
     finally:
-        kernel32.LocalFree(out_blob.pbData)
+        kernel32.LocalFree(ctypes.cast(out_blob.pbData, ctypes.c_void_p))
     return plain.decode("utf-8")
 
 
@@ -352,18 +394,20 @@ def _sanitize_settings(raw: dict[str, Any], *, resolve_auto: bool = True) -> dic
     out["single_key_shortcuts"] = bool(out["single_key_shortcuts"])
     out["gemini_api_key"] = str(out["gemini_api_key"] or "").strip()
 
-    # Keep only valid Gemini model IDs (normalize models/ prefix and lowercase gemini::)
+    # Keep only valid Gemini model IDs (normalize models/ prefix and lowercase gemini::, reject path/query chars)
     raw_model = str(out["selected_model"] or "").strip()
     low_m = raw_model.lower()
+    clean_m = ""
     if low_m.startswith("gemini::"):
         clean_m = raw_model[len("gemini::") :].strip()
         if clean_m.lower().startswith("models/"):
             clean_m = clean_m[len("models/") :].strip()
-        out["selected_model"] = f"gemini::{clean_m}" if clean_m.lower().startswith("gemini-") else ""
     elif low_m.startswith("models/gemini-"):
-        out["selected_model"] = f"gemini::{raw_model[len('models/'):].strip()}"
+        clean_m = raw_model[len("models/") :].strip()
     elif low_m.startswith("gemini-"):
-        out["selected_model"] = f"gemini::{raw_model}"
+        clean_m = raw_model
+    if clean_m and ".." not in clean_m and _GEMINI_MODEL_RE.fullmatch(clean_m):
+        out["selected_model"] = f"gemini::{clean_m}"
     else:
         out["selected_model"] = ""
 
@@ -446,6 +490,9 @@ def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
                 disk_payload["gemini_api_key"] = _dpapi_protect(disk_payload["gemini_api_key"])
             except Exception as exc:
                 log_exception("storage.save_settings.dpapi_protect", exc)
+                raise OSError(
+                    "Unable to encrypt Gemini API key via Windows DPAPI; refusing to store key in plaintext."
+                ) from exc
 
         atomic_write_text(
             SETTINGS_FILE,

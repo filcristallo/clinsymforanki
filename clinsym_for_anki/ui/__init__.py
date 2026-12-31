@@ -140,18 +140,25 @@ class _ServiceRegistry:
                     t.request_stop()
             except Exception:
                 pass
-        # Close shared HTTP pools BEFORE waiting so workers blocked on sockets unblock immediately
+        # Close shared HTTP pools BEFORE waiting so workers blocked on sockets unblock immediately,
+        # and reset service singletons so the next profile cleanly re-initializes fresh sessions.
         with self._lock:
             if self.llm is not None:
                 try:
                     self.llm.close()
                 except Exception:
                     pass
-            if self.media is not None and hasattr(self.media, "_session"):
+            if self.media is not None:
                 try:
-                    self.media._session.close()
+                    if hasattr(self.media, "close"):
+                        self.media.close()
+                    elif hasattr(self.media, "_session"):
+                        self.media._session.close()
                 except Exception:
                     pass
+            self.llm = None
+            self.rag = None
+            self.media = None
         # Clear cached base64 data URIs from memory on profile switch / exit
         clear_data_uri_mem_cache()
         # Shared 1.5s wall-clock wait budget; keep any still-running QThread referenced so GC never SIGABRTs

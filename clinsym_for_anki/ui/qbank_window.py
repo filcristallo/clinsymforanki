@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from aqt import dialogs, mw  # type: ignore
-from aqt.qt import QMainWindow, QThread, QTimer, QVBoxLayout, QWidget, pyqtSignal  # type: ignore
+from aqt.qt import QMainWindow, QThread, QTimer, QVBoxLayout, QWidget, Qt, pyqtSignal  # type: ignore
 from aqt.utils import openLink, showInfo, showWarning  # type: ignore
 from aqt.webview import AnkiWebView  # type: ignore
 
@@ -168,13 +168,31 @@ class _SingleQuestionWorker(QThread):
         self.rag_engine = rag_engine
         self.media_provider = media_provider
         self._stop_event = threading.Event()
+        self._llm_lock = threading.Lock()
         self._llm: LLMClient | None = None
+
+    def _attach_llm(self, llm: LLMClient) -> bool:
+        with self._llm_lock:
+            if self._stop_event.is_set():
+                close_now = True
+            else:
+                self._llm = llm
+                close_now = False
+        if close_now:
+            try:
+                llm.close()
+            except Exception:
+                pass
+            return False
+        return True
 
     def request_stop(self) -> None:
         self._stop_event.set()
-        if self._llm is not None:
+        with self._llm_lock:
+            llm_ref = self._llm
+        if llm_ref is not None:
             try:
-                self._llm.close()
+                llm_ref.close()
             except Exception:
                 pass
 
@@ -207,14 +225,16 @@ class _SingleQuestionWorker(QThread):
                 return
 
             llm = LLMClient()
-            self._llm = llm
+            if not self._attach_llm(llm):
+                llm = None
+                return
             llm.configure_from_settings(self.settings)
 
             preferred = str(self.settings.get("selected_model") or "").strip()
             if preferred:
                 model = f"{GEMINI_PREFIX}{strip_gemini_prefix(preferred)}"
             else:
-                status = llm.check_status(timeout=5.0)
+                status = llm.check_status(timeout=5.0, stop_event=self._stop_event)
                 if self._stop_event.is_set():
                     return
                 if not status.get("online"):
@@ -292,9 +312,10 @@ class _SingleQuestionWorker(QThread):
         except Exception as exc:
             self._emit_error(str(exc))
         finally:
+            with self._llm_lock:
+                self._llm = None
             if llm is not None:
                 llm.close()
-            self._llm = None
             try:
                 med_p = self.media_provider or SERVICES.media
                 if med_p is not None and hasattr(med_p, "_session"):
@@ -314,13 +335,31 @@ class _AIProbeWorker(QThread):
         self.req_id = int(req_id)
         self.settings = dict(settings)
         self._stop_event = threading.Event()
+        self._llm_lock = threading.Lock()
         self._llm: LLMClient | None = None
+
+    def _attach_llm(self, llm: LLMClient) -> bool:
+        with self._llm_lock:
+            if self._stop_event.is_set():
+                close_now = True
+            else:
+                self._llm = llm
+                close_now = False
+        if close_now:
+            try:
+                llm.close()
+            except Exception:
+                pass
+            return False
+        return True
 
     def request_stop(self) -> None:
         self._stop_event.set()
-        if self._llm is not None:
+        with self._llm_lock:
+            llm_ref = self._llm
+        if llm_ref is not None:
             try:
-                self._llm.close()
+                llm_ref.close()
             except Exception:
                 pass
 
@@ -330,9 +369,11 @@ class _AIProbeWorker(QThread):
         llm: LLMClient | None = None
         try:
             llm = LLMClient()
-            self._llm = llm
+            if not self._attach_llm(llm):
+                llm = None
+                return
             llm.configure_from_settings(self.settings)
-            st = llm.check_status(timeout=3.5, force_refresh=True)
+            st = llm.check_status(timeout=3.5, force_refresh=True, stop_event=self._stop_event)
             if self._stop_event.is_set():
                 return
             model = llm.resolve_active_model(self.settings, st) if st.get("online") else ""
@@ -345,6 +386,8 @@ class _AIProbeWorker(QThread):
                     "model_display": format_model_display_name(model) if model else "",
                 },
             )
+        except LLMRequestCancelledError:
+            return
         except Exception:
             if not self._stop_event.is_set():
                 self.probed.emit(
@@ -352,12 +395,13 @@ class _AIProbeWorker(QThread):
                     {"online": False, "checking": False, "model": "", "model_display": ""},
                 )
         finally:
+            with self._llm_lock:
+                self._llm = None
             if llm is not None:
                 try:
                     llm.close()
                 except Exception:
                     pass
-            self._llm = None
 
 
 class _TutorChatWorker(QThread):
@@ -385,14 +429,32 @@ class _TutorChatWorker(QThread):
         self.settings = dict(settings)
         self.quiz_params = dict(quiz_params)
         self._stop_event = threading.Event()
+        self._llm_lock = threading.Lock()
         self._llm: LLMClient | None = None
         self.emitted = False
 
+    def _attach_llm(self, llm: LLMClient) -> bool:
+        with self._llm_lock:
+            if self._stop_event.is_set():
+                close_now = True
+            else:
+                self._llm = llm
+                close_now = False
+        if close_now:
+            try:
+                llm.close()
+            except Exception:
+                pass
+            return False
+        return True
+
     def request_stop(self) -> None:
         self._stop_event.set()
-        if self._llm is not None:
+        with self._llm_lock:
+            llm_ref = self._llm
+        if llm_ref is not None:
             try:
-                self._llm.close()
+                llm_ref.close()
             except Exception:
                 pass
 
@@ -419,13 +481,15 @@ class _TutorChatWorker(QThread):
                 )
             else:
                 llm = LLMClient()
-                self._llm = llm
+                if not self._attach_llm(llm):
+                    llm = None
+                    return
                 llm.configure_from_settings(self.settings)
                 preferred = str(self.settings.get("selected_model") or "").strip()
                 if preferred:
                     model = f"{GEMINI_PREFIX}{strip_gemini_prefix(preferred)}"
                 else:
-                    st = llm.check_status(timeout=5.0)
+                    st = llm.check_status(timeout=5.0, stop_event=self._stop_event)
                     model = llm.resolve_active_model(self.settings, st) if st.get("online") else ""
                 if not model:
                     ans = tr(
@@ -465,9 +529,10 @@ class _TutorChatWorker(QThread):
                 de=f"Antwort konnte nicht erstellt werden: {exc}",
             )
         finally:
+            with self._llm_lock:
+                self._llm = None
             if llm is not None:
                 llm.close()
-            self._llm = None
         if not self._stop_event.is_set():
             self.reply_ready.emit(self.req_id, self.slot_key, self.user_message, str(ans or "").strip() or "—", list(verified_urls))
             self.emitted = True
@@ -480,10 +545,18 @@ class ClinSymQBankWindow(QMainWindow):
         super().__init__(parent)
         self.session = session
         self.settings = load_settings()
+        self.session.ui_language = normalize_lang(self.settings.get("ui_language", "en"))
         self.is_dark = is_dark_mode(self.settings)
 
         self._closing = False
+        self._deleted_from_disk = False
         self._web_ready = False
+        wa = getattr(Qt, "WidgetAttribute", Qt)
+        if hasattr(wa, "WA_DeleteOnClose"):
+            try:
+                self.setAttribute(wa.WA_DeleteOnClose, True)
+            except Exception:
+                pass
         self._gen_active = False
         self._gen_req_id = 0
         self._gen_worker: _SingleQuestionWorker | None = None
@@ -632,6 +705,9 @@ class ClinSymQBankWindow(QMainWindow):
         old_key = str((self.settings or {}).get("gemini_api_key") or "").strip()
         old_model = str((self.settings or {}).get("selected_model") or "").strip()
         self.settings = load_settings()
+        sess_ref = self.__dict__.get("session")
+        if sess_ref is not None:
+            sess_ref.ui_language = normalize_lang(self.settings.get("ui_language", "en"))
         new_key = str((self.settings or {}).get("gemini_api_key") or "").strip()
         new_model = str((self.settings or {}).get("selected_model") or "").strip()
         self.is_dark = is_dark_mode(self.settings)
@@ -846,8 +922,8 @@ class ClinSymQBankWindow(QMainWindow):
         js_json = encode_safe_js_json(payload)
         try:
             self.web.eval(f"if (window.ClinSymApp) window.ClinSymApp.updateState({js_json});")
-        except Exception:
-            pass
+        except Exception as exc:
+            log_exception("qbank_window._push_state_to_web", exc)
 
     def _eval_web_patch(self, js_call: str) -> None:
         if self._closing or not self._web_ready:
@@ -889,8 +965,8 @@ class ClinSymQBankWindow(QMainWindow):
         """Persist session safely so disk/permission I/O errors can never abort UI state updates."""
         try:
             self.session.save(only_if_persisted_or_nonempty=only_if_persisted_or_nonempty)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_exception("qbank_window._safe_save_session", exc)
 
     def _on_gen_watchdog_timeout(self, req_id: int, idx: int) -> None:
         if self._closing or req_id != self._gen_req_id or not self._gen_active:
@@ -1507,8 +1583,14 @@ class ClinSymQBankWindow(QMainWindow):
         self._chat_workers.clear()
         self._chat_pending_keys.clear()
 
-        self._safe_save_session(only_if_persisted_or_nonempty=True)
+        if not self._deleted_from_disk:
+            self._safe_save_session(only_if_persisted_or_nonempty=True)
 
+        if hasattr(self.web, "loadFinished"):
+            try:
+                self.web.loadFinished.disconnect(self._on_web_load_finished)
+            except Exception:
+                pass
         if hasattr(self.web, "cleanup"):
             try:
                 self.web.cleanup()
@@ -1516,3 +1598,7 @@ class ClinSymQBankWindow(QMainWindow):
                 pass
         SERVICES.unregister_window(self)
         super().closeEvent(event)
+        try:
+            self.deleteLater()
+        except Exception:
+            pass

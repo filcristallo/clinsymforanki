@@ -120,7 +120,8 @@ for (const [src, text, tag] of samples) {
         )
         try:
             proc = subprocess.run(
-                ["node", "-e", js_code],
+                ["node", "-"],
+                input=js_code,
                 capture_output=True,
                 text=True,
                 timeout=2.0,
@@ -293,7 +294,7 @@ if (disabledLinks.includes("data-url=") || disabledLinks.includes("openUrl")) {
 }
 """
         )
-        proc = subprocess.run(["node", "-e", js_code], capture_output=True, text=True, timeout=5.0)
+        proc = subprocess.run(["node", "-"], input=js_code, capture_output=True, text=True, timeout=5.0)
         self.assertEqual(proc.returncode, 0, f"AUD-003 JS check failed: {proc.stderr}")
 
         # 2. Prompt delimiters + anti-injection directive + safe specialty interpolation
@@ -434,7 +435,7 @@ if (!appHtml.includes('class="badge badge-orange">ATTENZIONE • VALORI ALTERATI
   process.exit(2);
 }
 """
-        proc = subprocess.run(["node", "-e", js_harness], capture_output=True, text=True, timeout=5.0)
+        proc = subprocess.run(["node", "-"], input=js_harness, capture_output=True, text=True, timeout=5.0)
         self.assertEqual(proc.returncode, 0, f"AUD-005 failed: {proc.stderr}")
 
     def test_run001_legacy_language_migration_preserved(self):
@@ -750,7 +751,7 @@ if (submitCalls !== 1 || selectedCalls.join(",") !== "B,A") {
   process.exit(6);
 }
 """
-        proc = subprocess.run(["node", "-e", js_harness], capture_output=True, text=True, timeout=5.0)
+        proc = subprocess.run(["node", "-"], input=js_harness, capture_output=True, text=True, timeout=5.0)
         self.assertEqual(proc.returncode, 0, f"AUD-014 failed: {proc.stderr}")
 
     def test_aud004_privacy_disclosure_full_rag_and_no_phi_notice(self):

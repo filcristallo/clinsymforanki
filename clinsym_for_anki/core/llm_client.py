@@ -95,6 +95,10 @@ THINKING_LEVEL_BUDGETS_GEMINI: dict[str, int] = {
 }
 
 
+_GEMINI_MODEL_ID_RE = re.compile(r"^gemini-[A-Za-z0-9._-]{1,100}$", re.IGNORECASE)
+_EMBED_MODEL_ID_RE = re.compile(r"^(?:gemini|text-embedding)-[A-Za-z0-9._-]{1,100}$", re.IGNORECASE)
+
+
 def is_gemini_model_id(model_name: str) -> bool:
     clean = str(model_name or "").strip().lower()
     return clean.startswith(GEMINI_PREFIX) or clean.startswith("models/gemini-") or clean.startswith("gemini-")
@@ -107,6 +111,15 @@ def strip_gemini_prefix(model_name: str) -> str:
     if clean.lower().startswith("models/"):
         clean = clean[len("models/") :]
     return clean.strip()
+
+
+def validate_gemini_model_id(model_name: str, *, allow_embedding: bool = False) -> str:
+    """Validate and return a clean Gemini model ID free of path traversal or query injection characters."""
+    clean = strip_gemini_prefix(model_name)
+    pattern = _EMBED_MODEL_ID_RE if allow_embedding else _GEMINI_MODEL_ID_RE
+    if not clean or ".." in clean or not pattern.fullmatch(clean):
+        raise ValueError(f"Invalid Gemini model ID: {clean!r}")
+    return clean
 
 
 def format_model_display_name(model_id: str) -> str:
@@ -604,7 +617,13 @@ class LLMClient:
             self._thinking_support_cache[g_id] = supported
         return supported
 
-    def check_gemini_status(self, force_refresh: bool = False, timeout: float = 4.5) -> dict[str, Any]:
+    def check_gemini_status(
+        self,
+        force_refresh: bool = False,
+        timeout: float = 4.5,
+        stop_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        self._check_stop(stop_event)
         with self._lock:
             key = self.gemini_api_key.strip()
             if not key:
@@ -633,21 +652,25 @@ class LLMClient:
         list_deadline = time.monotonic() + max(3.0, float(timeout)) + 2.0
         try:
             for _page in range(5):
+                self._check_stop(stop_event)
                 rem_page = list_deadline - time.monotonic()
                 if rem_page <= 0.6:
                     break
                 params: dict[str, Any] = {"pageSize": 100}
                 if page_token:
                     params["pageToken"] = page_token
-                resp = self._session.get(
-                    f"{GEMINI_API_BASE}/models",
-                    params=params,
-                    headers={"x-goog-api-key": key},
-                    timeout=min(float(timeout), rem_page),
-                    require_https=True,
-                    allowed_hosts=GEMINI_ALLOWED_HOSTS,
-                    allow_redirects=False,
-                )
+                get_kw: dict[str, Any] = {
+                    "params": params,
+                    "headers": {"x-goog-api-key": key},
+                    "timeout": min(float(timeout), rem_page),
+                    "require_https": True,
+                    "allowed_hosts": GEMINI_ALLOWED_HOSTS,
+                    "allow_redirects": False,
+                }
+                if stop_event is not None:
+                    get_kw["stop_event"] = stop_event
+                resp = self._session.get(f"{GEMINI_API_BASE}/models", **get_kw)
+                self._check_stop(stop_event)
                 if resp.status_code >= 400:
                     err_msg = self._redact(f"HTTP {resp.status_code}: {resp.text[:180]}", key_override=key)
                     with self._lock:
@@ -715,7 +738,10 @@ class LLMClient:
                     _SHARED_MODELS_CACHE[fp] = (now_done, True, list(ordered), None)
                     _SHARED_THINKING_CACHE.setdefault(fp, {}).update(thinking_updates)
             return {"online": True, "models": list(ordered), "error": None}
+        except LLMRequestCancelledError:
+            raise
         except Exception as exc:
+            self._check_stop(stop_event)
             err_s = self._redact(exc, key_override=key)
             now_err = time.time()
             with self._lock:
@@ -725,7 +751,13 @@ class LLMClient:
                     _SHARED_MODELS_CACHE[fp] = (now_err, False, [], err_s)
             return {"online": False, "models": [], "error": err_s}
 
-    def check_status(self, timeout: float = 4.0, force_refresh: bool = False) -> dict[str, Any]:
+    def check_status(
+        self,
+        timeout: float = 4.0,
+        force_refresh: bool = False,
+        stop_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        self._check_stop(stop_event)
         key, _, _ = self._snapshot_config()
         lang = self._ui_lang()
         missing_key_err = tr(
@@ -737,7 +769,11 @@ class LLMClient:
             de="API-Schlüssel fehlt",
         )
         gem_status = (
-            self.check_gemini_status(force_refresh=force_refresh, timeout=min(max(timeout, 2.0), 5.0))
+            self.check_gemini_status(
+                force_refresh=force_refresh,
+                timeout=min(max(timeout, 2.0), 5.0),
+                stop_event=stop_event,
+            )
             if key
             else {"online": False, "models": [], "error": missing_key_err}
         )
@@ -810,7 +846,7 @@ class LLMClient:
             )
         all_vectors: list[list[float]] = []
         total = len(texts)
-        chosen = strip_gemini_prefix(model) or "gemini-embedding-001"
+        chosen = validate_gemini_model_id(model or "gemini-embedding-001", allow_embedding=True)
         expected_dim = 768
         auth_headers = {"x-goog-api-key": key}
         t_val = max(3.0, float(timeout))
@@ -975,7 +1011,7 @@ class LLMClient:
                     de="Google Gemini API-Schlüssel ist nicht in den Einstellungen konfiguriert.",
                 )
             )
-        gem_model = strip_gemini_prefix(model_id) or DEFAULT_GEMINI_MODELS[0]
+        gem_model = validate_gemini_model_id(model_id or DEFAULT_GEMINI_MODELS[0])
         ver = _parse_gemini_version(gem_model)
 
         sys_parts: list[dict[str, str]] = []
@@ -1080,6 +1116,8 @@ class LLMClient:
                     resp_local = self._session.post(url, **post_kw)
                 except HttpConnectionError as exc:
                     self._check_stop(stop_event)
+                    if getattr(self._session, "_closed", False):
+                        raise HttpConnectionError(self._redact(exc, key_override=key)) from exc
                     if transient_retries < 2 and (overall_deadline - time.monotonic()) > 8.0:
                         transient_retries += 1
                         self._sleep_interruptible(1.0 * transient_retries, stop_event)
@@ -1091,13 +1129,8 @@ class LLMClient:
 
                 if resp_local.status_code in (429, 500, 503, 504) and transient_retries < 2 and (overall_deadline - time.monotonic()) > 8.0:
                     transient_retries += 1
-                    retry_after = 0.0
-                    try:
-                        ra_hdr = resp_local.get_header("retry-after", "")
-                        if ra_hdr:
-                            retry_after = min(4.0, max(0.5, float(ra_hdr)))
-                    except ValueError:
-                        retry_after = 0.0
+                    parsed_ra = _parse_retry_after(resp_local)
+                    retry_after = min(4.0, max(0.5, parsed_ra)) if parsed_ra is not None else 0.0
                     delay = retry_after or (1.0 if transient_retries == 1 else 2.2)
                     if (overall_deadline - time.monotonic()) > delay + 4.0:
                         self._sleep_interruptible(delay, stop_event)
@@ -1239,6 +1272,8 @@ class LLMClient:
                 except Exception:
                     pass
 
+        self._tls.last_finish_reason = finish_reason
+
         if not any(t.strip() for t in visible):
             if finish_reason in ("SAFETY", "PROHIBITED_CONTENT", "RECITATION", "BLOCKLIST"):
                 raise RuntimeError(
@@ -1271,7 +1306,6 @@ class LLMClient:
             )
 
         # Concatenate parts without injecting artificial mid-sentence newlines (Gemini API splits text chunks across parts)
-        self._tls.last_finish_reason = finish_reason
         text_out = strip_thinking_blocks("".join(t for t in visible if t))
         if finish_reason == "MAX_TOKENS" and not json_mode:
             trunc_note = tr(

@@ -1628,7 +1628,7 @@ class TestClinSymForAnki(unittest.TestCase):
           process.exit(15);
         }
         """
-        p = subprocess.run(["node", "-e", js_test], capture_output=True, text=True)
+        p = subprocess.run(["node", "-"], input=js_test, capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, f"Markdown/LaTeX/Highlight Node test failed: {p.stderr}")
 
     def test_svg_engine_and_ega_overhaul_regressions(self):

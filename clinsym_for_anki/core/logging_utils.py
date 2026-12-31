@@ -31,6 +31,28 @@ class _RedactingFormatter(logging.Formatter):
         return redact_secrets(raw)
 
 
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler that keeps both active and rotated log files restricted to 0600 on POSIX."""
+
+    def _chmod_all_files(self) -> None:
+        if os.name == "nt":
+            return
+        candidates = [self.baseFilename] + [
+            f"{self.baseFilename}.{idx}" for idx in range(1, max(0, int(self.backupCount)) + 1)
+        ]
+        for fname in candidates:
+            try:
+                p = Path(fname)
+                if p.is_file():
+                    os.chmod(p, 0o600)
+            except OSError:
+                pass
+
+    def doRollover(self) -> None:
+        super().doRollover()
+        self._chmod_all_files()
+
+
 def _resolve_log_path() -> Path:
     from . import storage
 
@@ -75,7 +97,7 @@ def _ensure_handler() -> logging.Logger:
         close_log_handlers()
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
-            handler = RotatingFileHandler(
+            handler = _PrivateRotatingFileHandler(
                 str(target_path),
                 maxBytes=512 * 1024,
                 backupCount=2,

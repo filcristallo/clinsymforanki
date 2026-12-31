@@ -709,7 +709,7 @@ def _extract_pdf_text_pure_python(
     - Aggregate decompression RAM ceiling (48 MB) and encrypted PDF detection.
     """
     _check_parse_stop(stop_event)
-    if b"/Encrypt" in file_bytes and b"/Standard" in file_bytes:
+    if re.search(rb"/Encrypt\s+(?:\d+\s+\d+\s+R|<<|/Standard\b)", file_bytes):
         raise ValueError(
             tr(
                 lang,
@@ -991,6 +991,18 @@ def _parse_pdf(
             kill_timer = threading.Timer(30.0, _safe_kill)
             kill_timer.daemon = True
             kill_timer.start()
+            stop_done = threading.Event()
+            stop_watcher: threading.Thread | None = None
+            if stop_event is not None:
+
+                def _watch_stop() -> None:
+                    while not stop_done.is_set():
+                        if stop_event.wait(0.1):
+                            _safe_kill()
+                            break
+
+                stop_watcher = threading.Thread(target=_watch_stop, daemon=True)
+                stop_watcher.start()
             out_buf = bytearray()
             dl = _time.monotonic() + 30.0
             try:
@@ -1003,13 +1015,19 @@ def _parse_pdf(
                         _safe_kill()
                         break
                     chunk = proc.stdout.read(65536)
+                    if stop_event is not None and stop_event.is_set():
+                        _safe_kill()
+                        raise ParsingCancelledError("Document parsing cancelled.")
                     if not chunk:
                         break
                     out_buf.extend(chunk[: MAX_EXTRACTED_CHARS - len(out_buf)])
                 if len(out_buf) >= MAX_EXTRACTED_CHARS:
                     _safe_kill()
             finally:
+                stop_done.set()
                 kill_timer.cancel()
+                if stop_watcher is not None:
+                    stop_watcher.join(timeout=0.5)
                 if proc.stdout is not None:
                     try:
                         proc.stdout.close()
@@ -1153,8 +1171,9 @@ def _parse_docx(
         body = root
 
     MAX_DOCX_NESTING_DEPTH = 64
+    total_chars = 0
     stack: list[tuple[ET.Element, int]] = [(child, 1) for child in reversed(list(body))]
-    while stack:
+    while stack and total_chars < MAX_EXTRACTED_CHARS:
         _check_parse_stop(stop_event)
         child, depth = stack.pop()
         tag_local = child.tag.split("}")[-1]
@@ -1162,6 +1181,9 @@ def _parse_docx(
             txt = _extract_docx_elem_text(child).strip()
             if not txt:
                 continue
+            rem_chars = MAX_EXTRACTED_CHARS - total_chars
+            if len(txt) > rem_chars:
+                txt = txt[:rem_chars]
             p_style = child.find("./w:pPr/w:pStyle", dyn_ns)
             style_val = ""
             if p_style is not None:
@@ -1179,9 +1201,10 @@ def _parse_docx(
                 if detected:
                     heading_title = detected[0]
             blocks.append((txt, heading_title))
+            total_chars += len(txt)
         elif tag_local == "tbl":
             rows_txt: list[str] = []
-            for tr_elem in child.findall(".//w:tr", dyn_ns):
+            for tr_elem in child.findall("./w:tr", dyn_ns):
                 cells: list[str] = []
                 for tc in tr_elem.findall("./w:tc", dyn_ns):
                     c_txt = " ".join(_extract_docx_elem_text(tc).split()).strip()
@@ -1190,7 +1213,13 @@ def _parse_docx(
                 if cells:
                     rows_txt.append(" | ".join(cells))
             if rows_txt:
-                blocks.append(("\n".join(rows_txt), None))
+                tbl_txt = "\n".join(rows_txt)
+                rem_chars = MAX_EXTRACTED_CHARS - total_chars
+                if len(tbl_txt) > rem_chars:
+                    tbl_txt = tbl_txt[:rem_chars]
+                if tbl_txt:
+                    blocks.append((tbl_txt, None))
+                    total_chars += len(tbl_txt)
         elif tag_local in ("sdt", "sdtContent"):
             if depth < MAX_DOCX_NESTING_DEPTH:
                 for sub in reversed(list(child)):

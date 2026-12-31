@@ -368,6 +368,13 @@ class HistoryDialog(QDialog):
             title="ClinSym",
         ):
             return
+        open_win = SERVICES.find_window_for_session(session_id)
+        if open_win is not None:
+            try:
+                setattr(open_win, "_deleted_from_disk", True)
+                open_win.close()
+            except Exception:
+                pass
         delete_session_snapshot(session_id)
         self._reload()
         tooltip(

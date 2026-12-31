@@ -963,7 +963,7 @@ class TestBatch2AuditFixesPart2(unittest.TestCase):
                 + '  fc_warn: vitalSeverity("fc", 108)[0]\n'
                 + "}));\n"
             )
-            res = subprocess.run(["node", "-e", probe], capture_output=True, text=True, timeout=5, check=True)
+            res = subprocess.run(["node", "-"], input=probe, capture_output=True, text=True, timeout=5, check=True)
             data = json.loads(res.stdout)
             self.assertEqual(data["bp_crit"], "crit")
             self.assertEqual(data["bp_warn"], "warn")

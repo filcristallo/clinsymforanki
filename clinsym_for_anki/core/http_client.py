@@ -177,6 +177,13 @@ class HttpConnectionError(ConnectionError):
     pass
 
 
+def _close_session_quiet(sess: Any) -> None:
+    try:
+        sess.close()
+    except Exception:
+        pass
+
+
 class HttpSession:
     """Thread-safe HTTP client with per-thread requests.Session and stdlib urllib fallback."""
 
@@ -208,23 +215,25 @@ class HttpSession:
             sess = _requests.Session()
             self._tls.session = sess
             cur_t = threading.current_thread()
+            fin = _weakref.finalize(cur_t, _close_session_quiet, sess)
             with self._headers_lock:
                 # Reap sessions owned by dead threads so ephemeral worker threads never leak pools
                 alive_entries: list[Any] = []
                 for entry in self._created_sessions:
-                    if isinstance(entry, tuple) and len(entry) == 2:
-                        t_ref, old_s = entry
+                    if isinstance(entry, tuple) and len(entry) >= 2:
+                        t_ref = entry[0]
+                        old_s = entry[1]
+                        old_fin = entry[2] if len(entry) >= 3 else None
                         t_obj = t_ref()
                         if t_obj is not None and t_obj.is_alive():
                             alive_entries.append(entry)
                         else:
-                            try:
-                                old_s.close()
-                            except Exception:
-                                pass
+                            if old_fin is not None:
+                                old_fin.detach()
+                            _close_session_quiet(old_s)
                     else:
                         alive_entries.append(entry)
-                alive_entries.append((_weakref.ref(cur_t), sess))
+                alive_entries.append((_weakref.ref(cur_t), sess, fin))
                 self._created_sessions = alive_entries
         return sess
 
@@ -232,15 +241,17 @@ class HttpSession:
         sess = getattr(self._tls, "session", None)
         if sess is not None:
             self._tls.session = None
-            try:
-                sess.close()
-            except Exception:
-                pass
             with self._headers_lock:
-                self._created_sessions = [
-                    e for e in self._created_sessions
-                    if (e[1] if isinstance(e, tuple) and len(e) == 2 else e) is not sess
-                ]
+                kept: list[Any] = []
+                for e in self._created_sessions:
+                    e_sess = e[1] if isinstance(e, tuple) and len(e) >= 2 else e
+                    if e_sess is sess:
+                        if isinstance(e, tuple) and len(e) >= 3 and e[2] is not None:
+                            e[2].detach()
+                    else:
+                        kept.append(e)
+                self._created_sessions = kept
+            _close_session_quiet(sess)
 
     def close(self) -> None:
         dead_sessions: list[Any] = []
@@ -248,22 +259,23 @@ class HttpSession:
             self._closed = True
             alive_entries: list[Any] = []
             for entry in self._created_sessions:
-                if isinstance(entry, tuple) and len(entry) == 2:
-                    t_ref, old_s = entry
+                if isinstance(entry, tuple) and len(entry) >= 2:
+                    t_ref = entry[0]
+                    old_s = entry[1]
+                    old_fin = entry[2] if len(entry) >= 3 else None
                     t_obj = t_ref()
                     if t_obj is not None and t_obj.is_alive():
                         alive_entries.append(entry)
                     else:
+                        if old_fin is not None:
+                            old_fin.detach()
                         dead_sessions.append(old_s)
                 else:
                     dead_sessions.append(entry)
             self._created_sessions = alive_entries
         self.close_current_thread_session()
         for s in dead_sessions:
-            try:
-                s.close()
-            except Exception:
-                pass
+            _close_session_quiet(s)
 
     def _get_ssl_ctx(self) -> ssl.SSLContext:
         with self._headers_lock:
@@ -353,16 +365,59 @@ class HttpSession:
                             continue
                         chunks: list[bytes] = []
                         total = 0
-                        for chunk in resp.iter_content(chunk_size=65536):
-                            _check_cancelled()
-                            if time.monotonic() > deadline:
-                                raise HttpConnectionError("HTTP response stream timeout exceeded.")
-                            if not chunk:
-                                continue
-                            total += len(chunk)
-                            if total > byte_cap:
-                                raise HttpError(f"HTTP response exceeds maximum allowed size ({byte_cap} bytes).")
-                            chunks.append(chunk)
+                        enc_req = str(
+                            resp.headers.get("Content-Encoding") or resp.headers.get("content-encoding") or ""
+                        ).strip().lower()
+                        raw_stream = getattr(resp, "raw", None)
+                        used_bounded_raw = False
+                        if (
+                            enc_req in ("gzip", "x-gzip", "deflate")
+                            and raw_stream is not None
+                            and callable(getattr(raw_stream, "read", None))
+                        ):
+                            try:
+                                wbits = (16 + zlib.MAX_WBITS) if "gzip" in enc_req else (zlib.MAX_WBITS | 32)
+                                decomp = zlib.decompressobj(wbits)
+                                while True:
+                                    _check_cancelled()
+                                    if time.monotonic() > deadline:
+                                        raise HttpConnectionError("HTTP response stream timeout exceeded.")
+                                    try:
+                                        raw_chunk = raw_stream.read(65536, decode_content=False)
+                                    except TypeError:
+                                        chunks.clear()
+                                        total = 0
+                                        used_bounded_raw = False
+                                        break
+                                    used_bounded_raw = True
+                                    if not raw_chunk:
+                                        break
+                                    part = decomp.decompress(raw_chunk, (byte_cap - total) + 1)
+                                    total += len(part)
+                                    if total > byte_cap or decomp.unconsumed_tail:
+                                        raise HttpError(f"HTTP response exceeds maximum allowed size ({byte_cap} bytes).")
+                                    if part:
+                                        chunks.append(part)
+                                if used_bounded_raw:
+                                    tail = decomp.flush()
+                                    total += len(tail)
+                                    if total > byte_cap:
+                                        raise HttpError(f"HTTP response exceeds maximum allowed size ({byte_cap} bytes).")
+                                    if tail:
+                                        chunks.append(tail)
+                            except zlib.error as zexc:
+                                raise HttpError(f"Corrupt or invalid compressed response: {zexc}") from zexc
+                        if not used_bounded_raw:
+                            for chunk in resp.iter_content(chunk_size=65536):
+                                _check_cancelled()
+                                if time.monotonic() > deadline:
+                                    raise HttpConnectionError("HTTP response stream timeout exceeded.")
+                                if not chunk:
+                                    continue
+                                total += len(chunk)
+                                if total > byte_cap:
+                                    raise HttpError(f"HTTP response exceeds maximum allowed size ({byte_cap} bytes).")
+                                chunks.append(chunk)
                         return HttpResponse(
                             status_code=resp.status_code,
                             content=b"".join(chunks),
@@ -467,27 +522,33 @@ class HttpSession:
         except (HttpError, HttpConnectionError, ValueError):
             raise
         except HTTPError as exc:
-            if allow_redirects and exc.code in (301, 302, 303, 307, 308):
-                msg_low = str(getattr(exc, "msg", "") or "").lower()
-                if "not allowed" in msg_low:
-                    raise ValueError(redact_secrets(str(exc.msg))) from exc
-                if "infinite loop" in msg_low or "redirect" in msg_low:
-                    raise HttpError("Too many HTTP redirects.", status_code=exc.code) from exc
-            raw_err = b""
-            err_headers = dict(exc.headers.items()) if exc.headers else {}
             try:
-                raw_err = exc.read(min(byte_cap, 262144))
-                enc_err = {k.lower(): v for k, v in err_headers.items()}.get("content-encoding", "").lower()
-                if enc_err == "gzip" and raw_err:
-                    raw_err = _bounded_gzip_decompress(raw_err, min(byte_cap, 262144))
-            except Exception:
-                pass
-            return HttpResponse(
-                status_code=exc.code,
-                content=raw_err,
-                headers=err_headers,
-                url=full_url,
-            )
+                if allow_redirects and exc.code in (301, 302, 303, 307, 308):
+                    msg_low = str(getattr(exc, "msg", "") or "").lower()
+                    if "not allowed" in msg_low:
+                        raise ValueError(redact_secrets(str(exc.msg))) from exc
+                    if "infinite loop" in msg_low or "redirect" in msg_low:
+                        raise HttpError("Too many HTTP redirects.", status_code=exc.code) from exc
+                raw_err = b""
+                err_headers = dict(exc.headers.items()) if exc.headers else {}
+                try:
+                    raw_err = exc.read(min(byte_cap, 262144))
+                    enc_err = {k.lower(): v for k, v in err_headers.items()}.get("content-encoding", "").lower()
+                    if enc_err == "gzip" and raw_err:
+                        raw_err = _bounded_gzip_decompress(raw_err, min(byte_cap, 262144))
+                except Exception:
+                    pass
+                return HttpResponse(
+                    status_code=exc.code,
+                    content=raw_err,
+                    headers=err_headers,
+                    url=full_url,
+                )
+            finally:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
         except (URLError, TimeoutError, socket.timeout, OSError) as exc:
             reason = getattr(exc, "reason", None) or exc
             raise HttpConnectionError(redact_secrets(str(reason))) from exc

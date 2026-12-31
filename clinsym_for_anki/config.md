@@ -23,4 +23,5 @@ Opening **Tools → Add-ons → Config** launches the graphical **ClinSym Settin
 - `open_access_media_enabled`: Fetches Open-Access diagnostic images/ECGs/imaging with reusable pattern-level local caching.
 - `browser_toolbar_button`: Shows the quick **ClinSym** button in Anki's Browse window.
 - `browser_shortcut`: Keyboard shortcut in Anki's Browse window (default `"Ctrl+Shift+K"`, `Cmd+Shift+K` on macOS).
+- `single_key_shortcuts`: Enables single-key keyboard shortcuts (`1`-`5`, `Enter`, `N`, `P`) inside the ClinSym QBank window (default: `true`).
 - `active_doc_hashes`: List of active local RAG clinical document hashes managed from **Local Clinical Sources (RAG)**.

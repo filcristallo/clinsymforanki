@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import base64
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -25,8 +25,10 @@ import time
 from typing import Any
 from urllib.parse import urljoin
 
-from .http_client import HttpSession
+from .http_client import HttpConnectionError, HttpSession
 from .i18n import tr
+from .llm_client import LLMRequestCancelledError
+from .logging_utils import log_exception
 from .storage import (
     MEDIA_CACHE_DIR,
     atomic_write_bytes,
@@ -550,6 +552,9 @@ class OpenAccessMediaProvider:
         self._neg_mem_cache: dict[str, float] = {}
         self._session = HttpSession(default_headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
 
+    def close(self) -> None:
+        self._session.close()
+
     def _reset_transient_error(self) -> None:
         self._tls.transient_error = False
 
@@ -602,9 +607,20 @@ class OpenAccessMediaProvider:
         self.queries_dir.mkdir(parents=True, exist_ok=True)
 
     def get_cache_stats(self) -> dict[str, Any]:
-        img_cnt = sum(1 for p in self.images_dir.iterdir() if p.is_file()) if self.images_dir.is_dir() else 0
-        pat_cnt = sum(1 for p in self.queries_dir.glob("*.json") if p.is_file()) if self.queries_dir.is_dir() else 0
-        sz = get_directory_size_bytes(self.cache_dir)
+        with self._lock:
+            img_cnt = 0
+            pat_cnt = 0
+            try:
+                if self.images_dir.is_dir():
+                    img_cnt = sum(1 for p in self.images_dir.iterdir() if p.is_file())
+            except OSError:
+                img_cnt = 0
+            try:
+                if self.queries_dir.is_dir():
+                    pat_cnt = sum(1 for p in self.queries_dir.glob("*.json") if p.is_file())
+            except OSError:
+                pat_cnt = 0
+            sz = get_directory_size_bytes(self.cache_dir)
         return {
             "cached_images": img_cnt,
             "cached_patterns": pat_cnt,
@@ -672,8 +688,8 @@ class OpenAccessMediaProvider:
                                 qf.unlink(missing_ok=True)
                             except OSError:
                                 pass
-            except Exception:
-                pass
+            except Exception as exc:
+                log_exception("open_access_media._prune_lru_images", exc)
 
     def _cache_key(self, ns: str, text: str) -> str:
         norm = " ".join(str(text or "").lower().split())
@@ -741,12 +757,14 @@ class OpenAccessMediaProvider:
                     ),
                 )
                 self._prune_lru_images()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_exception("open_access_media._save_cached_pattern", exc)
 
-    def _download_image(self, image_url: str, timeout: float = 7.0) -> str | None:
+    def _download_image(self, image_url: str, timeout: float = 7.0, stop_event: Any = None) -> str | None:
         clean_url = str(image_url or "").strip()
         if not clean_url.startswith("https://"):
+            return None
+        if stop_event is not None and stop_event.is_set():
             return None
         url_hash = hashlib.sha256(clean_url.encode("utf-8")).hexdigest()[:24]
         with self._lock:
@@ -761,19 +779,23 @@ class OpenAccessMediaProvider:
                             pass
                         return str(existing)
         try:
-            resp = self._session.get(
-                clean_url,
-                timeout=timeout,
-                max_bytes=_MAX_MEDIA_URI_BYTES,
-                require_https=True,
-                allowed_hosts=MEDIA_ALLOWED_HOSTS,
-                headers={"User-Agent": USER_AGENT, "Accept": "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"},
-            )
+            get_kw: dict[str, Any] = {
+                "timeout": timeout,
+                "max_bytes": _MAX_MEDIA_URI_BYTES,
+                "require_https": True,
+                "allowed_hosts": MEDIA_ALLOWED_HOSTS,
+                "headers": {"User-Agent": USER_AGENT, "Accept": "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"},
+            }
+            if stop_event is not None:
+                get_kw["stop_event"] = stop_event
+            resp = self._session.get(clean_url, **get_kw)
             if resp.status_code != 200:
                 self._handle_http_error_status(resp, "openi" if "openi.nlm.nih.gov" in clean_url else "commons")
                 return None
             return self._save_image_bytes(clean_url, resp.content, min_bytes=1500)
-        except Exception:
+        except Exception as exc:
+            if not (isinstance(exc, HttpConnectionError) and stop_event is not None and stop_event.is_set()):
+                log_exception("open_access_media._download_image", exc)
             self._mark_transient_error()
             return None
 
@@ -822,7 +844,13 @@ class OpenAccessMediaProvider:
             )
         return results
 
-    def _fetch_commons_by_titles(self, titles: list[str], leads: set[str] | None = None, timeout: float = 5.5) -> list[dict[str, Any]]:
+    def _fetch_commons_by_titles(
+        self,
+        titles: list[str],
+        leads: set[str] | None = None,
+        timeout: float = 5.5,
+        stop_event: Any = None,
+    ) -> list[dict[str, Any]]:
         clean = []
         for t in titles:
             s = str(t or "").strip()
@@ -830,57 +858,71 @@ class OpenAccessMediaProvider:
                 s = s if s.startswith("File:") else f"File:{s}"
                 if s not in clean:
                     clean.append(s)
-        if not clean:
+        if not clean or (stop_event is not None and stop_event.is_set()):
             return []
         with self._lock:
             if time.time() < self._commons_cooldown_until:
                 self._mark_transient_error()
                 return []
         try:
-            r = self._session.get(
-                COMMONS_API_URL,
-                params={
+            get_kw: dict[str, Any] = {
+                "params": {
                     "action": "query", "format": "json", "formatversion": "2",
                     "titles": "|".join(clean[:14]), "prop": "imageinfo",
                     "iiprop": "url|size|mime|mediatype|extmetadata", "iiurlwidth": "860",
                 },
-                timeout=timeout,
-                require_https=True,
-                allowed_hosts=MEDIA_ALLOWED_HOSTS,
-            )
+                "timeout": timeout,
+                "require_https": True,
+                "allowed_hosts": MEDIA_ALLOWED_HOSTS,
+            }
+            if stop_event is not None:
+                get_kw["stop_event"] = stop_event
+            r = self._session.get(COMMONS_API_URL, **get_kw)
             if r.status_code != 200:
                 self._handle_http_error_status(r, "commons")
                 return []
             return self._parse_commons_pages((r.json().get("query") or {}).get("pages") or [], leads=leads)
-        except Exception:
+        except Exception as exc:
+            if not (isinstance(exc, HttpConnectionError) and stop_event is not None and stop_event.is_set()):
+                log_exception("open_access_media._fetch_commons_by_titles", exc)
             self._mark_transient_error()
             return []
 
-    def _search_wikipedia_images(self, wiki_title: str, modality: str = "", timeout: float = 5.0) -> list[dict[str, Any]]:
+    def _search_wikipedia_images(
+        self,
+        wiki_title: str,
+        modality: str = "",
+        timeout: float = 5.0,
+        stop_event: Any = None,
+    ) -> list[dict[str, Any]]:
         clean_t = " ".join(str(wiki_title or "").split()).strip()
-        if not clean_t:
+        if not clean_t or (stop_event is not None and stop_event.is_set()):
             return []
         with self._lock:
             if time.time() < self._commons_cooldown_until:
                 self._mark_transient_error()
                 return []
         try:
-            r = self._session.get(
-                ENWIKI_API_URL,
-                params={
+            get_kw: dict[str, Any] = {
+                "params": {
                     "action": "query", "format": "json", "formatversion": "2",
                     "titles": clean_t, "redirects": "1",
                     "prop": "pageimages|images", "piprop": "name", "imlimit": "80",
                 },
-                timeout=timeout,
-                require_https=True,
-                allowed_hosts=MEDIA_ALLOWED_HOSTS,
-            )
+                "timeout": timeout,
+                "require_https": True,
+                "allowed_hosts": MEDIA_ALLOWED_HOSTS,
+            }
+            if stop_event is not None:
+                get_kw["stop_event"] = stop_event
+            r = self._session.get(ENWIKI_API_URL, **get_kw)
             if r.status_code != 200:
                 self._handle_http_error_status(r, "wiki")
                 return []
             pages = [pg for pg in ((r.json().get("query") or {}).get("pages") or []) if not pg.get("missing")]
-        except Exception:
+        except Exception as exc:
+            if not (isinstance(exc, HttpConnectionError) and stop_event is not None and stop_event.is_set()):
+                log_exception("open_access_media._search_wikipedia_images", exc)
             self._mark_transient_error()
             return []
 
@@ -899,28 +941,36 @@ class OpenAccessMediaProvider:
                 if tl.endswith((".jpg", ".jpeg", ".png", ".webp")) and not any(b in tl for b in ("commons-logo", "wiki", "symbol", "ambox")) and not _REJECT_VISUAL_RE.search(t):
                     if t not in files:
                         files.append(t)
-        return self._fetch_commons_by_titles(files[:14], leads=leads, timeout=timeout)
+        return self._fetch_commons_by_titles(files[:14], leads=leads, timeout=timeout, stop_event=stop_event)
 
-    def _search_commons(self, query: str, limit: int = 8, timeout: float = 5.0) -> list[dict[str, Any]]:
-        if not query.strip():
+    def _search_commons(
+        self,
+        query: str,
+        limit: int = 8,
+        timeout: float = 5.0,
+        stop_event: Any = None,
+    ) -> list[dict[str, Any]]:
+        if not query.strip() or (stop_event is not None and stop_event.is_set()):
             return []
         with self._lock:
             if time.time() < self._commons_cooldown_until:
                 self._mark_transient_error()
                 return []
         try:
-            r = self._session.get(
-                COMMONS_API_URL,
-                params={
+            get_kw: dict[str, Any] = {
+                "params": {
                     "action": "query", "format": "json", "formatversion": "2",
                     "generator": "search", "gsrnamespace": "6", "gsrsearch": query.strip(),
                     "gsrlimit": str(limit), "prop": "imageinfo",
                     "iiprop": "url|size|mime|mediatype|extmetadata", "iiurlwidth": "860",
                 },
-                timeout=timeout,
-                require_https=True,
-                allowed_hosts=MEDIA_ALLOWED_HOSTS,
-            )
+                "timeout": timeout,
+                "require_https": True,
+                "allowed_hosts": MEDIA_ALLOWED_HOSTS,
+            }
+            if stop_event is not None:
+                get_kw["stop_event"] = stop_event
+            r = self._session.get(COMMONS_API_URL, **get_kw)
             if r.status_code != 200:
                 self._handle_http_error_status(r, "commons")
                 return []
@@ -931,12 +981,21 @@ class OpenAccessMediaProvider:
                 self._mark_transient_error()
                 return []
             return self._parse_commons_pages((payload.get("query") or {}).get("pages") or [])
-        except Exception:
+        except Exception as exc:
+            if not (isinstance(exc, HttpConnectionError) and stop_event is not None and stop_event.is_set()):
+                log_exception("open_access_media._search_commons", exc)
             self._mark_transient_error()
             return []
 
-    def _search_openi(self, query: str, modality: str = "", limit: int = 5, timeout: float = 4.5) -> list[dict[str, Any]]:
-        if not query.strip():
+    def _search_openi(
+        self,
+        query: str,
+        modality: str = "",
+        limit: int = 5,
+        timeout: float = 4.5,
+        stop_event: Any = None,
+    ) -> list[dict[str, Any]]:
+        if not query.strip() or (stop_event is not None and stop_event.is_set()):
             return []
         with self._lock:
             if time.time() < self._openi_cooldown_until:
@@ -947,18 +1006,22 @@ class OpenAccessMediaProvider:
         if modality in it_map:
             params["it"] = it_map[modality]
         try:
-            r = self._session.get(
-                OPENI_API_URL,
-                params=params,
-                timeout=timeout,
-                require_https=True,
-                allowed_hosts=MEDIA_ALLOWED_HOSTS,
-            )
+            get_kw: dict[str, Any] = {
+                "params": params,
+                "timeout": timeout,
+                "require_https": True,
+                "allowed_hosts": MEDIA_ALLOWED_HOSTS,
+            }
+            if stop_event is not None:
+                get_kw["stop_event"] = stop_event
+            r = self._session.get(OPENI_API_URL, **get_kw)
             if r.status_code != 200:
                 self._handle_http_error_status(r, "openi")
                 return []
             items = r.json().get("list") or []
-        except Exception:
+        except Exception as exc:
+            if not (isinstance(exc, HttpConnectionError) and stop_event is not None and stop_event.is_set()):
+                log_exception("open_access_media._search_openi", exc)
             self._mark_transient_error()
             return []
 
@@ -1041,20 +1104,29 @@ class OpenAccessMediaProvider:
             score += 8.0
         return score
 
-    def _download_image_bytes_for_vision(self, url: str, timeout: float = 5.0) -> tuple[str, bytes, str] | None:
+    def _download_image_bytes_for_vision(
+        self,
+        url: str,
+        timeout: float = 5.0,
+        stop_event: Any = None,
+    ) -> tuple[str, bytes, str] | None:
         """Fetch image bytes in-memory for Vision reranking (does not pollute 80-image disk LRU with rejected spoilers)."""
         clean_url = str(url or "").strip()
         if not clean_url.startswith("https://"):
             return None
+        if stop_event is not None and stop_event.is_set():
+            return None
         try:
-            resp = self._session.get(
-                clean_url,
-                timeout=max(1.0, float(timeout)),
-                max_bytes=1_500_000,
-                require_https=True,
-                allowed_hosts=MEDIA_ALLOWED_HOSTS,
-                headers={"User-Agent": USER_AGENT, "Accept": "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"},
-            )
+            get_kw: dict[str, Any] = {
+                "timeout": max(1.0, float(timeout)),
+                "max_bytes": 1_500_000,
+                "require_https": True,
+                "allowed_hosts": MEDIA_ALLOWED_HOSTS,
+                "headers": {"User-Agent": USER_AGENT, "Accept": "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"},
+            }
+            if stop_event is not None:
+                get_kw["stop_event"] = stop_event
+            resp = self._session.get(clean_url, **get_kw)
             if resp.status_code != 200:
                 self._handle_http_error_status(resp, "openi" if "openi.nlm.nih.gov" in clean_url else "commons")
                 return None
@@ -1070,7 +1142,9 @@ class OpenAccessMediaProvider:
             else:
                 return None
             return mime, data, ""
-        except Exception:
+        except Exception as exc:
+            if not (isinstance(exc, HttpConnectionError) and stop_event is not None and stop_event.is_set()):
+                log_exception("open_access_media._download_image_bytes_for_vision", exc)
             return None
         finally:
             self._session.close_current_thread_session()
@@ -1130,21 +1204,34 @@ class OpenAccessMediaProvider:
                 pool_urls.add(u)
 
         dl_timeout = 4.0 if deadline is None else min(4.0, max(1.2, (deadline - time.monotonic()) * 0.35))
+        dl_deadline = time.monotonic() + dl_timeout + 0.5
+        if deadline is not None:
+            dl_deadline = min(dl_deadline, deadline)
         downloaded: list[tuple[int, float, dict[str, Any], str, bytes]] = []
-        with ThreadPoolExecutor(max_workers=min(4, len(pool))) as ex:
+        ex = ThreadPoolExecutor(max_workers=min(4, len(pool)))
+        try:
             futs = {
-                ex.submit(self._download_image_bytes_for_vision, str(cand.get("image_url") or ""), dl_timeout): (idx, sc, cand)
+                ex.submit(self._download_image_bytes_for_vision, str(cand.get("image_url") or ""), dl_timeout, stop_event): (idx, sc, cand)
                 for idx, (sc, cand) in enumerate(pool)
             }
-            for fut in as_completed(futs):
-                idx, sc, cand = futs[fut]
-                try:
-                    res_dl = fut.result()
-                except Exception:
-                    res_dl = None
-                if res_dl is not None:
-                    mime, raw_b, _lp = res_dl
-                    downloaded.append((idx, sc, cand, mime, raw_b))
+            pending = set(futs.keys())
+            while pending:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                if time.monotonic() > dl_deadline:
+                    break
+                done, pending = futures_wait(pending, timeout=0.15)
+                for fut in done:
+                    idx, sc, cand = futs[fut]
+                    try:
+                        res_dl = fut.result()
+                    except Exception:
+                        res_dl = None
+                    if res_dl is not None:
+                        mime, raw_b, _lp = res_dl
+                        downloaded.append((idx, sc, cand, mime, raw_b))
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
 
         if not downloaded or (stop_event is not None and stop_event.is_set()):
             return False, [], set()
@@ -1206,16 +1293,21 @@ class OpenAccessMediaProvider:
             "Candidates:\n" + "\n".join(cand_meta_lines)
         )
         try:
+            vision_kw: dict[str, Any] = {
+                "model": vision_model,
+                "system_prompt": sys_p,
+                "user_prompt": usr_p,
+                "images": vision_images,
+                "response_schema": schema,
+                "temperature": 0.0,
+                "timeout": vision_timeout,
+            }
+            if stop_event is not None:
+                vision_kw["stop_event"] = stop_event
             try:
-                res = llm_client.chat_vision_json(
-                    model=vision_model,
-                    system_prompt=sys_p,
-                    user_prompt=usr_p,
-                    images=vision_images,
-                    response_schema=schema,
-                    temperature=0.0,
-                    timeout=vision_timeout,
-                )
+                res = llm_client.chat_vision_json(**vision_kw)
+            except LLMRequestCancelledError:
+                raise
             except Exception as first_exc:
                 can_retry_404 = (
                     "404" in str(first_exc)
@@ -1227,15 +1319,10 @@ class OpenAccessMediaProvider:
                 if not can_retry_404:
                     raise
                 rem_t = 12 if deadline is None else max(3, min(12, int(deadline - time.monotonic() - 1.0)))
-                res = llm_client.chat_vision_json(
-                    model=llm_model,
-                    system_prompt=sys_p,
-                    user_prompt=usr_p,
-                    images=vision_images,
-                    response_schema=schema,
-                    temperature=0.0,
-                    timeout=rem_t,
-                )
+                retry_kw = dict(vision_kw)
+                retry_kw["model"] = llm_model
+                retry_kw["timeout"] = rem_t
+                res = llm_client.chat_vision_json(**retry_kw)
             if not isinstance(res, dict) or "selected" not in res or not isinstance(res["selected"], list):
                 return False, [], set()
             picked: list[tuple[float, dict[str, Any], str]] = []
@@ -1274,7 +1361,10 @@ class OpenAccessMediaProvider:
             approved_urls = {str(p[1].get("image_url") or "") for p in picked}
             rejected_urls = inspected_urls - approved_urls
             return True, picked, rejected_urls
-        except Exception:
+        except LLMRequestCancelledError:
+            raise
+        except Exception as exc:
+            log_exception("open_access_media._vision_rerank_candidates", exc)
             return False, [], set()
 
     def _select_candidates_for_exam(
@@ -1408,11 +1498,11 @@ class OpenAccessMediaProvider:
 
         cands: list[dict[str, Any]] = []
         if wiki_hint and not _timed_out():
-            cands.extend(self._search_wikipedia_images(wiki_hint, modality=modality, timeout=_rem(5.0)))
+            cands.extend(self._search_wikipedia_images(wiki_hint, modality=modality, timeout=_rem(5.0), stop_event=stop_event))
         if not _timed_out() and (not any(self.score_candidate(c, req, forb, modality) > 0 for c in cands) or wants_multi):
-            cands.extend(self._search_commons(q_main, limit=8, timeout=_rem(5.0)))
+            cands.extend(self._search_commons(q_main, limit=8, timeout=_rem(5.0), stop_event=stop_event))
         if not _timed_out() and (not any(self.score_candidate(c, req, forb, modality) > 0 for c in cands) or wants_multi):
-            cands.extend(self._search_openi(q_main, modality=modality, limit=6, timeout=_rem(4.5)))
+            cands.extend(self._search_openi(q_main, modality=modality, limit=6, timeout=_rem(4.5), stop_event=stop_event))
 
         # Targeted missing-view follow-up search across xray, ct, and mri when multi-view is requested
         if wants_multi and modality in ("xray", "ct", "mri") and desired_views and not _timed_out():
@@ -1426,9 +1516,9 @@ class OpenAccessMediaProvider:
                     break
                 if dv and dv not in present_tags:
                     kw_q = "PA" if dv == "frontal" else dv
-                    cands.extend(self._search_commons(f"{q_main} {kw_q}", limit=5, timeout=_rem(4.5)))
+                    cands.extend(self._search_commons(f"{q_main} {kw_q}", limit=5, timeout=_rem(4.5), stop_event=stop_event))
                     if not _timed_out():
-                        cands.extend(self._search_openi(f"{q_main} {kw_q}", modality=modality, limit=4, timeout=_rem(4.0)))
+                        cands.extend(self._search_openi(f"{q_main} {kw_q}", modality=modality, limit=4, timeout=_rem(4.0), stop_event=stop_event))
 
         if _timed_out():
             return []
@@ -1479,7 +1569,7 @@ class OpenAccessMediaProvider:
             if cand_u in prefetched_bytes:
                 lp = self._save_image_bytes(cand_u, prefetched_bytes[cand_u], min_bytes=500)
             else:
-                lp = self._download_image(cand_u, timeout=_rem(6.0))
+                lp = self._download_image(cand_u, timeout=_rem(6.0), stop_event=stop_event)
             chosen_sc, chosen_cand = sc, cand
             substituted = False
             # Fallback to next scored candidate ONLY when Vision reranking did not filter candidates
@@ -1496,7 +1586,7 @@ class OpenAccessMediaProvider:
                     if out and not _is_complementary_pair(str(out[0].get("view_tag") or ""), alt_vt, modality):
                         continue
                     tried_urls.add(alt_u)
-                    lp = self._download_image(alt_u, timeout=_rem(5.0))
+                    lp = self._download_image(alt_u, timeout=_rem(5.0), stop_event=stop_event)
                     if lp:
                         chosen_sc, chosen_cand = alt_sc, alt_c
                         substituted = True

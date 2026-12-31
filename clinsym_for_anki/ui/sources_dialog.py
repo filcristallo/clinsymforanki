@@ -33,6 +33,7 @@ from aqt.utils import askUser, showInfo, showWarning, tooltip  # type: ignore
 from ..core.document_parser import MAX_DOCUMENT_BYTES, ParsingCancelledError
 from ..core.i18n import is_singular, normalize_lang, tr
 from ..core.llm_client import LLMClient, LLMRequestCancelledError
+from ..core.logging_utils import log_exception
 from ..core.rag_engine import LocalRAGEngine
 from ..core.storage import load_settings, update_settings
 from . import SERVICES, get_services
@@ -65,19 +66,46 @@ class _IndexWorker(QThread):
         self.settings = dict(settings)
         self.lang = normalize_lang(lang)
         self._stop_event = threading.Event()
+        self._llm_lock = threading.Lock()
+        self._llm: LLMClient | None = None
         self.indexed_hashes: list[str] = []
+
+    def _attach_llm(self, probe: LLMClient) -> bool:
+        with self._llm_lock:
+            if self._stop_event.is_set():
+                close_now = True
+            else:
+                self._llm = probe
+                close_now = False
+        if close_now:
+            try:
+                probe.close()
+            except Exception:
+                pass
+            return False
+        return True
 
     def request_stop(self) -> None:
         self._stop_event.set()
+        with self._llm_lock:
+            llm_ref = self._llm
+        if llm_ref is not None:
+            try:
+                llm_ref.close()
+            except Exception:
+                pass
 
     def run(self) -> None:
         probe: LLMClient | None = None
         try:
             probe = LLMClient()
+            if not self._attach_llm(probe):
+                probe = None
+                return
             probe.configure_from_settings(self.settings)
             if self._stop_event.is_set():
                 return
-            st = probe.check_status(timeout=2.5)
+            st = probe.check_status(timeout=2.5, stop_event=self._stop_event)
             if self._stop_event.is_set():
                 return
             embed_model = str(st.get("embed_model_name") or "bm25_only") if st.get("has_semantic_embed") else "bm25_only"
@@ -128,6 +156,8 @@ class _IndexWorker(QThread):
             if not self._stop_event.is_set():
                 self.failed.emit(str(exc))
         finally:
+            with self._llm_lock:
+                self._llm = None
             if probe is not None:
                 try:
                     probe.close()
@@ -232,7 +262,6 @@ class SourcesDialog(QDialog):
         self.btn_upload.setProperty("primary", "true")
         self.btn_upload.setMinimumHeight(self._ctrl_h)
         self.btn_upload.clicked.connect(self._on_upload)
-        top_bar.addWidget(self.btn_upload)
 
         self.btn_all = QPushButton(qt_text(tr(self.lang, it="Attiva tutti", en="Enable all", es="Activar todos", fr="Tout activer", de="Alle aktivieren")))
         self.btn_all.setMinimumHeight(self._ctrl_h)
@@ -249,6 +278,7 @@ class SourcesDialog(QDialog):
             toggle_bar.addWidget(self.btn_none)
             root.addLayout(toggle_bar)
         else:
+            top_bar.addWidget(self.btn_upload)
             top_bar.addStretch(1)
             top_bar.addWidget(self.btn_all)
             top_bar.addWidget(self.btn_none)
@@ -467,13 +497,35 @@ class SourcesDialog(QDialog):
             self.list_docs.addItem(item)
             self.list_docs.setItemWidget(item, row_w)
 
+    def _safe_update_settings(self, patch: dict[str, Any], context: str) -> bool:
+        try:
+            self.settings = update_settings(patch)
+            return True
+        except OSError as exc:
+            log_exception(context, exc)
+            showWarning(
+                tr(
+                    self.lang,
+                    it=f"Impossibile salvare le impostazioni su disco:\n{exc}",
+                    en=f"Unable to save settings to disk:\n{exc}",
+                    es=f"No se pudieron guardar los ajustes en el disco:\n{exc}",
+                    fr=f"Impossible d'enregistrer les paramètres sur le disque :\n{exc}",
+                    de=f"Einstellungen konnten nicht auf der Festplatte gespeichert werden:\n{exc}",
+                ),
+                title="ClinSym",
+                parent=self,
+            )
+            return False
+
     def _on_doc_toggled(self, doc_hash: str, active: bool) -> None:
         cur = list(self.settings.get("active_doc_hashes") or [])
         if active and doc_hash not in cur:
             cur.append(doc_hash)
         elif not active and doc_hash in cur:
             cur = [h for h in cur if h != doc_hash]
-        self.settings = update_settings({"active_doc_hashes": cur})
+        if not self._safe_update_settings({"active_doc_hashes": cur}, "sources_dialog._on_doc_toggled"):
+            self._reload_list()
+            return
         SERVICES.notify_settings_changed(ai_changed=False)
 
     def _toggle_all(self, enable: bool) -> None:
@@ -483,7 +535,9 @@ class SourcesDialog(QDialog):
         assert svc.rag
         docs = svc.rag.list_cached_documents()
         new_active = [str(d["doc_hash"]) for d in docs] if enable else []
-        self.settings = update_settings({"active_doc_hashes": new_active})
+        if not self._safe_update_settings({"active_doc_hashes": new_active}, "sources_dialog._toggle_all"):
+            self._reload_list()
+            return
         SERVICES.notify_settings_changed(ai_changed=False)
         self._reload_list()
 
@@ -524,8 +578,8 @@ class SourcesDialog(QDialog):
         assert svc.rag
         svc.rag.delete_cached_document(doc_hash)
         cur = [h for h in (self.settings.get("active_doc_hashes") or []) if h != doc_hash]
-        self.settings = update_settings({"active_doc_hashes": cur})
-        SERVICES.notify_settings_changed(ai_changed=False)
+        if self._safe_update_settings({"active_doc_hashes": cur}, "sources_dialog._delete_doc"):
+            SERVICES.notify_settings_changed(ai_changed=False)
         self._reload_list()
         tooltip(
             tr(
@@ -602,9 +656,10 @@ class SourcesDialog(QDialog):
         for h in new_hashes:
             if h not in cur:
                 cur.append(h)
-        self.settings = update_settings({"active_doc_hashes": cur})
+        saved_ok = self._safe_update_settings({"active_doc_hashes": cur}, "sources_dialog._on_index_done")
         self._reload_list()
-        SERVICES.notify_settings_changed(ai_changed=False)
+        if saved_ok:
+            SERVICES.notify_settings_changed(ai_changed=False)
         n = len(new_hashes)
         msg = (
             tr(
@@ -641,8 +696,10 @@ class SourcesDialog(QDialog):
                     cur.append(h)
                     changed = True
             if changed:
-                self.settings = update_settings({"active_doc_hashes": cur})
-            SERVICES.notify_settings_changed(ai_changed=False)
+                if self._safe_update_settings({"active_doc_hashes": cur}, "sources_dialog._on_index_err"):
+                    SERVICES.notify_settings_changed(ai_changed=False)
+            else:
+                SERVICES.notify_settings_changed(ai_changed=False)
         self._reload_list()
         showWarning(
             tr(

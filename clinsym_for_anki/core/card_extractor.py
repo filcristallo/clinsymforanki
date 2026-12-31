@@ -14,6 +14,8 @@ import random
 import re
 from typing import Any
 
+from .logging_utils import log_exception
+
 
 CLOZE_RE = re.compile(r"\{\{c(\d+)::((?:[^{}:]|:(?!:)|\{[^{}]*\})*?)(?:::((?:[^{}]|\{[^{}]*\})*?))?\}\}", re.DOTALL)
 SOUND_RE = re.compile(r"\[sound:[^\]]+\]", re.IGNORECASE)
@@ -380,7 +382,8 @@ def extract_cards_from_anki_collection(
             )
             extracted.append(item)
             by_nid[nid] = item
-        except Exception:
+        except Exception as exc:
+            log_exception("card_extractor.extract_cards_from_anki", exc)
             continue
 
     return extracted

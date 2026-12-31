@@ -1076,6 +1076,7 @@ class LocalRAGEngine:
         k1: float = 1.5,
         b: float = 0.75,
         token_cache: dict[str, tuple[Counter[str], int]] | None = None,
+        cache_lock: threading.RLock | None = None,
     ) -> tuple[list[float], list[float], list[int], int]:
         """Return (normalized_scores, raw_scores, matched_unique_counts, unique_query_len)."""
         unique_q = _select_query_tokens(query)
@@ -1087,14 +1088,26 @@ class LocalRAGEngine:
         df_counter: Counter[str] = Counter()
         total_dl = 0
         for ch in chunks:
-            entry = token_cache.get(ch.chunk_id) if token_cache is not None else None
+            entry = None
+            if token_cache is not None:
+                if cache_lock is not None:
+                    with cache_lock:
+                        entry = token_cache.get(ch.chunk_id)
+                else:
+                    entry = token_cache.get(ch.chunk_id)
             if entry is None:
                 toks = _tokenize_medical(f"{ch.chapter_hint} {ch.chapter_hint} {ch.text}")
                 entry = (Counter(toks), len(toks))
                 if token_cache is not None:
-                    if len(token_cache) >= 20000:
-                        token_cache.clear()
-                    token_cache[ch.chunk_id] = entry
+                    if cache_lock is not None:
+                        with cache_lock:
+                            if len(token_cache) >= 20000:
+                                token_cache.clear()
+                            token_cache[ch.chunk_id] = entry
+                    else:
+                        if len(token_cache) >= 20000:
+                            token_cache.clear()
+                        token_cache[ch.chunk_id] = entry
             doc_entries.append(entry)
             tf, dl = entry
             total_dl += dl
@@ -1143,14 +1156,16 @@ class LocalRAGEngine:
         loaded_docs: list[tuple[str, list[DocumentChunk]]] = []
         active_fam = self._embed_family(embed_model)
         expected_dim: int | None = None
-        start_reset_gen = self._fts_reset_gen
+        with self._lock:
+            start_reset_gen = self._fts_reset_gen
 
         for h in dict.fromkeys(doc_hashes):
             if not self.is_cached(h):
                 continue
             try:
                 meta, chunks, vecs = self.load_document_from_cache(h)
-            except Exception:
+            except Exception as exc:
+                log_exception("rag_engine.retrieve_matching_chunks.load_doc", exc)
                 continue
             clean_h = str(meta.get("doc_hash") or h)
             valid_hashes.append(clean_h)
@@ -1175,7 +1190,9 @@ class LocalRAGEngine:
                 chunk_vecs.append(vecs[idx_c] if has_matching_vecs else None)
                 chunk_idx_by_id[ch.chunk_id] = pos
 
-        if self._fts_reset_gen != start_reset_gen:
+        with self._lock:
+            fts_reset_changed = self._fts_reset_gen != start_reset_gen
+        if fts_reset_changed:
             for prev_h, prev_chunks in loaded_docs:
                 self._fts_ensure_doc_indexed(prev_h, prev_chunks)
 
@@ -1197,7 +1214,7 @@ class LocalRAGEngine:
                     lex_strength[c_idx] = strength
         else:
             bm25_norm, bm25_raw, _matched_cnt, _n = self._compute_bm25_details(
-                query, all_chunks, token_cache=self._bm25_token_cache
+                query, all_chunks, token_cache=self._bm25_token_cache, cache_lock=self._lock
             )
             lex_sorted = [i for i in sorted(range(len(all_chunks)), key=lambda k: bm25_raw[k], reverse=True) if bm25_raw[i] > 0.0]
             for r_pos, c_idx in enumerate(lex_sorted, start=1):

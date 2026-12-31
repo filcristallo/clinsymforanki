@@ -505,7 +505,8 @@ def refresh_browser_buttons() -> None:
     dark = is_dark_mode(settings)
     ui_lang = normalize_lang(settings.get("ui_language", "it"))
     show_btn = bool(settings.get("browser_toolbar_button", True))
-    shortcut_disp = _format_native_shortcut(str(settings.get("browser_shortcut") or "Ctrl+Shift+K"))
+    shortcut_str = str(settings.get("browser_shortcut") or "Ctrl+Shift+K").strip()
+    shortcut_disp = _format_native_shortcut(shortcut_str or "Ctrl+Shift+K")
     tip = tr(
         ui_lang,
         it=f"Avvia ClinSym sulle flashcard selezionate per generare quesiti clinici interattivi ({shortcut_disp})",
@@ -535,6 +536,7 @@ def refresh_browser_buttons() -> None:
             try:
                 a_sess, a_quick, a_hist, a_src, a_cfg = acts
                 a_sess.setText(qt_text(tr(ui_lang, it="Avvia ClinSym sulle carte selezionate...", en="Launch ClinSym on selected cards...", es="Iniciar ClinSym con las tarjetas seleccionadas...", fr="Lancer ClinSym sur les cartes sélectionnées...", de="ClinSym für ausgewählte Karten starten...")))
+                a_sess.setShortcut(QKeySequence(shortcut_str) if shortcut_str else QKeySequence())
                 a_quick.setText(qt_text(tr(ui_lang, it="Genera subito un quesito ClinSym", en="Generate a ClinSym question now", es="Generar una pregunta ClinSym ahora", fr="Générer une question ClinSym maintenant", de="Jetzt eine ClinSym-Frage erstellen")))
                 a_hist.setText(qt_text(tr(ui_lang, it="Sessioni e storico ClinSym...", en="ClinSym Sessions & History...", es="Sesiones e historial de ClinSym...", fr="Sessions et historique ClinSym...", de="ClinSym-Sitzungen & Verlauf...")))
                 a_src.setText(qt_text(tr(ui_lang, it="Fonti Cliniche Locali (RAG)...", en="Local Clinical Documents (RAG)...", es="Documentos clínicos locales (RAG)...", fr="Documents cliniques locaux (RAG)...", de="Lokale klinische Dokumente (RAG)...")))

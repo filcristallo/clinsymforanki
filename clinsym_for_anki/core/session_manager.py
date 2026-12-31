@@ -17,6 +17,7 @@ import uuid
 
 from .card_extractor import ExtractedCard, filter_extracted_cards, is_card_suspended, pick_next_card_seed
 from .i18n import DEFAULT_LANGUAGE, is_singular, normalize_lang, normalize_question_lang, tr
+from .logging_utils import log_exception
 from .storage import (
     delete_session_snapshot,
     load_session_snapshot,
@@ -537,6 +538,7 @@ class QBankSession:
         out: dict[str, Any] = {
             "session_id": self.session_id,
             "title": self.title,
+            "ui_language": self.ui_language,
             "quiz_params": self.quiz_params,
             "used_nids": self.used_nids,
             "source_cards_count": len(self.pool_cards),
@@ -568,7 +570,8 @@ class QBankSession:
             )
             if self.pool_cards:
                 self._pool_persisted_id = self.session_id
-        except OSError:
+        except OSError as exc:
+            log_exception("session_manager.QBankSession.save", exc)
             if raise_on_io_error:
                 raise
 
@@ -712,6 +715,7 @@ class QBankSession:
                 created_at=created_at,
                 current_index=cur_idx,
                 completed=bool(raw.get("completed", False)),
+                ui_language=normalize_lang(raw.get("ui_language") or DEFAULT_LANGUAGE),
             )
             if pool_cards and session_pool_exists(loaded.session_id):
                 loaded._pool_persisted_id = loaded.session_id

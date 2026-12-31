@@ -29,7 +29,7 @@ from aqt.qt import (  # type: ignore
     QWidget,
     pyqtSignal,
 )
-from aqt.utils import askUser, openLink, tooltip  # type: ignore
+from aqt.utils import askUser, openLink, showWarning, tooltip  # type: ignore
 
 from ..core.clinical_guidelines import (
     GUIDELINE_PROFILES,
@@ -38,7 +38,7 @@ from ..core.clinical_guidelines import (
     get_guideline_profile_label,
 )
 from ..core.i18n import SUPPORTED_LANGUAGES, is_singular, normalize_lang, normalize_question_lang, tr
-from ..core.llm_client import LLMClient, THINKING_LEVELS, format_model_display_name
+from ..core.llm_client import LLMClient, LLMRequestCancelledError, THINKING_LEVELS, format_model_display_name
 from ..core.logging_utils import log_exception
 from ..core.storage import (
     MAX_STORED_SESSIONS,
@@ -91,9 +91,33 @@ class _VerifyWorker(QThread):
         self.req_id = int(req_id)
         self.draft_settings = dict(draft_settings)
         self._stop_event = threading.Event()
+        self._llm_lock = threading.Lock()
+        self._llm: LLMClient | None = None
+
+    def _attach_llm(self, probe: LLMClient) -> bool:
+        with self._llm_lock:
+            if self._stop_event.is_set():
+                close_now = True
+            else:
+                self._llm = probe
+                close_now = False
+        if close_now:
+            try:
+                probe.close()
+            except Exception:
+                pass
+            return False
+        return True
 
     def request_stop(self) -> None:
         self._stop_event.set()
+        with self._llm_lock:
+            llm_ref = self._llm
+        if llm_ref is not None:
+            try:
+                llm_ref.close()
+            except Exception:
+                pass
 
     def run(self) -> None:
         probe: LLMClient | None = None
@@ -101,8 +125,11 @@ class _VerifyWorker(QThread):
             if self._stop_event.is_set():
                 return
             probe = LLMClient()
+            if not self._attach_llm(probe):
+                probe = None
+                return
             probe.configure_from_settings(self.draft_settings)
-            st = probe.check_status(timeout=4.0, force_refresh=True)
+            st = probe.check_status(timeout=4.0, force_refresh=True, stop_event=self._stop_event)
             if self._stop_event.is_set():
                 return
             thinking_map: dict[str, bool] = {}
@@ -114,6 +141,8 @@ class _VerifyWorker(QThread):
             st["thinking_support"] = thinking_map
             if not self._stop_event.is_set():
                 self.done.emit(self.req_id, st)
+        except LLMRequestCancelledError:
+            return
         except Exception as exc:
             if not self._stop_event.is_set():
                 self.done.emit(
@@ -130,6 +159,8 @@ class _VerifyWorker(QThread):
                     },
                 )
         finally:
+            with self._llm_lock:
+                self._llm = None
             if probe is not None:
                 try:
                     probe.close()
@@ -1074,6 +1105,12 @@ class SettingsDialog(QDialog):
             title="ClinSym",
         ):
             return
+        for win in list(SERVICES.open_windows):
+            try:
+                setattr(win, "_deleted_from_disk", True)
+                win.close()
+            except Exception:
+                continue
         clear_all_sessions()
         self._refresh_cache_labels()
         tooltip(
@@ -1275,32 +1312,52 @@ class SettingsDialog(QDialog):
     def _on_save(self) -> None:
         old_key = str(self.settings.get("gemini_api_key") or "").strip()
         old_model = str(self.settings.get("selected_model") or "").strip()
-        updated = dict(self.raw_settings)
-        updated["gemini_api_key"] = self.inp_gemini_key.text().strip()
+        patch: dict[str, Any] = {
+            "gemini_api_key": self.inp_gemini_key.text().strip(),
+            "thinking_mode": bool(self.chk_think.isChecked()),
+            "thinking_level": str(self.cmb_think_lvl.currentData() or "medium"),
+            "gemini_web_search_enabled": bool(self.chk_web_search.isChecked()),
+            "guideline_profile": str(self.cmb_gl_profile.currentData() or "auto"),
+            "guideline_conflict_mode": str(self.cmb_gl_conflict.currentData() or "local_priority"),
+            "ui_language": str(self.cmb_ui_lang.currentData() or "auto"),
+            "question_language": str(self.cmb_q_lang.currentData() or "auto"),
+            "theme_mode": str(self.cmb_theme.currentData() or "auto"),
+            "ui_scale": str(self.cmb_ui_scale.currentData() or "normal"),
+            "browser_toolbar_button": bool(self.chk_browser_btn.isChecked()),
+            "browser_shortcut": self.inp_shortcut.text().strip() or "Ctrl+Shift+K",
+            "open_access_media_enabled": bool(self.chk_media_def.isChecked()),
+            "single_key_shortcuts": bool(self.chk_single_key_shortcuts.isChecked()),
+            "default_card_filter": str(self.cmb_card_filter.currentData() or "all"),
+            "exclude_suspended": bool(self.chk_exclude_suspended.isChecked()),
+        }
         sel_m = str(self.cmb_model.currentData() or "").strip()
         if sel_m:
-            updated["selected_model"] = sel_m
-        updated["thinking_mode"] = bool(self.chk_think.isChecked())
-        updated["thinking_level"] = str(self.cmb_think_lvl.currentData() or "medium")
-        updated["gemini_web_search_enabled"] = bool(self.chk_web_search.isChecked())
-        updated["guideline_profile"] = str(self.cmb_gl_profile.currentData() or "auto")
-        updated["guideline_conflict_mode"] = str(self.cmb_gl_conflict.currentData() or "local_priority")
-        updated["ui_language"] = str(self.cmb_ui_lang.currentData() or "auto")
-        updated["question_language"] = str(self.cmb_q_lang.currentData() or "auto")
-        updated["theme_mode"] = str(self.cmb_theme.currentData() or "auto")
-        updated["ui_scale"] = str(self.cmb_ui_scale.currentData() or "normal")
-        updated["browser_toolbar_button"] = bool(self.chk_browser_btn.isChecked())
-        updated["browser_shortcut"] = self.inp_shortcut.text().strip() or "Ctrl+Shift+K"
-        updated["open_access_media_enabled"] = bool(self.chk_media_def.isChecked())
-        updated["single_key_shortcuts"] = bool(self.chk_single_key_shortcuts.isChecked())
-        updated["default_card_filter"] = str(self.cmb_card_filter.currentData() or "all")
-        updated["exclude_suspended"] = bool(self.chk_exclude_suspended.isChecked())
+            patch["selected_model"] = sel_m
 
+        new_model = str(patch.get("selected_model", self.raw_settings.get("selected_model") or "")).strip()
         ai_changed = (
-            updated["gemini_api_key"] != old_key
-            or str(updated.get("selected_model") or "").strip() != old_model
+            patch["gemini_api_key"] != old_key
+            or new_model != old_model
         )
-        saved = save_settings(updated)
+        try:
+            saved = update_settings(patch)
+        except OSError as exc:
+            log_exception("settings_dialog._on_save", exc)
+            showWarning(
+                tr(
+                    self.lang,
+                    it=f"Impossibile salvare le impostazioni su disco:\n{exc}",
+                    en=f"Unable to save settings to disk:\n{exc}",
+                    es=f"No se pudieron guardar los ajustes en el disco:\n{exc}",
+                    fr=f"Impossible d'enregistrer les paramètres sur le disque :\n{exc}",
+                    de=f"Einstellungen konnten nicht auf der Festplatte gespeichert werden:\n{exc}",
+                ),
+                title="ClinSym",
+                parent=self,
+            )
+            return
+        self.raw_settings = load_raw_settings()
+        self.settings = saved
         SERVICES.notify_settings_changed(ai_changed=ai_changed)
         tooltip(
             tr(

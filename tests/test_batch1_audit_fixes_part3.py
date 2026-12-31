@@ -233,7 +233,7 @@ if (!restoredFocusCalled) {
   process.exit(7);
 }
 """
-        proc = subprocess.run(["node", "-e", js_harness], capture_output=True, text=True, timeout=5.0)
+        proc = subprocess.run(["node", "-"], input=js_harness, capture_output=True, text=True, timeout=5.0)
         self.assertEqual(proc.returncode, 0, f"AUD-015 failed: {proc.stderr}")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js required")
@@ -484,7 +484,7 @@ if (!/class="center-state"[^>]*role="alert"/.test(appHtml)) {
   process.exit(19);
 }
 """
-        proc = subprocess.run(["node", "-e", js_harness], capture_output=True, text=True, timeout=5.0)
+        proc = subprocess.run(["node", "-"], input=js_harness, capture_output=True, text=True, timeout=5.0)
         self.assertEqual(proc.returncode, 0, f"AUD-016 failed: {proc.stderr}")
 
     def test_aud018_default_language_en_and_full_5_lang_localization(self):

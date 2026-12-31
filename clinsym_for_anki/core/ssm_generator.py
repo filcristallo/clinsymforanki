@@ -953,7 +953,8 @@ def generate_ssm_question_from_cards(
     gen_start = time.monotonic()
     total_budget_deadline = gen_start + 104.0  # Strictly below 115 s UI watchdog
 
-    def _run_rag_lookup(q_text: str) -> list[DocumentChunk]:
+    def _run_rag_lookup(q_text: str, eff_stop: threading.Event | None = None) -> list[DocumentChunk]:
+        use_stop = eff_stop if eff_stop is not None else stop_event
         try:
             emb_name = "gemini::gemini-embedding-001" if llm.has_gemini_key else "bm25_only"
             rag_kw: dict[str, Any] = {
@@ -963,18 +964,19 @@ def generate_ssm_question_from_cards(
                 "top_k": 3,
                 "strict_threshold": (source_mode == "hybrid"),
             }
-            if stop_event is not None:
-                rag_kw["stop_event"] = stop_event
+            if use_stop is not None:
+                rag_kw["stop_event"] = use_stop
             return rag_engine.retrieve_matching_chunks(**rag_kw)  # type: ignore[union-attr]
         except (GenerationCancelledError, LLMRequestCancelledError):
             raise
         except Exception:
             return []
 
-    def _run_web_task() -> tuple[dict[str, str], str, list[dict[str, str]]]:
+    def _run_web_task(eff_stop: threading.Event | None = None) -> tuple[dict[str, str], str, list[dict[str, str]]]:
+        use_stop = eff_stop if eff_stop is not None else stop_event
         try:
             return analyze_and_search_clinical_context(
-                llm, model, cards, guideline_profile, q_lang, 30, stop_event=stop_event
+                llm, model, cards, guideline_profile, q_lang, 30, stop_event=use_stop
             )
         finally:
             if hasattr(llm, "_session") and hasattr(llm._session, "close_current_thread_session"):
@@ -983,9 +985,9 @@ def generate_ssm_question_from_cards(
                 except Exception:
                     pass
 
-    def _run_rag_task(q_text: str) -> list[DocumentChunk]:
+    def _run_rag_task(q_text: str, eff_stop: threading.Event | None = None) -> list[DocumentChunk]:
         try:
-            return _run_rag_lookup(q_text)
+            return _run_rag_lookup(q_text, eff_stop=eff_stop)
         finally:
             if (
                 rag_engine is not None
@@ -1024,14 +1026,21 @@ def generate_ssm_question_from_cards(
             )
         )
         pool = ThreadPoolExecutor(max_workers=2)
+        ctx_stop = threading.Event()
         try:
-            f_web = pool.submit(_run_web_task)
-            f_rag = pool.submit(_run_rag_task, initial_rag_query)
+            if stop_event is not None and stop_event.is_set():
+                ctx_stop.set()
+            f_web = pool.submit(_run_web_task, ctx_stop)
+            f_rag = pool.submit(_run_rag_task, initial_rag_query, ctx_stop)
             pending_f = {f_web, f_rag}
             ctx_deadline = time.monotonic() + 34.0
             while pending_f and time.monotonic() < ctx_deadline:
-                _check_stop()
+                if stop_event is not None and stop_event.is_set():
+                    ctx_stop.set()
+                    _check_stop()
                 _done, pending_f = futures_wait(pending_f, timeout=0.25)
+            if pending_f:
+                ctx_stop.set()
             _check_stop()
             if f_web.done():
                 topic_info, web_brief, web_sources = f_web.result()
@@ -1043,6 +1052,7 @@ def generate_ssm_question_from_cards(
                 except Exception:
                     rag_chunks = []
         finally:
+            ctx_stop.set()
             pool.shutdown(wait=False, cancel_futures=True)
         _check_stop()
         # Fast local RAG retry with refined clinical topic if initial heuristic query missed
@@ -1306,6 +1316,12 @@ Generate a complete JSON object with EXACTLY these keys:
         lo, hi = VITAL_PHYSIOLOGICAL_BOUNDS[k]
         num_v = max(lo, min(hi, num_v))
         vit[k] = round(num_v, 1) if k == "tc" else int(round(num_v))
+    if vit["pa_sistolica"] <= vit["pa_diastolica"]:
+        dia_lo = int(VITAL_PHYSIOLOGICAL_BOUNDS["pa_diastolica"][0])
+        sys_hi = int(VITAL_PHYSIOLOGICAL_BOUNDS["pa_sistolica"][1])
+        vit["pa_diastolica"] = max(dia_lo, vit["pa_sistolica"] - 20)
+        if vit["pa_sistolica"] <= vit["pa_diastolica"]:
+            vit["pa_sistolica"] = min(sys_hi, vit["pa_diastolica"] + 20)
     vit["ritmo_polso"] = _clean_short_chip(
         vit.get("ritmo_polso"),
         max_len=32,
@@ -1347,15 +1363,15 @@ Generate a complete JSON object with EXACTLY these keys:
         dedup_raw_opts.append(o)
     correct_raw_opts = [o for o in dedup_raw_opts if bool(o.get("corretta") or o.get("is_correct"))]
     raw_pres_check = str(raw.get("presentazione_e_anamnesi") or "").strip()
-    if len(raw_pres_check) < 20 or len(dedup_raw_opts) < 4 or len(correct_raw_opts) > 1:
+    if len(raw_pres_check) < 20 or len(dedup_raw_opts) < 4 or len(correct_raw_opts) != 1:
         raise ValueError(
             tr(
                 ui_lang,
-                it="Risposta del modello incompleta o incoerente (vignetta mancante, meno di 4 opzioni valide o più risposte corrette). Clicca «Riprova».",
-                en="Incomplete or inconsistent model response (missing vignette, fewer than 4 valid options, or multiple correct answers). Click «Retry».",
-                es="Respuesta incompleta o incoherente del modelo (falta viñeta, menos de 4 opciones válidas o varias respuestas correctas). Pulsa «Reintentar».",
-                fr="Réponse incomplète ou incohérente du modèle (vignette manquante, moins de 4 options valides ou plusieurs bonnes réponses). Cliquez sur « Réessayer ».",
-                de="Unvollständige oder inkonsistente Modellantwort (Fallvignette fehlt, weniger als 4 gültige Optionen oder mehrere richtige Antworten). Klicke auf «Erneut versuchen».",
+                it="Risposta del modello incompleta o incoerente (vignetta mancante, meno di 4 opzioni valide o numero errato di risposte corrette). Clicca «Riprova».",
+                en="Incomplete or inconsistent model response (missing vignette, fewer than 4 valid options, or invalid number of correct answers). Click «Retry».",
+                es="Respuesta incompleta o incoherente del modelo (falta viñeta, menos de 4 opciones válidas o número incorrecto de respuestas correctas). Pulsa «Reintentar».",
+                fr="Réponse incomplète ou incohérente du modèle (vignette manquante, moins de 4 options valides ou nombre invalide de bonnes réponses). Cliquez sur « Réessayer ».",
+                de="Unvollständige oder inkonsistente Modellantwort (Fallvignette fehlt, weniger als 4 gültige Optionen oder ungültige Anzahl richtiger Antworten). Klicke auf «Erneut versuchen».",
             )
         )
 
@@ -1476,6 +1492,8 @@ Generate a complete JSON object with EXACTLY these keys:
                     imgs = [single] if single else []
                 rep["open_access_media_list"] = list(imgs or [])
                 rep["open_access_media"] = imgs[0] if imgs else None
+            except (GenerationCancelledError, LLMRequestCancelledError):
+                raise
             except Exception:
                 rep["open_access_media_list"] = []
                 rep["open_access_media"] = None
@@ -1494,8 +1512,11 @@ Generate a complete JSON object with EXACTLY these keys:
                         stop_event=stop_event,
                         deadline=media_deadline,
                     )
+            except (GenerationCancelledError, LLMRequestCancelledError):
+                raise
             except Exception:
                 eo_media = []
+        _check_stop()
 
     # Online sources come EXCLUSIVELY from real Google Gemini Web Search groundingChunks (ZERO synthetic links!)
     sources_meta: list[dict[str, Any]] = []
