@@ -731,6 +731,135 @@ console.log("OK");
         self.assertIn("text-overflow: ellipsis", m_ai_chip.group(1))
         self.assertIn("max-width: 100%", m_ai_chip.group(1))
 
+    def test_sources_and_history_dialogs_rows_visible_after_show_and_resize(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mods, _fake_aqt, _fake_utils, app = _make_aqt_stubs_with_real_pyqt6()
+            with patch.dict(sys.modules, mods), _patch_storage_dirs(tmp_path):
+                storage.ensure_user_dirs()
+                storage.save_settings({"ui_language": "it", "ui_scale": "normal", "active_doc_hashes": ["doc_short", "doc_long"]})
+                theme_mod = importlib.import_module("clinsym_for_anki.ui.theme")
+                importlib.reload(theme_mod)
+                hd_mod = importlib.import_module("clinsym_for_anki.ui.history_dialog")
+                importlib.reload(hd_mod)
+                sd_mod = importlib.import_module("clinsym_for_anki.ui.sources_dialog")
+                importlib.reload(sd_mod)
+
+                fake_docs = [
+                    {
+                        "doc_hash": "doc_short",
+                        "filename": "Harrison.pdf",
+                        "total_pages": 40,
+                        "num_chunks": 12,
+                        "chapters": [{"page": 1, "title": "Intro"}],
+                        "embed_dim": 768,
+                        "cache_size_human": "0.8 MB",
+                    },
+                    {
+                        "doc_hash": "doc_long",
+                        "filename": (
+                            "Linee Guida ESC 2025 per la Diagnosi e la Gestione dello Scompenso Cardiaco "
+                            "Acuto e Cronico Edizione Completa Annotata con Appendice Farmacologica.pdf"
+                        ),
+                        "total_pages": 180,
+                        "num_chunks": 64,
+                        "chapters": [{"page": 1, "title": "Cap 1"}, {"page": 25, "title": "Cap 2"}],
+                        "embed_dim": 0,
+                        "cache_size_human": "2.4 MB",
+                    },
+                ]
+                fake_svc = MagicMock()
+                fake_svc.rag = MagicMock()
+                fake_svc.rag.list_cached_documents.return_value = fake_docs
+
+                with patch.object(sd_mod, "get_services", return_value=fake_svc):
+                    sdlg = sd_mod.SourcesDialog()
+                    try:
+                        sdlg.show()
+                        app.processEvents()
+                        self.assertEqual(sdlg.list_docs.count(), 2)
+                        for idx in range(sdlg.list_docs.count()):
+                            rw = sdlg.list_docs.itemWidget(sdlg.list_docs.item(idx))
+                            self.assertIsNotNone(rw)
+                            assert rw is not None
+                            self.assertTrue(rw.isVisible(), f"SourcesDialog row {idx} not visible after show()")
+                            self.assertGreaterEqual(
+                                rw.geometry().height(),
+                                40,
+                                f"SourcesDialog row {idx} squashed to height {rw.geometry().height()} after show()",
+                            )
+
+                        # Wide vs narrow resize keeps all rows visible and expands long wrapping filename
+                        sdlg.resize(960, 560)
+                        app.processEvents()
+                        wide_long_h = sdlg.list_docs.itemWidget(sdlg.list_docs.item(1)).geometry().height()
+                        self.assertGreaterEqual(wide_long_h, 40)
+
+                        sdlg.resize(520, 500)
+                        app.processEvents()
+                        narrow_long_h = sdlg.list_docs.itemWidget(sdlg.list_docs.item(1)).geometry().height()
+                        for idx in range(sdlg.list_docs.count()):
+                            rw = sdlg.list_docs.itemWidget(sdlg.list_docs.item(idx))
+                            self.assertIsNotNone(rw)
+                            assert rw is not None
+                            self.assertTrue(rw.isVisible())
+                            self.assertGreaterEqual(rw.geometry().height(), 40)
+                        self.assertGreater(
+                            narrow_long_h,
+                            wide_long_h,
+                            f"Long filename row did not grow on narrower width ({narrow_long_h} <= {wide_long_h})",
+                        )
+
+                        sdlg.resize(820, 560)
+                        app.processEvents()
+                        for idx in range(sdlg.list_docs.count()):
+                            rw = sdlg.list_docs.itemWidget(sdlg.list_docs.item(idx))
+                            self.assertIsNotNone(rw)
+                            assert rw is not None
+                            self.assertTrue(rw.isVisible())
+                            self.assertGreaterEqual(rw.geometry().height(), 40)
+                    finally:
+                        sdlg.close()
+
+                # HistoryDialog: saved session row must also be visible with non-zero height on show() & resize()
+                sess = QBankSession(
+                    pool_cards=[
+                        ExtractedCard(
+                            cid=1, nid=1, deck_name="Cardiologia", model_name="Basic", front_text="F", back_text="B", full_text="F B"
+                        ).to_dict()
+                    ],
+                    title="Cardiologia — Scompenso cardiaco acuto e cronico",
+                    ui_language="it",
+                )
+                sess.save()
+                hdlg = hd_mod.HistoryDialog()
+                try:
+                    hdlg.show()
+                    app.processEvents()
+                    self.assertGreaterEqual(hdlg.list_w.count(), 1)
+                    for idx in range(hdlg.list_w.count()):
+                        rw = hdlg.list_w.itemWidget(hdlg.list_w.item(idx))
+                        self.assertIsNotNone(rw)
+                        assert rw is not None
+                        self.assertTrue(rw.isVisible(), f"HistoryDialog row {idx} not visible after show()")
+                        self.assertGreaterEqual(
+                            rw.geometry().height(),
+                            40,
+                            f"HistoryDialog row {idx} squashed to height {rw.geometry().height()} after show()",
+                        )
+
+                    for w, h in ((520, 500), (820, 560)):
+                        hdlg.resize(w, h)
+                        app.processEvents()
+                        for idx in range(hdlg.list_w.count()):
+                            rw = hdlg.list_w.itemWidget(hdlg.list_w.item(idx))
+                            self.assertIsNotNone(rw)
+                            assert rw is not None
+                            self.assertTrue(rw.isVisible())
+                            self.assertGreaterEqual(rw.geometry().height(), 40)
+                finally:
+                    hdlg.close()
+
     # ------------------------------------------------------------------
     # AUD-048: Welcome CTA + footer, Settings Tab 1 link + privacy, cancel discards slot
     # ------------------------------------------------------------------

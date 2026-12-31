@@ -188,12 +188,12 @@ def set_expanding_label(lbl: Any) -> None:
     try:
         from aqt.qt import QSizePolicy  # type: ignore
 
-        lbl.setWordWrap(True)
         if hasattr(lbl, "setMinimumWidth"):
             lbl.setMinimumWidth(0)
         pol = getattr(QSizePolicy, "Policy", QSizePolicy)
         if hasattr(pol, "Expanding") and hasattr(pol, "Minimum"):
             lbl.setSizePolicy(pol.Expanding, pol.Minimum)
+        lbl.setWordWrap(True)
     except Exception:
         pass
 
@@ -228,6 +228,23 @@ def configure_list_widget(list_w: Any, *, selectable: bool = False) -> None:
                 list_w.setSelectionMode(sm.NoSelection)
     except Exception:
         pass
+
+
+def compute_list_row_height(row_w: Any, target_w: int, min_floor: int) -> int:
+    """Compute wrapped custom QListWidget row height at `target_w` without resizing `row_w` to height 0."""
+    if hasattr(row_w, "ensurePolished"):
+        row_w.ensurePolished()
+    lay = row_w.layout() if hasattr(row_w, "layout") else None
+    if lay is not None:
+        lay.activate()
+    hint_h = 0
+    if hasattr(row_w, "hasHeightForWidth") and row_w.hasHeightForWidth():
+        hint_h = int(row_w.heightForWidth(int(target_w)))
+    if hint_h <= 0 and lay is not None and hasattr(lay, "hasHeightForWidth") and lay.hasHeightForWidth():
+        hint_h = int(lay.totalHeightForWidth(int(target_w)))
+    if hint_h <= 0 and hasattr(row_w, "sizeHint"):
+        hint_h = int(row_w.sizeHint().height())
+    return max(hint_h + 8, int(min_floor))
 
 
 def clamp_dialog_to_screen(dialog: Any, target_w: int, target_h: int) -> None:

@@ -38,6 +38,7 @@ from ..core.storage import load_settings, update_settings
 from . import SERVICES, get_services
 from .theme import (
     clamp_dialog_to_screen,
+    compute_list_row_height,
     configure_list_widget,
     exec_dialog,
     get_muted_hex,
@@ -282,10 +283,14 @@ class SourcesDialog(QDialog):
         self._reload_list()
 
     def _update_row_size_hints(self) -> None:
+        dlg_lay = self.layout() if hasattr(self, "layout") else None
+        if dlg_lay is not None:
+            dlg_lay.activate()
         vp = self.list_docs.viewport() if hasattr(self.list_docs, "viewport") else self.list_docs
         vp_w = vp.width() if hasattr(vp, "width") else 0
         target_w = max(320, vp_w - 8) if vp_w > 120 else 440
         min_floor = max(int(round(72 * self._sf)), self._ctrl_h + int(round(34 * self._sf)))
+        changed = False
         for i in range(self.list_docs.count()):
             item = self.list_docs.item(i)
             if item is None:
@@ -293,12 +298,12 @@ class SourcesDialog(QDialog):
             row_w = self.list_docs.itemWidget(item)
             if row_w is None:
                 continue
-            row_w.resize(target_w, 0)
-            lay = row_w.layout()
-            if lay is not None:
-                lay.activate()
-            hint_h = row_w.sizeHint().height() if hasattr(row_w, "sizeHint") else 0
-            item.setSizeHint(QSize(0, max(hint_h + 8, min_floor)))
+            new_sz = QSize(0, compute_list_row_height(row_w, target_w, min_floor))
+            if item.sizeHint() != new_sz:
+                item.setSizeHint(new_sz)
+                changed = True
+        if changed and hasattr(self.list_docs, "doItemsLayout"):
+            self.list_docs.doItemsLayout()
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
@@ -454,13 +459,10 @@ class SourcesDialog(QDialog):
             btn_del.clicked.connect(lambda _c=False, h=dh, fn=str(d.get("filename") or ""): self._delete_doc(h, fn))
             row_l.addWidget(btn_del)
 
-            row_w.ensurePolished()
             vp_w = vp.width() if hasattr(vp, "width") else 0
-            if vp_w > 240 and hasattr(row_w, "setFixedWidth"):
-                row_w.resize(max(440, vp_w - 8), 0)
-            row_l.activate()
-            hint_h = row_w.sizeHint().height() if hasattr(row_w, "sizeHint") else 0
-            min_row_h = max(hint_h + 8, int(round(72 * self._sf)), btn_h + int(round(34 * self._sf)))
+            target_w = max(320, vp_w - 8) if vp_w > 120 else 440
+            min_floor = max(int(round(72 * self._sf)), btn_h + int(round(34 * self._sf)))
+            min_row_h = compute_list_row_height(row_w, target_w, min_floor)
             item.setSizeHint(QSize(0, min_row_h))
             self.list_docs.addItem(item)
             self.list_docs.setItemWidget(item, row_w)
