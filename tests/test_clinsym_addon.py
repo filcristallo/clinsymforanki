@@ -425,9 +425,11 @@ class TestClinSymForAnki(unittest.TestCase):
         reply = answer_ssm_tutor_chat(fake_llm, "gemini::gemini-2.5-flash", q, None, [], "Perché il potassio scende?", use_web_search=True)
         self.assertIn("Na+/K+", reply)
 
-        # Multi-deck session title does NOT show only 1 deck name!
+        # Multi-deck session title does NOT show only 1 deck name and respects ui_language!
         sess = QBankSession.create_from_cards([card1, card2, card3_susp], settings=settings)
-        self.assertIn("2 mazzi", sess.title)
+        self.assertIn("2 decks", sess.title)
+        sess_it = QBankSession.create_from_cards([card1, card2, card3_susp], settings={**settings, "ui_language": "it"})
+        self.assertIn("2 mazzi", sess_it.title)
         self.assertTrue(sess.quiz_params["exclude_suspended"])
         self.assertEqual(sess.get_pool_stats()["suspended_count"], 1)
         self.assertEqual(sess.get_pool_stats()["total"], 2)  # Excludes suspended by default!

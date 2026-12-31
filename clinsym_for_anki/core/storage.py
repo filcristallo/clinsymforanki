@@ -433,7 +433,7 @@ def _build_history_entry_from_snapshot(session_id: str, data: dict[str, Any], up
     items_len = len(items_raw) if isinstance(items_raw, list) else 0
     return {
         "session_id": _sanitize_session_id(session_id),
-        "title": str(data.get("title") or "Sessione ClinSym"),
+        "title": str(data.get("title") or "ClinSym Session"),
         "created_at": created_ts,
         "updated_at": now_ts,
         "difficulty": str(q_params.get("difficulty") or data.get("difficulty") or "Intermedio"),

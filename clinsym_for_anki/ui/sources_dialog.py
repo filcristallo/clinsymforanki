@@ -57,7 +57,7 @@ class _IndexWorker(QThread):
     finished_ok = pyqtSignal(list)
     failed = pyqtSignal(str)
 
-    def __init__(self, file_paths: list[str], rag: LocalRAGEngine, settings: dict[str, Any], lang: str = "it") -> None:
+    def __init__(self, file_paths: list[str], rag: LocalRAGEngine, settings: dict[str, Any], lang: str = "en") -> None:
         super().__init__()
         self.file_paths = list(file_paths)
         self.rag = rag
@@ -113,6 +113,7 @@ class _IndexWorker(QThread):
                     embed_model=embed_model,
                     status_callback=_cb,
                     stop_event=self._stop_event,
+                    lang=self.lang,
                 )
                 indexed_hashes.append(str(meta["doc_hash"]))
             if not self._stop_event.is_set():

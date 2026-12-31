@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 from .http_client import HttpConnectionError, HttpSession, redact_secrets
+from .i18n import DEFAULT_LANGUAGE, normalize_lang, tr
 
 
 def _strip_prefix(s: str, prefix: str) -> str:
@@ -456,6 +457,7 @@ class LLMClient:
         else:
             self.gemini_api_key = str(gemini_api_key).strip()
         self._lock = threading.RLock()
+        self.ui_language = DEFAULT_LANGUAGE
         self._session = HttpSession()
         self._thinking_support_cache: dict[str, bool] = {}
         self._gemini_models_cache: tuple[float, str, bool, list[str], Optional[str]] = (0.0, "", False, [], None)
@@ -486,6 +488,7 @@ class LLMClient:
             default_think=bool(settings.get("thinking_mode", False)),
             default_thinking_level=str(settings.get("thinking_level") or "medium"),
             gemini_api_key=str(settings.get("gemini_api_key") or ""),
+            ui_language=str(settings.get("ui_language") or DEFAULT_LANGUAGE),
         )
 
     def configure(
@@ -493,17 +496,24 @@ class LLMClient:
         default_think: Optional[bool] = None,
         default_thinking_level: Optional[str] = None,
         gemini_api_key: Optional[str] = None,
+        ui_language: Optional[str] = None,
     ) -> None:
         with self._lock:
             if default_think is not None:
                 self.default_think = bool(default_think)
             if default_thinking_level in THINKING_LEVELS:
                 self.default_thinking_level = str(default_thinking_level)
+            if ui_language is not None:
+                self.ui_language = normalize_lang(ui_language)
             if gemini_api_key is not None:
                 clean_k = str(gemini_api_key).strip()
                 if clean_k != self.gemini_api_key:
                     self.gemini_api_key = clean_k
                     self._gemini_models_cache = (0.0, "", False, [], None)
+
+    def _ui_lang(self) -> str:
+        with self._lock:
+            return self.ui_language
 
     def _snapshot_config(self) -> tuple[str, bool, str]:
         with self._lock:
@@ -654,10 +664,19 @@ class LLMClient:
 
     def check_status(self, timeout: float = 4.0, force_refresh: bool = False) -> dict[str, Any]:
         key, _, _ = self._snapshot_config()
+        lang = self._ui_lang()
+        missing_key_err = tr(
+            lang,
+            it="Chiave API mancante",
+            en="API key missing",
+            es="Falta la clave API",
+            fr="Clé API manquante",
+            de="API-Schlüssel fehlt",
+        )
         gem_status = (
             self.check_gemini_status(force_refresh=force_refresh, timeout=min(max(timeout, 2.0), 5.0))
             if key
-            else {"online": False, "models": [], "error": "API key missing"}
+            else {"online": False, "models": [], "error": missing_key_err}
         )
         gem_online = bool(gem_status.get("online"))
         gem_models: list[str] = list(gem_status.get("models") or [])
@@ -714,8 +733,18 @@ class LLMClient:
         if not texts:
             return []
         key, _, _ = self._snapshot_config()
+        lang = self._ui_lang()
         if not key:
-            raise RuntimeError("Missing Google Gemini API key for semantic indexing.")
+            raise RuntimeError(
+                tr(
+                    lang,
+                    it="Chiave API Google Gemini mancante per l'indicizzazione semantica.",
+                    en="Missing Google Gemini API key for semantic indexing.",
+                    es="Falta la clave API de Google Gemini para la indexación semántica.",
+                    fr="Clé API Google Gemini manquante pour l'indexation sémantique.",
+                    de="Fehlender Google Gemini API-Schlüssel für die semantische Indizierung.",
+                )
+            )
         all_vectors: list[list[float]] = []
         total = len(texts)
         chosen = strip_gemini_prefix(model) or "gemini-embedding-001"
@@ -733,7 +762,16 @@ class LLMClient:
                 self._check_stop(stop_event)
                 rem = overall_deadline - time.monotonic()
                 if rem <= 1.0:
-                    raise RuntimeError("Gemini Embeddings request deadline exceeded.")
+                    raise RuntimeError(
+                        tr(
+                            lang,
+                            it="Tempo massimo superato per la richiesta Gemini Embeddings.",
+                            en="Gemini Embeddings request deadline exceeded.",
+                            es="Tiempo máximo superado para la solicitud de Gemini Embeddings.",
+                            fr="Délai dépassé pour la requête Gemini Embeddings.",
+                            de="Zeitüberschreitung bei der Gemini-Embeddings-Anfrage.",
+                        )
+                    )
                 reqs = [
                     {
                         "model": f"models/{chosen}",
@@ -856,8 +894,18 @@ class LLMClient:
     ) -> tuple[str, list[dict[str, str]]]:
         self._check_stop(stop_event)
         key, def_think, def_lvl = self._snapshot_config()
+        lang = self._ui_lang()
         if not key:
-            raise RuntimeError("Google Gemini API key not configured in Settings.")
+            raise RuntimeError(
+                tr(
+                    lang,
+                    it="Chiave API Google Gemini non configurata nelle Impostazioni.",
+                    en="Google Gemini API key not configured in Settings.",
+                    es="La clave API de Google Gemini no está configurada en Ajustes.",
+                    fr="Clé API Google Gemini non configurée dans Paramètres.",
+                    de="Google Gemini API-Schlüssel ist nicht in den Einstellungen konfiguriert.",
+                )
+            )
         gem_model = strip_gemini_prefix(model_id) or DEFAULT_GEMINI_MODELS[0]
         ver = _parse_gemini_version(gem_model)
 
@@ -938,7 +986,16 @@ class LLMClient:
                 self._check_stop(stop_event)
                 remaining = overall_deadline - time.monotonic()
                 if remaining <= 2.0:
-                    raise RuntimeError("Google Gemini request deadline exceeded.")
+                    raise RuntimeError(
+                        tr(
+                            lang,
+                            it="Tempo massimo superato per la richiesta Google Gemini.",
+                            en="Google Gemini request deadline exceeded.",
+                            es="Tiempo máximo superado para la solicitud a Google Gemini.",
+                            fr="Délai dépassé pour la requête Google Gemini.",
+                            de="Zeitüberschreitung bei der Google-Gemini-Anfrage.",
+                        )
+                    )
                 rem = min(float(timeout), remaining)
                 post_kw: dict[str, Any] = {
                     "headers": auth_headers,
@@ -1026,11 +1083,35 @@ class LLMClient:
         try:
             data = resp.json()
         except Exception as exc:
-            raise RuntimeError(self._redact(f"Invalid JSON from Google Gemini API: {exc}", key_override=key)) from exc
+            raise RuntimeError(
+                self._redact(
+                    tr(
+                        lang,
+                        it=f"JSON non valido dall'API Google Gemini: {exc}",
+                        en=f"Invalid JSON from Google Gemini API: {exc}",
+                        es=f"JSON no válido de la API de Google Gemini: {exc}",
+                        fr=f"JSON invalide renvoyé par l'API Google Gemini : {exc}",
+                        de=f"Ungültiges JSON von der Google-Gemini-API: {exc}",
+                    ),
+                    key_override=key,
+                )
+            ) from exc
 
         candidates = data.get("candidates") or []
         if not candidates:
-            raise RuntimeError(self._redact(f"No candidate returned by Google Gemini API: {str(data)[:240]}", key_override=key))
+            raise RuntimeError(
+                self._redact(
+                    tr(
+                        lang,
+                        it=f"Nessun candidato restituito dall'API Google Gemini: {str(data)[:240]}",
+                        en=f"No candidate returned by Google Gemini API: {str(data)[:240]}",
+                        es=f"La API de Google Gemini no devolvió candidatos: {str(data)[:240]}",
+                        fr=f"Aucun candidat renvoyé par l'API Google Gemini : {str(data)[:240]}",
+                        de=f"Kein Kandidat von der Google-Gemini-API zurückgegeben: {str(data)[:240]}",
+                    ),
+                    key_override=key,
+                )
+            )
         first_cand = candidates[0] if isinstance(candidates[0], dict) else {}
         parts = ((first_cand.get("content") or {}).get("parts")) or []
         visible = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")]
@@ -1064,9 +1145,33 @@ class LLMClient:
 
         if not any(t.strip() for t in visible):
             if finish_reason in ("SAFETY", "PROHIBITED_CONTENT", "RECITATION", "BLOCKLIST"):
-                raise RuntimeError(f"Gemini blocked the response ({finish_reason}). Retry or rephrase the clinical prompt.")
+                raise RuntimeError(
+                    tr(
+                        lang,
+                        it=f"Gemini ha bloccato la risposta ({finish_reason}). Riprova o riformula la richiesta clinica.",
+                        en=f"Gemini blocked the response ({finish_reason}). Retry or rephrase the clinical prompt.",
+                        es=f"Gemini bloqueó la respuesta ({finish_reason}). Inténtalo de nuevo o reformula la consulta clínica.",
+                        fr=f"Gemini a bloqué la réponse ({finish_reason}). Réessayez ou reformulez la demande clinique.",
+                        de=f"Gemini hat die Antwort blockiert ({finish_reason}). Bitte erneut versuchen oder umformulieren.",
+                    )
+                )
+            reason_txt = finish_reason or tr(
+                lang,
+                it="budget token esaurito",
+                en="token budget exhausted",
+                es="presupuesto de tokens agotado",
+                fr="budget de jetons épuisé",
+                de="Token-Budget erschöpft",
+            )
             raise RuntimeError(
-                f"Gemini returned an empty response ({finish_reason or 'token budget exhausted'}). Retry or lower Thinking Level."
+                tr(
+                    lang,
+                    it=f"Gemini ha restituito una risposta vuota ({reason_txt}). Riprova o riduci il livello di ragionamento.",
+                    en=f"Gemini returned an empty response ({reason_txt}). Retry or lower Thinking Level.",
+                    es=f"Gemini devolvió una respuesta vacía ({reason_txt}). Inténtalo de nuevo o reduce el nivel de razonamiento.",
+                    fr=f"Gemini a renvoyé une réponse vide ({reason_txt}). Réessayez ou réduisez le niveau de raisonnement.",
+                    de=f"Gemini hat eine leere Antwort zurückgegeben ({reason_txt}). Bitte erneut versuchen oder Thinking-Level senken.",
+                )
             )
 
         # Concatenate parts without injecting artificial mid-sentence newlines (Gemini API splits text chunks across parts)

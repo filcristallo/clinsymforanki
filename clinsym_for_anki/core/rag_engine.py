@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 import unicodedata
 
 from .document_parser import ParsedDocument, ParsingCancelledError, compute_bytes_hash, parse_document
+from .i18n import DEFAULT_LANGUAGE, tr
 from .llm_client import LLMClient, LLMRequestCancelledError
 from .logging_utils import log_exception
 from .storage import (
@@ -618,6 +619,7 @@ class LocalRAGEngine:
         embed_model: str = "gemini::gemini-embedding-001",
         status_callback: Optional[Callable[[float, str], None]] = None,
         stop_event: Optional[threading.Event] = None,
+        lang: str = DEFAULT_LANGUAGE,
     ) -> dict[str, Any]:
         def _check_stop() -> None:
             if stop_event is not None and stop_event.is_set():
@@ -661,7 +663,17 @@ class LocalRAGEngine:
                     except Exception as exc:
                         log_exception("rag_engine.index_file.upgrade_embeddings", exc)
                 if status_callback:
-                    status_callback(1.0, f"Documento già indicizzato in cache: {filename}")
+                    status_callback(
+                        1.0,
+                        tr(
+                            lang,
+                            it=f"Documento già indicizzato in cache: {filename}",
+                            en=f"Document already indexed in cache: {filename}",
+                            es=f"Documento ya indexado en caché: {filename}",
+                            fr=f"Document déjà indexé en cache : {filename}",
+                            de=f"Dokument bereits im Cache indiziert: {filename}",
+                        ),
+                    )
                 return meta
             except (ParsingCancelledError, LLMRequestCancelledError):
                 raise
@@ -671,23 +683,46 @@ class LocalRAGEngine:
 
         _check_stop()
         if status_callback:
-            status_callback(0.05, f"Lettura pagine da {filename}...")
+            status_callback(
+                0.05,
+                tr(
+                    lang,
+                    it=f"Lettura pagine da {filename}...",
+                    en=f"Reading pages from {filename}...",
+                    es=f"Leyendo páginas de {filename}...",
+                    fr=f"Lecture des pages de {filename}...",
+                    de=f"Lese Seiten aus {filename}...",
+                ),
+            )
 
         def _on_parse(done_p: int, tot_p: int) -> None:
             _check_stop()
             if status_callback:
                 status_callback(
                     0.05 + 0.20 * (done_p / max(tot_p, 1)),
-                    f"Estrazione {filename}: pag. {done_p}/{tot_p}...",
+                    tr(
+                        lang,
+                        it=f"Estrazione {filename}: pag. {done_p}/{tot_p}...",
+                        en=f"Extracting {filename}: p. {done_p}/{tot_p}...",
+                        es=f"Extrayendo {filename}: pág. {done_p}/{tot_p}...",
+                        fr=f"Extraction de {filename} : p. {done_p}/{tot_p}...",
+                        de=f"Extrahiere {filename}: S. {done_p}/{tot_p}...",
+                    ),
                 )
 
-        parsed = parse_document(filename, file_bytes, progress_callback=_on_parse, stop_event=stop_event)
+        parsed = parse_document(filename, file_bytes, progress_callback=_on_parse, stop_event=stop_event, lang=lang)
         _check_stop()
         chunks = chunk_parsed_document(parsed)
         if not chunks:
             raise ValueError(
-                f"Il file '{filename}' non contiene testo estraibile sufficiente "
-                "(potrebbe essere un PDF scansionato privo di OCR)."
+                tr(
+                    lang,
+                    it=f"Il file '{filename}' non contiene testo estraibile sufficiente (potrebbe essere un PDF scansionato privo di OCR).",
+                    en=f"File '{filename}' does not contain enough extractable text (it may be a scanned PDF without OCR).",
+                    es=f"El archivo '{filename}' no contiene suficiente texto extraíble (puede ser un PDF escaneado sin OCR).",
+                    fr=f"Le fichier '{filename}' ne contient pas suffisamment de texte extractible (PDF numérisé sans OCR possible).",
+                    de=f"Die Datei '{filename}' enthält nicht genügend extrahierbaren Text (möglicherweise eine gescannte PDF ohne OCR).",
+                )
             )
 
         texts_for_embed = [f"Argomento: {c.chapter_hint}\n{c.text}" if c.chapter_hint else c.text for c in chunks]
@@ -702,7 +737,14 @@ class LocalRAGEngine:
                     if status_callback:
                         status_callback(
                             0.28 + 0.68 * (done_c / max(tot_c, 1)),
-                            f"Indicizzazione semantica di {filename}: sezione {done_c}/{tot_c}...",
+                            tr(
+                                lang,
+                                it=f"Indicizzazione semantica di {filename}: sezione {done_c}/{tot_c}...",
+                                en=f"Semantic indexing of {filename}: section {done_c}/{tot_c}...",
+                                es=f"Indexación semántica de {filename}: sección {done_c}/{tot_c}...",
+                                fr=f"Indexation sémantique de {filename} : section {done_c}/{tot_c}...",
+                                de=f"Semantische Indizierung von {filename}: Abschnitt {done_c}/{tot_c}...",
+                            ),
                         )
 
                 emb_kw: dict[str, Any] = {
@@ -753,8 +795,36 @@ class LocalRAGEngine:
             self._fts_upsert_doc(doc_hash, chunks)
 
         if status_callback:
-            mode_note = f"ricerca semantica ({used_embed_model})" if embed_dim > 0 else "ricerca per parole chiave"
-            status_callback(1.0, f"Indicizzato {filename} ({len(chunks)} sezioni, {mode_note}).")
+            mode_note = (
+                tr(
+                    lang,
+                    it=f"ricerca semantica ({used_embed_model})",
+                    en=f"semantic search ({used_embed_model})",
+                    es=f"búsqueda semántica ({used_embed_model})",
+                    fr=f"recherche sémantique ({used_embed_model})",
+                    de=f"semantische Suche ({used_embed_model})",
+                )
+                if embed_dim > 0
+                else tr(
+                    lang,
+                    it="ricerca per parole chiave",
+                    en="keyword search",
+                    es="búsqueda por palabras clave",
+                    fr="recherche par mots-clés",
+                    de="Stichwortsuche",
+                )
+            )
+            status_callback(
+                1.0,
+                tr(
+                    lang,
+                    it=f"Indicizzato {filename} ({len(chunks)} sezioni, {mode_note}).",
+                    en=f"Indexed {filename} ({len(chunks)} sections, {mode_note}).",
+                    es=f"Indexado {filename} ({len(chunks)} secciones, {mode_note}).",
+                    fr=f"Indexé {filename} ({len(chunks)} sections, {mode_note}).",
+                    de=f"Indiziert: {filename} ({len(chunks)} Abschnitte, {mode_note}).",
+                ),
+            )
         return meta
 
     @staticmethod

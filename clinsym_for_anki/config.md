@@ -1,26 +1,26 @@
-# ClinSym for Anki — Configurazione
+# ClinSym for Anki — Configuration
 
-Puoi modificare tutte le impostazioni graficamente da **Strumenti → ClinSym → Impostazioni** oppure dalla finestra **Sfoglia (Browse) → ClinSym → Impostazioni**.
+You can manage all settings visually from **Tools → ClinSym → Settings** or from **Browse → ClinSym → Settings**.
 
-## Parametri principali
+## Main parameters
 
-- `ui_language`: Lingua dell'interfaccia dell'add-on (`"auto"`, `"en"`, `"it"`, `"es"`, `"fr"`, `"de"`). Predefinito: `"auto"` (rileva automaticamente la lingua di Anki tra quelle supportate, altrimenti `"en"`).
-- `question_language`: Lingua dei quesiti clinici e del Tutor AI (`"auto"` usa la lingua dell'add-on, oppure `"it"`, `"en"`, `"es"`, `"fr"`, `"de"`). Modificabile anche live nei *Parametri della sessione*.
-- `theme_mode`: Tema delle finestre ClinSym (`"auto"` si sincronizza con Anki, `"light"`, `"dark"`).
-- `ui_scale`: Dimensione predefinita di testi e controlli interfaccia (`"compact"` 90%, `"normal"` 100%, `"large"` 115%, `"xlarge"` 130%).
-- `gemini_api_key`: Chiave API per Google Gemini (`gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`, ecc.). Salvata esclusivamente in `user_files/settings.json` con permessi privati `0600` (mai in `meta.json`).
-- `selected_model`: Modello Google Gemini attivo (es. `"gemini::gemini-2.5-flash"`).
-- `gemini_web_search_enabled`: Abilita la ricerca web nativa (Google Search Grounding) dei modelli Gemini per verificare linee guida e fonti mediche ufficiali senza scraping.
-- `thinking_mode` / `thinking_level`: Attiva il ragionamento esteso (`low`, `medium`, `high`) sui modelli Gemini compatibili.
-- `guideline_profile`: Profilo linee guida cliniche (`"auto"`, `"it_eu"`, `"us_msd"`, `"uk_nice"`, `"intl_who"`). Predefinito: `"auto"` (`"it_eu"` se italiano, altrimenti `"intl_who"`).
-- `guideline_conflict_mode`: Gestione conflitti tra linee guida regionali e altre fonti (`"local_priority"`, `"active_comparison"`).
-- `default_source_mode`: Modalità fonti predefinita (`"hybrid"`, `"cards_only"`, `"cards_rag"`).
-- `default_difficulty`: Complessità predefinita (`"Principiante"`, `"Intermedio"`, `"Esperto"`).
-- `default_question_type`: Tipologia quesiti (`"mixed"`, `"diagnosis"`, `"workup"`, `"therapy"`, `"mechanism"`).
-- `default_card_filter`: Filtro stato carte predefinito (`"all"`, `"lapsed"`, `"new_learning"`, `"mature"`).
-- `exclude_suspended`: Filtro indipendente per escludere le carte sospese in combinazione con qualsiasi filtro (predefinito: `true`).
-- `default_sampling_strategy`: Strategia di campionamento (`"spread"`, `"lapses_first"`, `"random"`, `"order"`).
-- `open_access_media_enabled`: Recupera immagini cliniche/ECG/imaging reali Open Access con cache riutilizzabile per pattern clinico.
-- `browser_toolbar_button`: Mostra il pulsante rapido **ClinSym** nella finestra Sfoglia.
-- `browser_shortcut`: Scorciatoia da tastiera nella finestra Sfoglia (default `"Ctrl+Shift+K"`, su macOS `Cmd+Shift+K`).
-- `active_doc_hashes`: Lista degli hash dei documenti clinici locali (RAG) attualmente attivi, gestita da **Fonti Cliniche Locali (RAG)**.
+- `ui_language`: Add-on interface language (`"auto"`, `"en"`, `"it"`, `"es"`, `"fr"`, `"de"`). Default: `"auto"` (automatically matches Anki's interface language among supported languages, otherwise falls back to `"en"`).
+- `question_language`: Language for generated clinical vignettes, options, rationales, and AI Tutor replies (`"auto"` follows `ui_language`, or explicitly `"en"`, `"it"`, `"es"`, `"fr"`, `"de"`). Also editable live in *Session parameters*.
+- `theme_mode`: Theme for ClinSym windows (`"auto"` follows Anki Light/Dark mode, `"light"`, `"dark"`).
+- `ui_scale`: Default text and UI control scaling (`"compact"` 90%, `"normal"` 100%, `"large"` 115%, `"xlarge"` 130%).
+- `gemini_api_key`: Google Gemini API key (`gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`, etc.). Stored exclusively in `user_files/settings.json` with private `0600` permissions (never written to `meta.json`).
+- `selected_model`: Active Google Gemini model (e.g., `"gemini::gemini-2.5-flash"`).
+- `gemini_web_search_enabled`: Enables native Google Search Grounding on Gemini models to verify clinical guidelines and official medical references without web scraping.
+- `thinking_mode` / `thinking_level`: Enables extended reasoning (`low`, `medium`, `high`) on compatible Gemini models.
+- `guideline_profile`: Clinical guideline profile (`"auto"`, `"it_eu"`, `"us_msd"`, `"uk_nice"`, `"intl_who"`). Default: `"auto"` (`"it_eu"` when Italian, otherwise `"intl_who"`).
+- `guideline_conflict_mode`: Conflict policy between regional guidelines and other sources (`"local_priority"`, `"active_comparison"`).
+- `default_source_mode`: Default source mode (`"hybrid"`, `"cards_only"`, `"cards_rag"`).
+- `default_difficulty`: Default difficulty (`"Principiante"`, `"Intermedio"`, `"Esperto"`).
+- `default_question_type`: Default question focus (`"mixed"`, `"diagnosis"`, `"workup"`, `"therapy"`, `"mechanism"`).
+- `default_card_filter`: Default card state filter (`"all"`, `"lapsed"`, `"new_learning"`, `"mature"`).
+- `exclude_suspended`: Independent filter to exclude suspended cards alongside any card filter (default: `true`).
+- `default_sampling_strategy`: Card sampling strategy (`"spread"`, `"lapses_first"`, `"random"`, `"order"`).
+- `open_access_media_enabled`: Fetches Open-Access diagnostic images/ECGs/imaging with reusable pattern-level local caching.
+- `browser_toolbar_button`: Shows the quick **ClinSym** button in Anki's Browse window.
+- `browser_shortcut`: Keyboard shortcut in Anki's Browse window (default `"Ctrl+Shift+K"`, `Cmd+Shift+K` on macOS).
+- `active_doc_hashes`: List of active local RAG clinical document hashes managed from **Local Clinical Sources (RAG)**.

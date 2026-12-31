@@ -56,6 +56,38 @@ FALLBACK_DISTRACTORS_EN = (
     "Immune-mediated small-vessel systemic vasculitis",
 )
 
+FALLBACK_DISTRACTORS_ES = (
+    "Sepsis de origen respiratorio con disfunción multiorgánica inicial",
+    "Síndrome coronario agudo sin elevación del segmento ST (SCASEST)",
+    "Embolia pulmonar aguda submasiva",
+    "Lesión renal aguda prerrenal por hipovolemia",
+    "Vasculitis sistémica inmunomediada de pequeños vasos",
+)
+
+FALLBACK_DISTRACTORS_FR = (
+    "Sepsis d'origine respiratoire avec dysfonction multiviscérale débutante",
+    "Syndrome coronarien aigu sans sus-décalage du segment ST (NSTEMI)",
+    "Embolie pulmonaire aiguë submassive",
+    "Insuffisance rénale aiguë prérénale par hypovolémie",
+    "Vascularite systémique à médiation immune des petits vaisseaux",
+)
+
+FALLBACK_DISTRACTORS_DE = (
+    "Respiratorische Sepsis mit beginnender Multiorgandysfunktion",
+    "Akutes Koronarsyndrom ohne ST-Streckenhebung (NSTEMI)",
+    "Akute submassive Lungenarterienembolie",
+    "Prärenale akute Nierenschädigung durch Hypovolämie",
+    "Immunvermittelte Kleingefäßvaskulitis",
+)
+
+FALLBACK_DISTRACTORS_BY_LANG: dict[str, tuple[str, ...]] = {
+    "it": FALLBACK_DISTRACTORS_IT,
+    "en": FALLBACK_DISTRACTORS_EN,
+    "es": FALLBACK_DISTRACTORS_ES,
+    "fr": FALLBACK_DISTRACTORS_FR,
+    "de": FALLBACK_DISTRACTORS_DE,
+}
+
 QUESTION_TYPE_SPECS: dict[str, dict[str, str]] = {
     "mixed": {
         "instruction": (
@@ -150,10 +182,10 @@ def finalize_ssm_options(
     raw_options: list[dict[str, Any]],
     fallback_answer: str,
     seed: int | None = None,
-    lang: str = "it",
+    lang: str = "en",
 ) -> list[dict[str, Any]]:
-    is_it = normalize_lang(lang) == "it"
-    fallbacks = FALLBACK_DISTRACTORS_IT if is_it else FALLBACK_DISTRACTORS_EN
+    norm_l = normalize_lang(lang)
+    fallbacks = FALLBACK_DISTRACTORS_BY_LANG.get(norm_l, FALLBACK_DISTRACTORS_EN)
     # Pre-check if stripping inline rationale would cause duplicate option titles
     pre_titles = [
         _split_inline_rationale(str(it.get("testo") or it.get("opzione") or it.get("diagnosi") or "").strip())[0].lower()
@@ -183,16 +215,27 @@ def finalize_ssm_options(
 
     correct_indices = [i for i, o in enumerate(normalized) if o["corretta"]]
     if not correct_indices:
-        clean_ans, _ = _split_inline_rationale(fallback_answer or ("Opzione clinica corretta" if is_it else "Correct clinical option"))
+        default_opt_title = tr(
+            norm_l,
+            it="Opzione clinica corretta",
+            en="Correct clinical option",
+            es="Opción clínica correcta",
+            fr="Option clinique correcte",
+            de="Korrekte klinische Option",
+        )
+        clean_ans, _ = _split_inline_rationale(fallback_answer or default_opt_title)
         normalized.insert(
             0,
             {
                 "testo": clean_ans,
                 "corretta": True,
-                "spiegazione": (
-                    "Opzione confermata dai dati clinici, strumentali e dalle linee guida di riferimento."
-                    if is_it
-                    else "Confirmed by the clinical presentation, diagnostic findings, and current clinical guidelines."
+                "spiegazione": tr(
+                    norm_l,
+                    it="Opzione confermata dai dati clinici, strumentali e dalle linee guida di riferimento.",
+                    en="Confirmed by the clinical presentation, diagnostic findings, and current clinical guidelines.",
+                    es="Confirmada por la presentación clínica, los hallazgos diagnósticos y las guías clínicas vigentes.",
+                    fr="Confirmée par la présentation clinique, les examens complémentaires et les recommandations officielles.",
+                    de="Bestätigt durch die klinische Präsentation, diagnostische Befunde und aktuelle Leitlinien.",
                 ),
             },
         )
@@ -200,6 +243,14 @@ def finalize_ssm_options(
         for idx in correct_indices[1:]:
             normalized[idx]["corretta"] = False
 
+    distractor_expl = tr(
+        norm_l,
+        it="Esclusa dalla presentazione clinica e dagli accertamenti descritti nella vignetta.",
+        en="Ruled out by the clinical presentation and diagnostic findings in the vignette.",
+        es="Descartada por la presentación clínica y las pruebas descritas en el caso.",
+        fr="Écartée par la présentation clinique et les examens décrits dans la vignette.",
+        de="Ausgeschlossen durch die klinische Präsentation und die erhobenen Befunde.",
+    )
     for fb in fallbacks:
         if len(normalized) >= 5:
             break
@@ -209,11 +260,7 @@ def finalize_ssm_options(
                 {
                     "testo": fb,
                     "corretta": False,
-                    "spiegazione": (
-                        "Esclusa dalla presentazione clinica e dagli accertamenti descritti nella vignetta."
-                        if is_it
-                        else "Ruled out by the clinical presentation and diagnostic findings in the vignette."
-                    ),
+                    "spiegazione": distractor_expl,
                 }
             )
 
@@ -222,13 +269,25 @@ def finalize_ssm_options(
         dist = [o for o in normalized if not o["corretta"]][:4]
         normalized = corr + dist
 
+    correct_fallback_expl = tr(
+        norm_l,
+        it="Confermata dalla concordanza tra clinica, esami eseguiti e linee guida.",
+        en="Supported by clinical findings and official guidelines.",
+        es="Respaldada por los hallazgos clínicos y las guías oficiales.",
+        fr="Confirmée par la concordance entre la clinique, les examens et les recommandations.",
+        de="Gestützt durch klinische Befunde und offizielle Leitlinien.",
+    )
+    wrong_fallback_expl = tr(
+        norm_l,
+        it="Esclusa dai reperti anamnestici, obiettivi e strumentali del caso.",
+        en="Not consistent with the patient's presentation and workup.",
+        es="No concuerda con la presentación ni con los estudios del paciente.",
+        fr="Non compatible avec la présentation clinique et le bilan du patient.",
+        de="Nicht vereinbar mit der klinischen Präsentation und der Diagnostik des Patienten.",
+    )
     for o in normalized:
         if not o["spiegazione"]:
-            o["spiegazione"] = (
-                ("Confermata dalla concordanza tra clinica, esami eseguiti e linee guida." if o["corretta"] else "Esclusa dai reperti anamnestici, obiettivi e strumentali del caso.")
-                if is_it
-                else ("Supported by clinical findings and official guidelines." if o["corretta"] else "Not consistent with the patient's presentation and workup.")
-            )
+            o["spiegazione"] = correct_fallback_expl if o["corretta"] else wrong_fallback_expl
 
     rng = random.Random(seed) if seed is not None else random.Random()
     rng.shuffle(normalized)

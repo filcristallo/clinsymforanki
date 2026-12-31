@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 
-DEFAULT_LANGUAGE = "it"
+DEFAULT_LANGUAGE = "en"
 
 SUPPORTED_LANGUAGES: dict[str, dict[str, str]] = {
     "it": {"code": "it", "label": "Italiano", "prompt_language": "Italian (Italiano)"},
@@ -312,4 +312,76 @@ def get_qbank_ui_strings(lang: Any) -> dict[str, str]:
             de="ClinSym unterstützen",
         ),
         "github_lbl": "GitHub",
+        "aria_q_rail": tr(
+            l,
+            it="Navigazione quesiti",
+            en="Question navigation",
+            es="Navegación de preguntas",
+            fr="Navigation des questions",
+            de="Fragennavigation",
+        ),
+        "aria_options_group": tr(
+            l,
+            it="Opzioni di risposta",
+            en="Answer options",
+            es="Opciones de respuesta",
+            fr="Options de réponse",
+            de="Antwortoptionen",
+        ),
+        "aria_strike_opt": tr(
+            l,
+            it="Escludi opzione",
+            en="Strike out option",
+            es="Tachar opción",
+            fr="Barrer l'option",
+            de="Option durchstreichen",
+        ),
+        "aria_status_correct": tr(
+            l,
+            it="Risposta corretta",
+            en="Correct answer",
+            es="Respuesta correcta",
+            fr="Bonne réponse",
+            de="Richtige Antwort",
+        ),
+        "aria_status_wrong": tr(
+            l,
+            it="Risposta errata",
+            en="Incorrect answer",
+            es="Respuesta incorrecta",
+            fr="Réponse incorrecte",
+            de="Falsche Antwort",
+        ),
+        "aria_status_revealed": tr(
+            l,
+            it="Soluzione consultata",
+            en="Solution viewed",
+            es="Solución consultada",
+            fr="Solution consultée",
+            de="Lösung angesehen",
+        ),
+        "aria_status_generating": tr(
+            l,
+            it="In generazione",
+            en="Generating",
+            es="Generando",
+            fr="En génération",
+            de="Wird erstellt",
+        ),
+        "aria_status_error": tr(
+            l,
+            it="Errore di generazione",
+            en="Generation error",
+            es="Error de generación",
+            fr="Erreur de génération",
+            de="Erstellungsfehler",
+        ),
+        "aria_status_pending": tr(
+            l,
+            it="Non completato",
+            en="Unfinished",
+            es="Pendiente",
+            fr="En attente",
+            de="Offen",
+        ),
     }

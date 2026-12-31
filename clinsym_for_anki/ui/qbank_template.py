@@ -758,6 +758,19 @@ mark.user-hl {
 }
 .ega-wrap { margin: 8px 0; }
 .ega-wrap img { width: 100%; max-width: 760px; height: auto; display: block; margin: 0 auto; border-radius: 8px; cursor: zoom-in; }
+.img-zoom-btn {
+  display: inline-block;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+  max-width: 100%;
+  border-radius: 8px;
+  line-height: 0;
+}
+.ega-wrap .img-zoom-btn { display: block; width: 100%; max-width: 760px; margin: 0 auto; }
+.img-zoom-btn:focus-visible { outline: 2px solid var(--accent-ui); outline-offset: 2px; }
 .media-gallery-note {
   font-size: 0.74rem;
   font-weight: 700;
@@ -819,7 +832,10 @@ mark.user-hl {
 /* Multiple-Choice Options A-E */
 .question-stem { font-size: 0.99rem; font-weight: 800; margin-bottom: 12px; line-height: 1.48; }
 .opt-list { display: flex; flex-direction: column; gap: 8px; }
+.opt-row { display: flex; align-items: stretch; gap: 8px; }
 .opt-item {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: flex-start;
   gap: 11px;
@@ -831,6 +847,7 @@ mark.user-hl {
   transition: background 0.14s ease, border-color 0.14s ease;
   user-select: none;
 }
+.opt-item:focus-visible { outline: 2px solid var(--accent-ui); outline-offset: 1px; }
 .opt-item.locked { cursor: default; user-select: text; }
 .opt-item:hover:not(.locked) { border-color: var(--accent-ui); background: var(--surface-hover); }
 .opt-item.selected { border-color: var(--accent-ui); background: var(--accent-bg); box-shadow: 0 0 0 2px var(--accent-bg); }
@@ -868,6 +885,7 @@ mark.user-hl {
 .strike-btn {
   min-width: 1.85rem;
   min-height: 1.85rem;
+  align-self: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -881,6 +899,8 @@ mark.user-hl {
   flex-shrink: 0;
 }
 .strike-btn:hover { border-color: var(--crit); color: var(--crit); }
+.strike-btn:focus-visible { outline: 2px solid var(--accent-ui); outline-offset: 1px; }
+.opt-row.struck > .strike-btn,
 .opt-item.struck .strike-btn { background: var(--crit-bg); border-color: var(--crit-border); color: var(--crit); }
 
 /* Result Banner */
@@ -1244,7 +1264,7 @@ body.dark .legal-link.coffee:hover { color: #FFF1A8; }
 QBANK_BODY_HTML = """
 <div id="app"></div>
 
-<div id="imgLightbox" class="modal-backdrop" role="dialog" aria-modal="true" onclick="ClinSymApp.closeLightbox()">
+<div id="imgLightbox" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lightboxCap" onclick="ClinSymApp.closeLightbox()">
   <div class="lightbox-card" onclick="event.stopPropagation()">
     <button type="button" class="lightbox-close" aria-label="Chiudi immagine" onclick="ClinSymApp.closeLightbox()">×</button>
     <img id="lightboxImg" class="lightbox-img" src="" alt="" />
@@ -2009,7 +2029,7 @@ QBANK_SCRIPT_JS = r"""
       : T("src_hybrid_base", "Flashcard + Ricerca clinica web");
 
     var zeroWarn = matching === 0
-      ? '<div class="params-warn">' + esc(T("zero_filter_warn", "Nessuna flashcard corrisponde al filtro attivo.")) + '</div>'
+      ? '<div class="params-warn" role="alert">' + esc(T("zero_filter_warn", "Nessuna flashcard corrisponde al filtro attivo.")) + '</div>'
       : '';
 
     var canGenNext = !isGenerating && matching > 0 && ai.online;
@@ -2076,8 +2096,8 @@ QBANK_SCRIPT_JS = r"""
       + zeroWarn
       + '<div class="params-footer">'
       + '<div class="toggles-row">'
-      + '<label><input type="checkbox" ' + (p.exclude_suspended !== false ? 'checked' : '') + ' onchange="ClinSymApp.updateParam(\'exclude_suspended\', this.checked)" /> ' + esc(exclSuspLbl) + '</label>'
-      + '<label><input type="checkbox" ' + (p.open_access_media_enabled ? 'checked' : '') + ' onchange="ClinSymApp.updateParam(\'open_access_media_enabled\', this.checked)" /> ' + esc(T("chk_open_media", "Immagini mediche Open Access")) + '</label>'
+      + '<label><input id="csExclSusp" type="checkbox" ' + (p.exclude_suspended !== false ? 'checked' : '') + ' onchange="ClinSymApp.updateParam(\'exclude_suspended\', this.checked)" /> ' + esc(exclSuspLbl) + '</label>'
+      + '<label><input id="csOpenMedia" type="checkbox" ' + (p.open_access_media_enabled ? 'checked' : '') + ' onchange="ClinSymApp.updateParam(\'open_access_media_enabled\', this.checked)" /> ' + esc(T("chk_open_media", "Immagini mediche Open Access")) + '</label>'
       + '</div>'
       + (hasSlots
           ? '<button type="button" class="pill-btn primary" title="' + esc(genTitle) + '" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_next_q", "Prossimo quesito")) + '</button>'
@@ -2156,7 +2176,10 @@ QBANK_SCRIPT_JS = r"""
       }
       var egaUri = safeDataUri(rep._ega_svg_uri);
       var egaAlt = rep.titolo_esame || "EGA";
-      var egaHtml = egaUri ? ('<div class="ega-wrap"><img src="' + esc(egaUri) + '" alt="' + esc(egaAlt) + '" onclick="ClinSymApp.openLightbox(this.src, this.alt, \'wide\')" /></div>') : "";
+      var egaBtnLabel = egaAlt + " — " + T("click_zoom", "clicca per ingrandire");
+      var egaHtml = egaUri
+        ? ('<div class="ega-wrap"><button type="button" class="img-zoom-btn" aria-label="' + esc(egaBtnLabel) + '" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'wide\')"><img src="' + esc(egaUri) + '" alt="' + esc(egaAlt) + '" /></button></div>')
+        : "";
       var imgHtml = "";
       var gallery = [];
       if (Array.isArray(rep._media_gallery) && rep._media_gallery.length) {
@@ -2197,7 +2220,7 @@ QBANK_SCRIPT_JS = r"""
               : '';
             return '<div class="media-fig">'
               + viewBadge
-              + '<img src="' + esc(u) + '" alt="' + esc(capFull) + '" onclick="ClinSymApp.openLightbox(this.src, this.alt)" />'
+              + '<button type="button" class="img-zoom-btn" aria-label="' + esc(capFull + ' — ' + T("click_zoom", "clicca per ingrandire")) + '" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt)"><img src="' + esc(u) + '" alt="' + esc(capFull) + '" /></button>'
               + '<div class="media-cap">' + esc(capFull) + ' (' + esc(T("click_zoom", "clicca per ingrandire")) + ')' + srcLinkHtml + '</div>'
               + '</div>';
           }).join("")
@@ -2215,12 +2238,12 @@ QBANK_SCRIPT_JS = r"""
   }
 
   function renderLegalFooter() {
-    return '<div class="legal-footer">'
+    return '<footer class="legal-footer">'
       + '<span>' + esc(T("legal_disclaimer", "Solo uso didattico — Contenuti generati da AI (Google Gemini), non costituiscono parere medico o diagnosi clinica.")) + '</span>'
       + '<span class="legal-links">'
       + '<a class="legal-link coffee" href="javascript:void(0)" data-url="' + CLINSYM_COFFEE_URL + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + ico("coffee") + ' ' + esc(T("support_cta", "Offrimi un caffè")) + '</a>'
       + '<a class="legal-link" href="javascript:void(0)" data-url="' + CLINSYM_GITHUB_URL + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(T("github_lbl", "GitHub")) + ' ' + ico("ext") + '</a>'
-      + '</span></div>';
+      + '</span></footer>';
   }
 
   function renderSupportCard() {
@@ -2289,7 +2312,7 @@ QBANK_SCRIPT_JS = r"""
       : '<button type="button" class="pill-btn warn-btn" onclick="ClinSymApp.toggleParams(true)">' + ico("alert") + ' ' + esc(T("btn_zero_cards", "0 carte — Modifica filtro")) + '</button>';
 
     var qCountWord = totQ === 1 ? T("q_singular", "quesito") : T("q_plural", "quesiti");
-    return '<div class="main-wrap">'
+    return '<main class="main-wrap">'
       + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">'
       + '<div><h2 style="margin:0;font-size:1.25rem;">' + esc(T("sum_title", "Riepilogo della sessione")) + '</h2><div style="color:var(--text-muted);font-size:0.82rem;">' + totQ + ' ' + esc(qCountWord) + '</div></div>'
       + '<div style="display:flex;gap:8px;flex-wrap:wrap;">'
@@ -2303,7 +2326,7 @@ QBANK_SCRIPT_JS = r"""
       + (revQ > 0 ? '<div class="kpi-card"><div class="kpi-lbl">' + esc(T("kpi_rev", "Soluzioni Consultate")) + '</div><div class="kpi-val" style="color:var(--accent);">' + revQ + '</div><div class="kpi-sub">' + esc(T("kpi_rev_sub", "visualizzate senza risposta")) + '</div></div>' : '')
       + (unansQ > 0 ? '<div class="kpi-card"><div class="kpi-lbl">' + esc(T("kpi_unans", "Non Completati")) + '</div><div class="kpi-val" style="color:var(--warn);">' + unansQ + '</div><div class="kpi-sub">' + esc(T("kpi_unans_sub", "riprendibili in qualsiasi momento")) + '</div></div>' : '')
       + '</div>'
-      + specHtml + missedHtml + unansHtml + renderSupportCard() + renderLegalFooter() + '</div>';
+      + specHtml + missedHtml + unansHtml + renderSupportCard() + renderLegalFooter() + '</main>';
   }
 
   function renderDebriefSection(slot, q) {
@@ -2322,9 +2345,9 @@ QBANK_SCRIPT_JS = r"""
     var noLinksOpts = { allowLinks: false };
 
     var resBanner = revealedDirect
-      ? ('<div class="result-banner info"><div style="display:flex;align-items:center;gap:8px;">' + ico("eye") + '<span>' + esc(T("res_direct", "Soluzione consultata — Risposta corretta:")) + ' '
+      ? ('<div class="result-banner info" role="status" aria-live="polite"><div style="display:flex;align-items:center;gap:8px;">' + ico("eye") + '<span>' + esc(T("res_direct", "Soluzione consultata — Risposta corretta:")) + ' '
          + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text, noLinksOpts) + '</span></div></div>')
-      : ('<div class="result-banner ' + (isOk ? 'ok' : 'wrong') + '">'
+      : ('<div class="result-banner ' + (isOk ? 'ok' : 'wrong') + '" role="status" aria-live="polite">'
          + '<div style="display:flex;align-items:center;gap:8px;">' + (isOk ? ico("check") : ico("x")) + '<span>' + (isOk
              ? (esc(T("res_ok", "Risposta corretta")) + ' (' + esc(sel) + ') — ' + renderInlineMarkdown(q.correct_text, noLinksOpts))
              : (esc(T("res_wrong", "Risposta errata")) + ' (' + esc(sel) + ') ' + esc(T("res_corr_is", "— Risposta corretta:")) + ' ' + esc(corr) + ') ' + renderInlineMarkdown(q.correct_text, noLinksOpts)))
@@ -2394,14 +2417,14 @@ QBANK_SCRIPT_JS = r"""
       + quickChips.map(function(qp) {
         return '<button type="button" class="pill-btn tutor-action-btn" data-prompt="' + esc(qp) + '" ' + (chatPending ? 'disabled' : '') + ' onclick="ClinSymApp.askTutor(this.getAttribute(\'data-prompt\'))">' + esc(qp) + '</button>';
       }).join("") + '</div>'
-      + '<div id="tutorChatLog" class="chat-log">'
+      + '<div id="tutorChatLog" class="chat-log" role="log" aria-live="polite" aria-relevant="additions text">'
       + chatTurns.map(function(t) {
         return '<div class="chat-msg user">' + esc(t.q) + '</div><div class="chat-msg ai">' + formatChatText(t.a) + '</div>';
       }).join("")
       + (chatPending ? '<div class="chat-msg ai"><em>' + esc(T("tutor_thinking", "Elaborazione risposta in corso...")) + '</em></div>' : '')
       + '</div>'
       + '<div class="chat-input-row">'
-      + '<input id="tutorChatInput" class="chat-input" placeholder="' + esc(T("tutor_placeholder", "Poni una domanda su diagnosi differenziale, soglie o linee guida...")) + '" onkeydown="if(event.key===\'Enter\' && !event.isComposing) ClinSymApp.askTutorFromInput()" />'
+      + '<input id="tutorChatInput" class="chat-input" aria-label="' + esc(T("tutor_placeholder", "Poni una domanda su diagnosi differenziale, soglie o linee guida...")) + '" placeholder="' + esc(T("tutor_placeholder", "Poni una domanda su diagnosi differenziale, soglie o linee guida...")) + '" onkeydown="if(event.key===\'Enter\' && !event.isComposing) ClinSymApp.askTutorFromInput()" />'
       + '<button id="btnTutorAsk" type="button" class="pill-btn primary tutor-action-btn" onclick="ClinSymApp.askTutorFromInput()" ' + (chatPending ? 'disabled' : '') + '>' + ico("send") + ' ' + esc(T("btn_ask", "Invia")) + '</button>'
       + '</div></div>';
 
@@ -2429,6 +2452,43 @@ QBANK_SCRIPT_JS = r"""
         prevChatSelStart = prevChatEl.selectionStart || 0;
         prevChatSelEnd = prevChatEl.selectionEnd || 0;
       } catch (e) {}
+    }
+
+    var prevFocusId = "";
+    var activeBefore = document.activeElement;
+    if (activeBefore && activeBefore !== document.body && activeBefore !== document.documentElement) {
+      var actFocusAttr = (typeof activeBefore.getAttribute === "function") ? activeBefore.getAttribute("data-focus-id") : "";
+      prevFocusId = String(actFocusAttr || activeBefore.id || "");
+    }
+
+    function restoreFocusAfterRender() {
+      if (sameSlot && prevChatFocused) {
+        var newChat = document.getElementById("tutorChatInput");
+        if (newChat) {
+          if (prevChatVal) newChat.value = prevChatVal;
+          if (typeof newChat.focus === "function") newChat.focus();
+          try { newChat.setSelectionRange(prevChatSelStart, prevChatSelEnd); } catch (e) {}
+          return;
+        }
+      }
+      if (prevFocusId) {
+        var safeFid = prevFocusId.replace(/["\\]/g, "");
+        var targetEl = (root && typeof root.querySelector === "function")
+          ? root.querySelector('[data-focus-id="' + safeFid + '"]')
+          : null;
+        if (!targetEl && document.getElementById) {
+          targetEl = document.getElementById(prevFocusId);
+        }
+        if (targetEl && !targetEl.disabled && typeof targetEl.focus === "function") {
+          try { targetEl.focus({ preventScroll: true }); } catch (e) { try { targetEl.focus(); } catch (_e) {} }
+        }
+      }
+    }
+
+    var uiLangCode = String(state.ui_language || "en").toLowerCase().slice(0, 2);
+    if (["it", "en", "es", "fr", "de"].indexOf(uiLangCode) === -1) uiLangCode = "en";
+    if (document.documentElement && typeof document.documentElement.setAttribute === "function") {
+      document.documentElement.setAttribute("lang", uiLangCode);
     }
 
     var openDetailsKeys = {};
@@ -2472,46 +2532,64 @@ QBANK_SCRIPT_JS = r"""
 
     var paramsVis = isParamsVisible();
     // Clean brand header: strictly "ClinSym" with nothing below the logo
-    var topbar = '<div class="topbar"><div class="topbar-inner">'
+    var topbar = '<header class="topbar"><div class="topbar-inner">'
       + '<div class="topbar-row">'
       + '<div class="brand-group">'
-      + '<div class="brand-icon"><svg viewBox="0 0 40 40" width="22" height="22"><polyline points="7,21 13,21 16,12 20,29 24,16 27,21 33,21" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
+      + '<div class="brand-icon"><svg viewBox="0 0 40 40" width="22" height="22" aria-hidden="true"><polyline points="7,21 13,21 16,12 20,29 24,16 27,21 33,21" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
       + '<div class="brand-text-wrap"><div class="brand-title">ClinSym</div></div></div>'
       + '<div class="toolbar-actions">'
-      + '<button type="button" class="pill-btn ' + (paramsVis && !viewSummary ? 'active' : '') + '" onclick="ClinSymApp.toggleParams()" title="' + esc(T("btn_params_tip")) + '">' + ico("sliders") + ' ' + esc(T("btn_params", "Parametri")) + '</button>'
-      + (slots.length > 0 ? '<button type="button" class="pill-btn ' + (viewSummary ? 'active' : '') + '" onclick="ClinSymApp.toggleSummary()">' + ico("chart") + ' ' + esc(T("btn_summary", "Riepilogo")) + '</button>' : '')
+      + '<button type="button" class="pill-btn ' + (paramsVis && !viewSummary ? 'active' : '') + '" data-focus-id="btn-params" aria-expanded="' + (paramsVis && !viewSummary ? 'true' : 'false') + '" onclick="ClinSymApp.toggleParams()" title="' + esc(T("btn_params_tip")) + '">' + ico("sliders") + ' ' + esc(T("btn_params", "Parametri")) + '</button>'
+      + (slots.length > 0 ? '<button type="button" class="pill-btn ' + (viewSummary ? 'active' : '') + '" data-focus-id="btn-summary" aria-pressed="' + (viewSummary ? 'true' : 'false') + '" onclick="ClinSymApp.toggleSummary()">' + ico("chart") + ' ' + esc(T("btn_summary", "Riepilogo")) + '</button>' : '')
       + (slots.length > 0 && !viewSummary
           ? (matching === 0
-              ? '<button type="button" class="pill-btn warn-btn" onclick="ClinSymApp.toggleParams(true)">' + ico("alert") + ' ' + esc(T("btn_zero_cards", "0 carte — Modifica filtro")) + '</button>'
-              : '<button type="button" class="pill-btn primary" title="' + esc(nextDisabledTitle) + '" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_next_q", "Prossimo quesito")) + '</button>')
+              ? '<button type="button" class="pill-btn warn-btn" data-focus-id="btn-next-q" onclick="ClinSymApp.toggleParams(true)">' + ico("alert") + ' ' + esc(T("btn_zero_cards", "0 carte — Modifica filtro")) + '</button>'
+              : '<button type="button" class="pill-btn primary" data-focus-id="btn-next-q" title="' + esc(nextDisabledTitle) + '" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_next_q", "Prossimo quesito")) + '</button>')
           : '')
       + '</div></div>';
 
     if (slots.length > 0) {
-      topbar += '<div class="q-rail">'
+      topbar += '<nav class="q-rail" aria-label="' + esc(T("aria_q_rail", "Navigazione quesiti")) + '">'
         + slots.map(function(s, i) {
           if (!s || typeof s !== "object") return "";
           var cls = "q-pill";
-          if (s.status === "generating" || s.status === "pending") cls += " generating";
-          else if (s.submitted) {
-            if (s.revealed_without_answer) cls += " revealed";
-            else if (s.is_correct === true) cls += " correct";
-            else if (s.is_correct === false) cls += " wrong";
+          var symHtml = "";
+          var statusLbl = T("aria_status_pending", "Non completato");
+          if (s.status === "generating" || s.status === "pending") {
+            cls += " generating";
+            symHtml = '<span aria-hidden="true">' + ico("loader") + '</span>';
+            statusLbl = T("aria_status_generating", "In generazione");
+          } else if (s.status === "error") {
+            symHtml = '<span aria-hidden="true">!</span>';
+            statusLbl = T("aria_status_error", "Errore di generazione");
+          } else if (s.submitted) {
+            if (s.revealed_without_answer) {
+              cls += " revealed";
+              symHtml = '<span aria-hidden="true">' + ico("eye") + '</span>';
+              statusLbl = T("aria_status_revealed", "Soluzione consultata");
+            } else if (s.is_correct === true) {
+              cls += " correct";
+              symHtml = '<span aria-hidden="true">✓</span>';
+              statusLbl = T("aria_status_correct", "Risposta corretta");
+            } else if (s.is_correct === false) {
+              cls += " wrong";
+              symHtml = '<span aria-hidden="true">✗</span>';
+              statusLbl = T("aria_status_wrong", "Risposta errata");
+            }
           }
-          if (i === curIdx && !viewSummary) cls += " current";
-          var symHtml = (s.status === "generating" || s.status === "pending")
-            ? ico("loader")
-            : (s.status === "error" ? "!" : (s.submitted && s.revealed_without_answer ? ico("eye") : ""));
-          return '<button type="button" class="' + cls + '" onclick="ClinSymApp.goToQuestion(' + i + ')">' + (i + 1) + (symHtml ? (' ' + symHtml) : '') + '</button>';
+          var isCurPill = (i === curIdx && !viewSummary);
+          if (isCurPill) cls += " current";
+          var pillLabel = T("q_upper", "CASO") + " #" + (i + 1) + " — " + statusLbl;
+          return '<button type="button" class="' + cls + '" data-focus-id="q-pill-' + i + '" aria-label="' + esc(pillLabel) + '"' + (isCurPill ? ' aria-current="step"' : '') + ' onclick="ClinSymApp.goToQuestion(' + i + ')">' + (i + 1) + (symHtml ? (' ' + symHtml) : '') + '</button>';
         }).join("")
-        + '<button type="button" class="q-pill add-next" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + ' title="' + esc(nextDisabledTitle) + '">' + ico("plus") + ' ' + esc(T("btn_new_pill", "Nuovo")) + '</button>'
-        + '</div>';
+        + '<button type="button" class="q-pill add-next" data-focus-id="q-pill-new" onclick="ClinSymApp.generateNext()" ' + (canGenNext ? '' : 'disabled') + ' title="' + esc(nextDisabledTitle) + '">' + ico("plus") + ' ' + esc(T("btn_new_pill", "Nuovo")) + '</button>'
+        + '</nav>';
     }
-    topbar += '</div></div>';
+    topbar += '</div></header>';
 
     if (viewSummary) {
       root.innerHTML = topbar + renderSummaryView();
       lastRenderedSlotIdx = -1;
+      restoreFocusAfterRender();
       return;
     }
 
@@ -2521,14 +2599,14 @@ QBANK_SCRIPT_JS = r"""
       var canStart = Boolean(matching > 0 && aiOnline && !isGen);
       var warnNote = "";
       if (!matching) {
-        warnNote = '<div style="color:var(--warn);font-weight:700;font-size:0.86rem;margin-bottom:12px;">' + esc(T("zero_filter_warn")) + '</div>';
+        warnNote = '<div role="alert" style="color:var(--warn);font-weight:700;font-size:0.86rem;margin-bottom:12px;">' + esc(T("zero_filter_warn")) + '</div>';
       } else if (aiChecking) {
-        warnNote = '<div style="color:var(--text-muted);font-weight:600;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_checking", "Verifica connessione Gemini...")) + '</div>';
+        warnNote = '<div role="status" aria-live="polite" style="color:var(--text-muted);font-weight:600;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_checking", "Verifica connessione Gemini...")) + '</div>';
       } else if (!aiOnline) {
-        warnNote = '<div style="color:var(--warn);font-weight:700;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_offline_msg")) + '</div>'
+        warnNote = '<div role="alert" style="color:var(--warn);font-weight:700;font-size:0.86rem;margin-bottom:12px;">' + esc(T("ai_offline_msg")) + '</div>'
           + '<div style="margin-bottom:14px;"><button type="button" class="pill-btn" onclick="ClinSymApp.reprobeAi()">' + ico("refresh") + ' ' + esc(T("btn_reprobe", "Verifica connessione")) + '</button></div>';
       }
-      root.innerHTML = topbar + '<div class="main-wrap">'
+      root.innerHTML = topbar + '<main class="main-wrap">'
         + paramsBlock
         + '<div class="center-state">'
         + '<h2 style="margin:0 0 8px 0;font-size:1.22rem;">' + esc(T("welcome_title", "Sessione clinica pronta")) + '</h2>'
@@ -2538,36 +2616,39 @@ QBANK_SCRIPT_JS = r"""
         + esc(T("welcome_body_4", "")) + '</div>'
         + warnNote
         + '<button type="button" class="pill-btn primary lg" onclick="ClinSymApp.generateNext()" ' + (canStart ? '' : 'disabled') + '>' + ico("play") + ' ' + esc(T("btn_gen_first", "Genera primo quesito")) + '</button>'
-        + '</div></div>';
+        + '</div></main>';
       lastRenderedSlotIdx = -1;
+      restoreFocusAfterRender();
       return;
     }
 
     if (slot.status === "pending" || slot.status === "generating") {
-      root.innerHTML = topbar + '<div class="main-wrap">'
+      root.innerHTML = topbar + '<main class="main-wrap">'
         + paramsBlock
-        + '<div class="center-state">'
-        + '<div class="spinner"></div>'
+        + '<div class="center-state" role="status" aria-live="polite" aria-busy="true">'
+        + '<div class="spinner" aria-hidden="true"></div>'
         + '<h3 style="margin:0 0 6px 0;font-size:1.05rem;">' + esc(T("generating_q", "Preparazione caso clinico")) + ' #' + (curIdx + 1) + '</h3>'
         + '<div style="color:var(--text-muted);font-size:0.86rem;margin-bottom:16px;">' + esc(slot.status_message || "...") + '</div>'
         + '<button type="button" class="pill-btn" onclick="ClinSymApp.cancelGeneration()">' + ico("x") + ' ' + esc(T("btn_cancel_gen", "Annulla")) + '</button>'
-        + '</div></div>';
+        + '</div></main>';
       lastRenderedSlotIdx = curIdx;
+      restoreFocusAfterRender();
       return;
     }
 
     if (slot.status === "error" || !slot.question) {
-      root.innerHTML = topbar + '<div class="main-wrap">'
+      root.innerHTML = topbar + '<main class="main-wrap">'
         + paramsBlock
-        + '<div class="center-state">'
+        + '<div class="center-state" role="alert" aria-live="assertive">'
         + '<h3 style="margin:0 0 8px 0;font-size:1.05rem;">' + esc(T("error_q", "Generazione non completata")) + ' #' + (curIdx + 1) + '</h3>'
         + '<div style="color:var(--crit);font-size:0.84rem;max-width:600px;margin:0 auto 16px auto;">' + esc(slot.error_message || "") + '</div>'
         + '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">'
         + '<button type="button" class="pill-btn primary" ' + (isGen ? 'disabled' : '') + ' onclick="ClinSymApp.retryQuestion(' + curIdx + ')">' + ico("refresh") + ' ' + esc(T("btn_retry", "Riprova")) + '</button>'
         + '<button type="button" class="pill-btn" onclick="ClinSymApp.openSettings()">' + ico("settings") + ' ' + esc(T("btn_settings", "Impostazioni")) + '</button>'
         + '<button type="button" class="pill-btn" ' + (isGen ? 'disabled' : '') + ' onclick="ClinSymApp.discardErrorSlot(' + curIdx + ')">' + ico("x") + ' ' + esc(T("btn_discard", "Rimuovi")) + '</button>'
-        + '</div></div></div>';
+        + '</div></div></main>';
       lastRenderedSlotIdx = curIdx;
+      restoreFocusAfterRender();
       return;
     }
 
@@ -2613,7 +2694,7 @@ QBANK_SCRIPT_JS = r"""
         var srcLinkHtml = srcUrl
           ? (' · <a class="media-src-link" href="javascript:void(0)" data-url="' + esc(srcUrl) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(T("media_source_link", "Fonte originale")) + '</a>')
           : '';
-        return '<div class="media-fig"><img src="' + esc(uri) + '" alt="' + esc(cap) + '" onclick="ClinSymApp.openLightbox(this.src, this.alt)" /><div class="media-cap">' + esc(cap) + ' (' + esc(T("click_zoom", "clicca per ingrandire")) + ')' + srcLinkHtml + '</div></div>';
+        return '<div class="media-fig"><button type="button" class="img-zoom-btn" aria-label="' + esc(cap + ' — ' + T("click_zoom", "clicca per ingrandire")) + '" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt)"><img src="' + esc(uri) + '" alt="' + esc(cap) + '" /></button><div class="media-cap">' + esc(cap) + ' (' + esc(T("click_zoom", "clicca per ingrandire")) + ')' + srcLinkHtml + '</div></div>';
       }).join("");
     }
 
@@ -2633,7 +2714,7 @@ QBANK_SCRIPT_JS = r"""
     var patCap = (paz.iniziali || T("patient_fallback", "Paziente")) + " — " + etaText + " (" + (paz.sesso || "M") + ")";
     var patientCardHtml = patSvgUri
       ? '<div class="card patient-svg-card">'
-        + '<div class="patient-svg-frame" tabindex="0" role="button" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'portrait\');" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault(); var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'portrait\');}">'
+        + '<div class="patient-svg-frame" tabindex="0" role="button" aria-label="' + esc(patCap + ' — ' + T("click_zoom", "clicca per ingrandire")) + '" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'portrait\');" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault(); var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'portrait\');}">'
         + '<img src="' + esc(patSvgUri) + '" alt="' + esc(patCap) + '" decoding="sync" />'
         + '<span class="patient-svg-zoom" aria-hidden="true">' + ico("zoom") + '</span>'
         + '</div></div>'
@@ -2642,11 +2723,11 @@ QBANK_SCRIPT_JS = r"""
     var clinicalRightHtml = '<div><div class="card">'
       + '<div class="card-header"><div class="card-title">' + esc(T("card_vignette", "Anamnesi e presentazione")) + '</div>'
       + '<div style="display:flex;gap:8px;flex-wrap:wrap;">'
-      + '<button type="button" class="pill-btn ' + (slot.show_key_clues ? 'active' : '') + '" onclick="ClinSymApp.toggleKeyClues()">' + ico("sparkles") + ' ' + esc(T("btn_key_clues", "Indizi chiave")) + '</button>'
-      + '<button type="button" class="pill-btn" onclick="ClinSymApp.highlightSelection()">' + ico("highlight") + ' ' + esc(T("btn_highlight", "Evidenzia")) + '</button>'
-      + (hasUserHl ? '<button type="button" class="pill-btn" onclick="ClinSymApp.clearHighlights()">' + ico("x") + ' ' + esc(T("btn_clear_hl", "Pulisci")) + '</button>' : '')
+      + '<button type="button" class="pill-btn ' + (slot.show_key_clues ? 'active' : '') + '" data-focus-id="btn-key-clues" aria-pressed="' + (slot.show_key_clues ? 'true' : 'false') + '" onclick="ClinSymApp.toggleKeyClues()">' + ico("sparkles") + ' ' + esc(T("btn_key_clues", "Indizi chiave")) + '</button>'
+      + '<button type="button" class="pill-btn" data-focus-id="btn-highlight" onclick="ClinSymApp.highlightSelection()">' + ico("highlight") + ' ' + esc(T("btn_highlight", "Evidenzia")) + '</button>'
+      + (hasUserHl ? '<button type="button" class="pill-btn" data-focus-id="btn-clear-hl" onclick="ClinSymApp.clearHighlights()">' + ico("x") + ' ' + esc(T("btn_clear_hl", "Pulisci")) + '</button>' : '')
       + '</div></div>'
-      + (highlightHint ? ('<div class="hl-notice">' + esc(highlightHint) + '</div>') : '')
+      + (highlightHint ? ('<div class="hl-notice" role="status" aria-live="polite">' + esc(highlightHint) + '</div>') : '')
       + (paz.aspetto_generale ? ('<div style="margin-bottom:7px;font-size:0.84rem;color:var(--text-muted);"><strong>' + esc(T("general_inspect", "Ispezione generale:")) + '</strong> ' + renderInlineMarkdown(paz.aspetto_generale, qNoLinks) + '</div>') : '')
       + '<div class="vignette-text" data-hl-field="pres">' + presHtml + '</div>'
       + '</div>'
@@ -2685,13 +2766,19 @@ QBANK_SCRIPT_JS = r"""
       }
       var ctxAttr = revealed
         ? ''
-        : ' tabindex="0" role="button" onkeydown="if(event.target!==this)return;if(event.key===\'Enter\'){event.preventDefault();if(this.classList.contains(\'selected\')){ClinSymApp.submitAnswer();}else{ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}}else if(event.key===\' \'){event.preventDefault();ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}" oncontextmenu="event.preventDefault(); ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"';
-      return '<div class="' + cls + '" data-letter="' + esc(ltr) + '" onclick="ClinSymApp.selectOption(this.getAttribute(\'data-letter\'))"' + ctxAttr + '>'
+        : ' tabindex="0" role="radio" aria-checked="' + (isSel ? 'true' : 'false') + '" onkeydown="if(event.target!==this)return;if(event.key===\'Enter\'){event.preventDefault();if(this.classList.contains(\'selected\')){ClinSymApp.submitAnswer();}else{ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}}else if(event.key===\' \'){event.preventDefault();ClinSymApp.selectOption(this.getAttribute(\'data-letter\'));}" oncontextmenu="event.preventDefault(); ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"';
+      var strikeLbl = T("aria_strike_opt", "Escludi opzione") + " " + ltr;
+      var strikeBtnHtml = !revealed
+        ? ('<button type="button" class="strike-btn" data-letter="' + esc(ltr) + '" data-focus-id="strike-' + esc(ltr) + '" aria-label="' + esc(strikeLbl) + '" title="' + esc(strikeLbl) + '" aria-pressed="' + (isStruck ? 'true' : 'false') + '" onclick="ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"><span aria-hidden="true" style="text-decoration:line-through">S</span></button>')
+        : '';
+      return '<div class="opt-row' + (!revealed && isStruck ? ' struck' : '') + '">'
+        + '<div class="' + cls + '" data-letter="' + esc(ltr) + '" data-focus-id="opt-' + esc(ltr) + '" onclick="ClinSymApp.selectOption(this.getAttribute(\'data-letter\'))"' + ctxAttr + '>'
         + '<div class="opt-letter">' + esc(ltr) + '</div>'
         + '<div class="opt-body"><div class="opt-text">' + renderInlineMarkdown(opt.testo, qNoLinks) + statusBadge + '</div>'
         + (revealed && opt.spiegazione ? ('<div class="opt-expl">' + renderMarkdown(opt.spiegazione, qExplLinks) + '</div>') : '')
         + '</div>'
-        + (!revealed ? ('<button type="button" class="strike-btn" data-letter="' + esc(ltr) + '" onclick="event.stopPropagation(); ClinSymApp.toggleStrike(this.getAttribute(\'data-letter\'))"><span style="text-decoration:line-through">S</span></button>') : '')
+        + '</div>'
+        + strikeBtnHtml
         + '</div>';
     }).join("");
 
@@ -2704,11 +2791,11 @@ QBANK_SCRIPT_JS = r"""
       actionRow = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap;">'
         + '<div>'
         + (q.attending_tip && !slot.show_attending_tip
-            ? '<button type="button" class="pill-btn" onclick="ClinSymApp.revealTip()">' + ico("tip") + ' ' + esc(T("btn_tip", "Suggerimento")) + '</button>'
+            ? '<button type="button" class="pill-btn" data-focus-id="btn-tip" onclick="ClinSymApp.revealTip()">' + ico("tip") + ' ' + esc(T("btn_tip", "Suggerimento")) + '</button>'
             : '')
         + '</div>'
         + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
-        + '<button type="button" class="pill-btn" onclick="ClinSymApp.revealSolution()" title="' + esc(T("btn_reveal_tip")) + '">' + ico("eye") + ' ' + esc(T("btn_reveal", "Mostra soluzione")) + '</button>'
+        + '<button type="button" class="pill-btn" data-focus-id="btn-reveal" onclick="ClinSymApp.revealSolution()" title="' + esc(T("btn_reveal_tip")) + '">' + ico("eye") + ' ' + esc(T("btn_reveal", "Mostra soluzione")) + '</button>'
         + '<button id="btnSubmitAnswer" type="button" class="pill-btn primary" onclick="ClinSymApp.submitAnswer()" ' + (slot.selected_letter ? '' : 'disabled') + '>' + ico("check") + ' ' + esc(T("btn_submit", "Conferma risposta")) + '</button>'
         + '</div>'
         + '</div>';
@@ -2720,7 +2807,7 @@ QBANK_SCRIPT_JS = r"""
       + '<span style="font-size:0.74rem;color:var(--text-muted);">' + esc(T("mcq_shortcuts")) + '</span></div>'
       + tipHtml
       + '<div class="question-stem">' + renderInlineMarkdown(domandaTxt, qNoLinks) + '</div>'
-      + '<div class="opt-list">' + optsHtml + '</div>'
+      + '<div class="opt-list" role="radiogroup" aria-label="' + esc(T("aria_options_group", "Opzioni di risposta")) + '">' + optsHtml + '</div>'
       + actionRow
       + '</div>';
 
@@ -2742,17 +2829,23 @@ QBANK_SCRIPT_JS = r"""
       + nextFooterBtn
       + '</div></div>';
 
-    root.innerHTML = topbar + '<div class="main-wrap">'
+    var rawQLang = String(state.question_language_resolved || p.question_language || "auto").toLowerCase().slice(0, 2);
+    var qLangCode = (["it", "en", "es", "fr", "de"].indexOf(rawQLang) !== -1) ? rawQLang : uiLangCode;
+    var caseLangAttr = (qLangCode && qLangCode !== uiLangCode) ? (' lang="' + esc(qLangCode) + '"') : '';
+
+    root.innerHTML = topbar + '<main class="main-wrap">'
       + paramsBlock
+      + '<article class="case-article"' + caseLangAttr + '>'
       + bannerHtml
       + renderVitals(vit)
       + vignetteBlock
       + renderReports(q.esami_effettuati, revealed)
       + mcqCard
       + (revealed ? renderDebriefSection(slot, q) : '')
+      + '</article>'
       + footerNav
       + renderLegalFooter()
-      + '</div>';
+      + '</main>';
 
     lastRenderedSlotIdx = curIdx;
 
@@ -2766,15 +2859,10 @@ QBANK_SCRIPT_JS = r"""
       var newChatEl = document.getElementById("tutorChatInput");
       if (newChatEl && prevChatVal) {
         newChatEl.value = prevChatVal;
-        if (prevChatFocused) {
-          newChatEl.focus();
-          try { newChatEl.setSelectionRange(prevChatSelStart, prevChatSelEnd); } catch (e) {}
-        }
-      } else if (newChatEl && prevChatFocused) {
-        newChatEl.focus();
       }
       window.scrollTo(0, prevScrollY);
     }
+    restoreFocusAfterRender();
     var curPill = root.querySelector(".q-pill.current");
     if (curPill && curPill.scrollIntoView) {
       try { curPill.scrollIntoView({ inline: "nearest", block: "nearest" }); } catch (e) {}
@@ -2799,10 +2887,27 @@ QBANK_SCRIPT_JS = r"""
       var items = document.querySelectorAll(".opt-item[data-letter]");
       for (var i = 0; i < items.length; i++) {
         var ltr = items[i].getAttribute("data-letter");
-        if (ltr === sel) items[i].classList.add("selected");
+        var isSelNow = (ltr === sel);
+        var isStruckNow = (list.indexOf(ltr) !== -1);
+        if (isSelNow) items[i].classList.add("selected");
         else items[i].classList.remove("selected");
-        if (list.indexOf(ltr) !== -1) items[i].classList.add("struck");
+        if (isStruckNow) items[i].classList.add("struck");
         else items[i].classList.remove("struck");
+        if (typeof items[i].setAttribute === "function") {
+          items[i].setAttribute("aria-checked", isSelNow ? "true" : "false");
+        }
+        var rowEl = (typeof items[i].closest === "function") ? items[i].closest(".opt-row") : null;
+        if (rowEl && rowEl.classList) {
+          if (isStruckNow) rowEl.classList.add("struck");
+          else rowEl.classList.remove("struck");
+        }
+      }
+      var strikeBtns = document.querySelectorAll(".strike-btn[data-letter]");
+      for (var sIdx = 0; sIdx < strikeBtns.length; sIdx++) {
+        var sLtr = strikeBtns[sIdx].getAttribute("data-letter");
+        if (typeof strikeBtns[sIdx].setAttribute === "function") {
+          strikeBtns[sIdx].setAttribute("aria-pressed", list.indexOf(sLtr) !== -1 ? "true" : "false");
+        }
       }
       var btnSub = document.getElementById("btnSubmitAnswer");
       if (btnSub) btnSub.disabled = !sel;
@@ -2986,8 +3091,11 @@ QBANK_SCRIPT_JS = r"""
       var lb = document.getElementById("imgLightbox");
       var img = document.getElementById("lightboxImg");
       var cp = document.getElementById("lightboxCap");
+      var appEl = document.getElementById("app");
       if (lb && img) {
         this._lastLightboxTrigger = document.activeElement;
+        var trg = this._lastLightboxTrigger;
+        this._lastLightboxFocusId = (trg && typeof trg.getAttribute === "function" && trg.getAttribute("data-focus-id")) || (trg && trg.id) || "";
         img.classList.remove("is-svg", "is-svg-wide");
         if (/^data:image\/svg\+xml;/i.test(cleanSrc)) {
           img.classList.add(svgMode === "wide" ? "is-svg-wide" : "is-svg");
@@ -2995,6 +3103,10 @@ QBANK_SCRIPT_JS = r"""
         img.src = cleanSrc;
         img.alt = cap || "";
         if (cp) cp.textContent = cap || "";
+        if (appEl) {
+          appEl.inert = true;
+          if (typeof appEl.setAttribute === "function") appEl.setAttribute("aria-hidden", "true");
+        }
         document.body.style.overflow = "hidden";
         lb.classList.add("open");
         var closeBtn = lb.querySelector(".lightbox-close");
@@ -3006,7 +3118,12 @@ QBANK_SCRIPT_JS = r"""
     closeLightbox: function() {
       var lb = document.getElementById("imgLightbox");
       var img = document.getElementById("lightboxImg");
+      var appEl = document.getElementById("app");
       if (lb) lb.classList.remove("open");
+      if (appEl) {
+        appEl.inert = false;
+        if (typeof appEl.removeAttribute === "function") appEl.removeAttribute("aria-hidden");
+      }
       if (img) {
         img.classList.remove("is-svg", "is-svg-wide");
         img.removeAttribute("src");
@@ -3014,9 +3131,16 @@ QBANK_SCRIPT_JS = r"""
       }
       document.body.style.overflow = "";
       var prev = this._lastLightboxTrigger;
+      var prevFid = this._lastLightboxFocusId || "";
       this._lastLightboxTrigger = null;
-      if (prev && typeof prev.focus === "function" && document.contains(prev)) {
+      this._lastLightboxFocusId = "";
+      if (prev && typeof prev.focus === "function" && (!document.contains || document.contains(prev))) {
         try { prev.focus(); } catch (e) {}
+      } else if (prevFid && document.querySelector) {
+        var fallbackEl = document.querySelector('[data-focus-id="' + prevFid.replace(/["\\]/g, "") + '"]') || (document.getElementById ? document.getElementById(prevFid) : null);
+        if (fallbackEl && typeof fallbackEl.focus === "function") {
+          try { fallbackEl.focus(); } catch (e) {}
+        }
       }
     },
     notifyReady: function() {
@@ -3039,6 +3163,34 @@ QBANK_SCRIPT_JS = r"""
     var lb = document.getElementById("imgLightbox");
     if (lb && lb.classList.contains("open")) {
       if (ev.key === "Escape") { ev.preventDefault(); ClinSymApp.closeLightbox(); }
+      else if (ev.key === "Tab") {
+        ev.preventDefault();
+        var focusables = lb.querySelectorAll
+          ? lb.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+          : [];
+        if (focusables && focusables.length > 0) {
+          var firstEl = focusables[0];
+          var lastEl = focusables[focusables.length - 1];
+          var curActive = document.activeElement;
+          if (focusables.length === 1) {
+            if (typeof firstEl.focus === "function") firstEl.focus();
+          } else if (ev.shiftKey) {
+            if (curActive === firstEl) { if (typeof lastEl.focus === "function") lastEl.focus(); }
+            else {
+              var idxPrev = Array.prototype.indexOf.call(focusables, curActive);
+              var targetPrev = idxPrev > 0 ? focusables[idxPrev - 1] : lastEl;
+              if (targetPrev && typeof targetPrev.focus === "function") targetPrev.focus();
+            }
+          } else {
+            if (curActive === lastEl) { if (typeof firstEl.focus === "function") firstEl.focus(); }
+            else {
+              var idxNext = Array.prototype.indexOf.call(focusables, curActive);
+              var targetNext = (idxNext >= 0 && idxNext + 1 < focusables.length) ? focusables[idxNext + 1] : firstEl;
+              if (targetNext && typeof targetNext.focus === "function") targetNext.focus();
+            }
+          }
+        }
+      }
       return;
     }
 
@@ -3078,7 +3230,7 @@ QBANK_SCRIPT_JS = r"""
       return;
     }
     if (ev.key === "Enter") {
-      if (ev.target && ev.target.closest && ev.target.closest("button, a, summary, [role='button']")) {
+      if (ev.target && ev.target.closest && ev.target.closest("button, a, summary, [role='button'], [role='radio']")) {
         return;
       }
       if (!slot.submitted && slot.selected_letter) {

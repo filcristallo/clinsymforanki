@@ -16,7 +16,7 @@ from typing import Any
 import uuid
 
 from .card_extractor import ExtractedCard, filter_extracted_cards, is_card_suspended, pick_next_card_seed
-from .i18n import normalize_question_lang
+from .i18n import DEFAULT_LANGUAGE, normalize_lang, normalize_question_lang, tr
 from .storage import (
     delete_session_snapshot,
     load_session_snapshot,
@@ -42,7 +42,7 @@ DEFAULT_QUIZ_PARAMS: dict[str, Any] = {
 class SessionQuestionSlot:
     index: int
     status: str = "pending"  # pending | generating | ready | error
-    status_message: str = "Pronto per la generazione..."
+    status_message: str = ""
     error_message: str = ""
     seed_cards: list[dict[str, Any]] = field(default_factory=list)
     used_params: dict[str, Any] = field(default_factory=dict)
@@ -90,7 +90,7 @@ class QBankSession:
     def __init__(
         self,
         session_id: str | None = None,
-        title: str = "Sessione ClinSym",
+        title: str = "ClinSym Session",
         pool_cards: list[dict[str, Any]] | None = None,
         quiz_params: dict[str, Any] | None = None,
         used_nids: list[int] | None = None,
@@ -98,6 +98,7 @@ class QBankSession:
         created_at: float | None = None,
         current_index: int = 0,
         completed: bool = False,
+        ui_language: str = DEFAULT_LANGUAGE,
     ) -> None:
         self.session_id = session_id or f"sess_{int(time.time())}_{uuid.uuid4().hex[:6]}"
         self.title = title
@@ -108,6 +109,7 @@ class QBankSession:
         self.created_at = float(created_at or time.time())
         self.current_index = int(current_index)
         self.completed = bool(completed)
+        self.ui_language = normalize_lang(ui_language)
         self._pool_persisted_id: str | None = None
         self._pool_cards_cache: list[ExtractedCard] | None = None
         self._pool_cards_cache_sig: tuple[int, int] | None = None
@@ -121,15 +123,30 @@ class QBankSession:
         settings: dict[str, Any] | None = None,
     ) -> "QBankSession":
         cfg = settings or {}
+        ui_lang = normalize_lang(cfg.get("ui_language", DEFAULT_LANGUAGE))
         decks = sorted({c.deck_name for c in cards if c.deck_name})
         if title and title.strip():
             auto_title = title.strip()
         elif len(decks) == 1:
             auto_title = decks[0].split("::")[-1]
         elif len(decks) > 1:
-            auto_title = f"{len(decks)} mazzi ({len(cards)} carte)"
+            auto_title = tr(
+                ui_lang,
+                it=f"{len(decks)} mazzi ({len(cards)} carte)",
+                en=f"{len(decks)} decks ({len(cards)} cards)",
+                es=f"{len(decks)} mazos ({len(cards)} tarjetas)",
+                fr=f"{len(decks)} paquets ({len(cards)} cartes)",
+                de=f"{len(decks)} Stapel ({len(cards)} Karten)",
+            )
         else:
-            auto_title = f"Sessione ClinSym ({len(cards)} carte)"
+            auto_title = tr(
+                ui_lang,
+                it=f"Sessione ClinSym ({len(cards)} carte)",
+                en=f"ClinSym Session ({len(cards)} cards)",
+                es=f"Sesión ClinSym ({len(cards)} tarjetas)",
+                fr=f"Session ClinSym ({len(cards)} cartes)",
+                de=f"ClinSym-Sitzung ({len(cards)} Karten)",
+            )
 
         params = {
             "card_filter": str(cfg.get("default_card_filter", "all")),
@@ -149,6 +166,7 @@ class QBankSession:
             slots=[],
             current_index=0,
             completed=False,
+            ui_language=ui_lang,
         )
 
     def get_pool_extracted_cards(self) -> list[ExtractedCard]:
@@ -245,7 +263,7 @@ class QBankSession:
         if self.slots:
             self.save()
 
-    def append_next_question_slot(self, seed: int | None = None) -> SessionQuestionSlot | None:
+    def append_next_question_slot(self, seed: int | None = None, lang: str | None = None) -> SessionQuestionSlot | None:
         """Create and append ONE new question slot using the current live `quiz_params`."""
         all_cards = self.get_pool_extracted_cards()
         if not all_cards:
@@ -270,11 +288,19 @@ class QBankSession:
             if c.nid not in self.used_nids:
                 self.used_nids.append(c.nid)
 
+        eff_lang = normalize_lang(lang or self.ui_language)
         new_idx = len(self.slots)
         slot = SessionQuestionSlot(
             index=new_idx,
             status="pending",
-            status_message="Preparazione del quesito clinico...",
+            status_message=tr(
+                eff_lang,
+                it="Preparazione del quesito clinico...",
+                en="Preparing clinical question...",
+                es="Preparando pregunta clínica...",
+                fr="Préparation de la question clinique...",
+                de="Klinische Frage wird vorbereitet...",
+            ),
             seed_cards=[c.to_dict() for c in chosen],
             used_params=dict(self.quiz_params),
         )
@@ -404,7 +430,32 @@ class QBankSession:
         self.completed = True
         self.save()
 
-    def compute_summary(self) -> dict[str, Any]:
+    def compute_summary(self, lang: str | None = None) -> dict[str, Any]:
+        eff_lang = normalize_lang(lang or self.ui_language)
+        spec_fallback = tr(
+            eff_lang,
+            it="Medicina Clinica",
+            en="Clinical Medicine",
+            es="Medicina Clínica",
+            fr="Médecine Clinique",
+            de="Klinische Medizin",
+        )
+        gen_fallback = tr(
+            eff_lang,
+            it="In generazione",
+            en="Generating",
+            es="Generando",
+            fr="En génération",
+            de="Wird erstellt",
+        )
+        case_word = tr(
+            eff_lang,
+            it="Caso",
+            en="Case",
+            es="Caso",
+            fr="Cas",
+            de="Fall",
+        )
         total = len(self.slots)
         answered = 0
         correct = 0
@@ -416,7 +467,7 @@ class QBankSession:
         missed_questions: list[dict[str, Any]] = []
 
         for s in self.slots:
-            spec = str((s.question or {}).get("specialita") or "Medicina Clinica") if s.question else "In generazione"
+            spec = str((s.question or {}).get("specialita") or spec_fallback) if s.question else gen_fallback
             if s.submitted and s.selected_letter:
                 answered += 1
                 st_row = by_specialty.setdefault(spec, {"total": 0, "correct": 0, "wrong": 0})
@@ -439,7 +490,7 @@ class QBankSession:
                     missed_questions.append(
                         {
                             "index": s.index,
-                            "title": str((s.question or {}).get("titolo_catalogo") or f"Caso #{s.index + 1}"),
+                            "title": str((s.question or {}).get("titolo_catalogo") or f"{case_word} #{s.index + 1}"),
                             "specialty": spec,
                             "selected": s.selected_letter,
                             "correct": str((s.question or {}).get("correct_letter") or ""),
@@ -635,7 +686,7 @@ class QBankSession:
             safe_sid = raw_sid or "".join(c for c in str(session_id or "") if c.isalnum() or c in ("_", "-"))[:64]
             loaded = cls(
                 session_id=safe_sid or "clinsym_session",
-                title=str(raw.get("title") or "Sessione ClinSym"),
+                title=str(raw.get("title") or "ClinSym Session"),
                 pool_cards=pool_cards,
                 quiz_params=raw.get("quiz_params") if isinstance(raw.get("quiz_params"), dict) else {},
                 used_nids=used_nids,

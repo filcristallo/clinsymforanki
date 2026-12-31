@@ -23,6 +23,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
+from .i18n import DEFAULT_LANGUAGE, tr
+
 
 BOILERPLATE_TITLES = {
     "indice", "sommario", "bibliografia", "prefazione", "introduzione", "appendice",
@@ -586,6 +588,7 @@ def _tokenize_pdf_bt_block(
 def _extract_pdf_text_pure_python(
     file_bytes: bytes,
     stop_event: Optional[threading.Event] = None,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> list[str]:
     """
     Universal cross-platform pure-Python PDF text extractor (macOS, Windows, Linux — zero external dependencies):
@@ -596,7 +599,16 @@ def _extract_pdf_text_pure_python(
     """
     _check_parse_stop(stop_event)
     if b"/Encrypt" in file_bytes and b"/Standard" in file_bytes:
-        raise ValueError("Il file PDF è protetto da password/crittografia e non può essere letto.")
+        raise ValueError(
+            tr(
+                lang,
+                it="Il file PDF è protetto da password/crittografia e non può essere letto.",
+                en="The PDF file is password-protected or encrypted and cannot be read.",
+                es="El archivo PDF está protegido con contraseña o cifrado y no se puede leer.",
+                fr="Le fichier PDF est protégé par mot de passe ou chiffré et ne peut pas être lu.",
+                de="Die PDF-Datei ist passwortgeschützt oder verschlüsselt und kann nicht gelesen werden.",
+            )
+        )
 
     pages_text: list[str] = []
 
@@ -698,6 +710,7 @@ def _parse_pdf(
     file_hash: str,
     progress_callback: Optional[Callable[[int, int], None]] = None,
     stop_event: Optional[threading.Event] = None,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> ParsedDocument:
     _check_parse_stop(stop_event)
     pages: list[ParsedPage] = []
@@ -721,7 +734,16 @@ def _parse_pdf(
         try:
             with pymupdf.open(stream=file_bytes, filetype="pdf") as doc:
                 if getattr(doc, "needs_pass", False):
-                    raise ValueError(f"Il file PDF '{filename}' è protetto da password e non può essere importato.")
+                    raise ValueError(
+                        tr(
+                            lang,
+                            it=f"Il file PDF '{filename}' è protetto da password e non può essere importato.",
+                            en=f"The PDF file '{filename}' is password-protected and cannot be imported.",
+                            es=f"El archivo PDF '{filename}' está protegido con contraseña y no se puede importar.",
+                            fr=f"Le fichier PDF '{filename}' est protégé par mot de passe et ne peut pas être importé.",
+                            de=f"Die PDF-Datei '{filename}' ist passwortgeschützt und kann nicht importiert werden.",
+                        )
+                    )
                 total_pages = min(len(doc), MAX_PDF_PAGES)
                 try:
                     for level, title, page_num in (doc.get_toc(simple=True) or []):
@@ -761,7 +783,16 @@ def _parse_pdf(
             mod = __import__(mod_name)
             reader = mod.PdfReader(io.BytesIO(file_bytes))
             if getattr(reader, "is_encrypted", False):
-                raise ValueError(f"Il file PDF '{filename}' è protetto da password e non può essere importato.")
+                raise ValueError(
+                    tr(
+                        lang,
+                        it=f"Il file PDF '{filename}' è protetto da password e non può essere importato.",
+                        en=f"The PDF file '{filename}' is password-protected and cannot be imported.",
+                        es=f"El archivo PDF '{filename}' está protegido con contraseña y no se puede importar.",
+                        fr=f"Le fichier PDF '{filename}' est protégé par mot de passe et ne peut pas être importé.",
+                        de=f"Die PDF-Datei '{filename}' ist passwortgeschützt und kann nicht importiert werden.",
+                    )
+                )
             acc_p = 0
             for p_idx, p in enumerate(reader.pages):
                 _check_parse_stop(stop_event)
@@ -851,7 +882,7 @@ def _parse_pdf(
 
     # 4. Pure-Python PDF text stream extractor fallback
     if not any(t.strip() for t in raw_page_texts):
-        raw_page_texts = _extract_pdf_text_pure_python(file_bytes, stop_event=stop_event)
+        raw_page_texts = _extract_pdf_text_pure_python(file_bytes, stop_event=stop_event, lang=lang)
 
     total = max(len(raw_page_texts), 1)
     for idx, raw_t in enumerate(raw_page_texts):
@@ -888,6 +919,7 @@ def _parse_docx(
     file_hash: str,
     progress_callback: Optional[Callable[[int, int], None]] = None,
     stop_event: Optional[threading.Event] = None,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> ParsedDocument:
     """Zero-dependency native DOCX parser via stdlib zipfile + XML ElementTree."""
     _check_parse_stop(stop_event)
@@ -896,14 +928,31 @@ def _parse_docx(
 
     with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
         if "word/document.xml" not in zf.namelist():
-            raise ValueError(f"File DOCX non valido: '{filename}' non contiene word/document.xml.")
+            raise ValueError(
+                tr(
+                    lang,
+                    it=f"File DOCX non valido: '{filename}' non contiene word/document.xml.",
+                    en=f"Invalid DOCX file: '{filename}' does not contain word/document.xml.",
+                    es=f"Archivo DOCX no válido: '{filename}' no contiene word/document.xml.",
+                    fr=f"Fichier DOCX invalide : '{filename}' ne contient pas word/document.xml.",
+                    de=f"Ungültige DOCX-Datei: '{filename}' enthält kein word/document.xml.",
+                )
+            )
         info = zf.getinfo("word/document.xml")
+        docx_limit_msg = tr(
+            lang,
+            it=f"Il documento DOCX '{filename}' supera il limite massimo di contenuto estraibile.",
+            en=f"The DOCX document '{filename}' exceeds the maximum extractable content limit.",
+            es=f"El documento DOCX '{filename}' supera el límite máximo de contenido extraíble.",
+            fr=f"Le document DOCX '{filename}' dépasse la limite maximale de contenu extractible.",
+            de=f"Das DOCX-Dokument '{filename}' überschreitet das maximale Limit für extrahierbare Inhalte.",
+        )
         if info.file_size > MAX_DOCX_XML_BYTES:
-            raise ValueError(f"Il documento DOCX '{filename}' supera il limite massimo di contenuto estraibile.")
+            raise ValueError(docx_limit_msg)
         with zf.open(info, "r") as zfp:
             xml_bytes = zfp.read(MAX_DOCX_XML_BYTES + 1)
         if len(xml_bytes) > MAX_DOCX_XML_BYTES:
-            raise ValueError(f"Il documento DOCX '{filename}' supera il limite massimo di contenuto estraibile.")
+            raise ValueError(docx_limit_msg)
 
     # Block XML DOCTYPE/ENTITY at any offset and in any XML encoding (UTF-8, UTF-16, etc.) via stdlib Expat
     from xml.parsers import expat
@@ -911,7 +960,16 @@ def _parse_docx(
     expat_parser = expat.ParserCreate()
 
     def _reject_dtd(*_args: Any, **_kwargs: Any) -> None:
-        raise ValueError(f"File DOCX '{filename}' rifiutato: dichiarazioni XML DOCTYPE/ENTITY non consentite.")
+        raise ValueError(
+            tr(
+                lang,
+                it=f"File DOCX '{filename}' rifiutato: dichiarazioni XML DOCTYPE/ENTITY non consentite.",
+                en=f"DOCX file '{filename}' rejected: XML DOCTYPE/ENTITY declarations are not allowed.",
+                es=f"Archivo DOCX '{filename}' rechazado: no se permiten declaraciones XML DOCTYPE/ENTITY.",
+                fr=f"Fichier DOCX '{filename}' refusé : les déclarations XML DOCTYPE/ENTITY ne sont pas autorisées.",
+                de=f"DOCX-Datei '{filename}' abgelehnt: XML-DOCTYPE/ENTITY-Deklarationen sind nicht zulässig.",
+            )
+        )
 
     expat_parser.StartDoctypeDeclHandler = _reject_dtd
     expat_parser.EntityDeclHandler = _reject_dtd
@@ -1065,18 +1123,36 @@ def parse_document(
     file_bytes: bytes,
     progress_callback: Optional[Callable[[int, int], None]] = None,
     stop_event: Optional[threading.Event] = None,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> ParsedDocument:
     _check_parse_stop(stop_event)
     if len(file_bytes) > MAX_DOCUMENT_BYTES:
+        max_mb = MAX_DOCUMENT_BYTES // (1024 * 1024)
         raise ValueError(
-            f"Il file '{filename}' supera la dimensione massima supportata ({MAX_DOCUMENT_BYTES // (1024 * 1024)} MB)."
+            tr(
+                lang,
+                it=f"Il file '{filename}' supera la dimensione massima supportata ({max_mb} MB).",
+                en=f"File '{filename}' exceeds the maximum supported size ({max_mb} MB).",
+                es=f"El archivo '{filename}' supera el tamaño máximo admitido ({max_mb} MB).",
+                fr=f"Le fichier '{filename}' dépasse la taille maximale prise en charge ({max_mb} Mo).",
+                de=f"Die Datei '{filename}' überschreitet die maximal unterstützte Größe ({max_mb} MB).",
+            )
         )
     file_hash = compute_bytes_hash(file_bytes)
     ext = Path(filename).suffix.lower()
     if ext == ".pdf":
-        return _parse_pdf(filename, file_bytes, file_hash, progress_callback, stop_event=stop_event)
+        return _parse_pdf(filename, file_bytes, file_hash, progress_callback, stop_event=stop_event, lang=lang)
     if ext == ".docx":
-        return _parse_docx(filename, file_bytes, file_hash, progress_callback, stop_event=stop_event)
+        return _parse_docx(filename, file_bytes, file_hash, progress_callback, stop_event=stop_event, lang=lang)
     if ext in {".txt", ".md", ".markdown"}:
         return _parse_text_or_markdown(filename, file_bytes, file_hash, progress_callback, stop_event=stop_event)
-    raise ValueError(f"Formato file non supportato: '{ext}'. Formati ammessi: PDF, DOCX, TXT, MD.")
+    raise ValueError(
+        tr(
+            lang,
+            it=f"Formato file non supportato: '{ext}'. Formati ammessi: PDF, DOCX, TXT, MD.",
+            en=f"Unsupported file format: '{ext}'. Allowed formats: PDF, DOCX, TXT, MD.",
+            es=f"Formato de archivo no admitido: '{ext}'. Formatos permitidos: PDF, DOCX, TXT, MD.",
+            fr=f"Format de fichier non pris en charge : '{ext}'. Formats autorisés : PDF, DOCX, TXT, MD.",
+            de=f"Nicht unterstütztes Dateiformat: '{ext}'. Zulässige Formate: PDF, DOCX, TXT, MD.",
+        )
+    )
