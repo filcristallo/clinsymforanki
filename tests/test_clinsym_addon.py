@@ -1722,7 +1722,7 @@ class TestClinSymForAnki(unittest.TestCase):
         self.assertEqual(_detect_scene_mode("Semi-sentado", "Urgencias", "", 15.0), "bed_fowler")
         self.assertEqual(_detect_scene_mode("", "Ambulatorio", "Assenza di ortopnea.", 15.0), "chair")
 
-        # Face-spared trunk rash MUST NOT draw face dots
+        # Face-spared trunk rash MUST draw trunk dots (>130px in seated mode) and ZERO face dots (80..130px)
         svg_spared = render_patient_svg(
             {"eta": 34, "sesso": "F", "reparto": "Ambulatorio", "postura_decubito": "Seduta"},
             {"pa_sistolica": 118, "pa_diastolica": 74, "fc": 76, "fr": 15, "spo2": 98, "tc": 36.8, "gcs": 15},
@@ -1732,10 +1732,11 @@ class TestClinSymForAnki(unittest.TestCase):
         sp_circles = [
             float(c.attrib["cy"])
             for g in root_sp.iter("{http://www.w3.org/2000/svg}g")
-            if g.attrib.get("fill") == "#C9464A"
+            if g.attrib.get("fill") in ("#C85058", "#A42E3E")
             for c in g.findall("{http://www.w3.org/2000/svg}circle")
         ]
-        self.assertTrue(all(cy > 85.0 for cy in sp_circles), f"Face-spared rash drew face dots: {sp_circles}")
+        self.assertGreaterEqual(len(sp_circles), 4, f"Expected trunk rash dots, got: {sp_circles}")
+        self.assertTrue(all(cy > 130.0 for cy in sp_circles), f"Face-spared rash drew face dots: {sp_circles}")
 
         # 5. Hospital gown reaches >= 64% hip->knee (y >= 265) & bed sheet is 100% opaque
         svg_bed = render_patient_svg(
@@ -1863,12 +1864,362 @@ class TestClinSymForAnki(unittest.TestCase):
             is_dark=False,
             lang="de",
         )
-        self.assertIsNotNone(ega_de)
+        self.assertEqual(ega_de is not None, True)
         assert ega_de is not None
         self.assertIn("90.0", ega_de)   # inline 12.0 kPa -> 90.0 mmHg
         self.assertIn("-6.4", ega_de)   # Basenüberschuss extracted
         self.assertIn("5.1", ega_de)    # Laktat extracted
         self.assertNotIn("510.0", ega_de)  # Compound Lactatdehydrogenase excluded
+
+    def test_svg_engine_audit_all_fixes(self):
+        import xml.etree.ElementTree as ET
+        from clinsym_for_anki.core.patient_svg import _detect_scene_mode, _detect_skin_phototype, _has_affirmative
+        from clinsym_for_anki.core.ssm_generator import SSM_QUESTION_RESPONSE_SCHEMA
+        from clinsym_for_anki.core.visuals import compute_stability_label, get_report_ega_svg, parse_age_years, render_ega_svg
+
+        ns = "{http://www.w3.org/2000/svg}"
+
+        # ---- C1: Standard Base Excess (Siggaard-Andersen) + ega_be in LLM schema ----
+        ega_dka = render_ega_svg({"ega_ph": 7.18, "ega_hco3": 9.0})
+        self.assertIn("-17.3", ega_dka)
+        self.assertNotIn("-24.2", ega_dka)
+        ega_resp = render_ega_svg({"ega_ph": 7.15, "ega_paco2": 72.0, "ega_hco3": 27.2})
+        self.assertIn("-0.8", ega_resp)
+        self.assertNotIn("-7.2", ega_resp)
+        ega_alk = render_ega_svg({"ega_ph": 7.58, "ega_hco3": 42.0})
+        self.assertIn("+18.8", ega_alk)
+        self.assertNotIn("+24.8", ega_alk)
+        esami_props = SSM_QUESTION_RESPONSE_SCHEMA["properties"]["esami_effettuati"]["items"]["properties"]["dati_grafico"]["properties"]
+        self.assertIn("ega_be", esami_props)
+
+        # ---- C2 & M5: Seated trousers with TVP (zero Bezier loop/inversion) & standing trousers symmetry/coverage ----
+        svg_chair_dvt = render_patient_svg(
+            {"eta": 54, "sesso": "M", "reparto": "Ambulatorio", "postura_decubito": "Seduto"},
+            {"pa_sistolica": 124, "pa_diastolica": 78, "fc": 78, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Tumefazione del polpaccio destro, arto inferiore sinistro normale."},
+        )
+        root_cd = ET.fromstring(svg_chair_dvt)
+        shin_paths = [el for el in root_cd.iter(f"{ns}path") if el.attrib.get("fill") == "url(#shinDepthGrad)"]
+        self.assertEqual(len(shin_paths), 2)
+        for sp in shin_paths:
+            ys = [float(y) for _, y in re.findall(r"(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)", sp.attrib["d"])]
+            self.assertLessEqual(max(ys), 320.0, f"Seated short trouser control/end point overflowed hem: {ys}")
+            self.assertGreaterEqual(min(ys), 300.0)
+
+        svg_stand_obese = render_patient_svg(
+            {"eta": 48, "sesso": "F", "peso_kg": 102, "altezza_cm": 162, "reparto": "Ambulatorio", "postura_decubito": "In piedi"},
+            {"pa_sistolica": 124, "pa_diastolica": 78, "fc": 76, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Tumefazione del polpaccio sinistro."},
+        )
+        root_so = ET.fromstring(svg_stand_obese)
+        pants_el = next((el for el in root_so.iter(f"{ns}path") if el.attrib.get("fill") == "url(#pantsGrad)"), None)
+        self.assertIsNotNone(pants_el)
+        assert pants_el is not None
+        # Both outer edges use cubic Bezier curves ('C') symmetrically around cx=140
+        self.assertEqual(pants_el.attrib["d"].count(" C "), 2)
+
+        # ---- C3: Laterality (Horner L/R, facial droop L/R, DVT & ptosis contamination) ----
+        def _eye_info(svg_str: str, clip_id: str) -> tuple[float, bool]:
+            rt = ET.fromstring(svg_str)
+            g = next(el for el in rt.iter(f"{ns}g") if el.attrib.get("clip-path") == f"url(#{clip_id})")
+            pupil = next(c for c in g.findall(f"{ns}circle") if c.attrib.get("fill") == "#101216")
+            rects = g.findall(f"{ns}rect")
+            has_lid = any(r.attrib.get("opacity") == "0.96" for r in rects)
+            return float(pupil.attrib["r"]), has_lid
+
+        svg_horner_l = render_patient_svg(
+            {"eta": 56, "sesso": "M", "reparto": "Ambulatorio", "postura_decubito": "Seduto"},
+            {"pa_sistolica": 122, "fc": 74, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Sindrome di Horner sinistra con ptosi palpebrale sinistra, miosi e anisocoria."},
+        )
+        r_right_eye, lid_right_eye = _eye_info(svg_horner_l, "eyeClipL")  # viewer-left = patient right (healthy)
+        r_left_eye, lid_left_eye = _eye_info(svg_horner_l, "eyeClipR")    # viewer-right = patient left (Horner)
+        self.assertAlmostEqual(r_left_eye, 1.6, places=1)
+        self.assertTrue(lid_left_eye)
+        self.assertAlmostEqual(r_right_eye, 2.2, places=1)
+        self.assertFalse(lid_right_eye)
+
+        svg_horner_r = render_patient_svg(
+            {"eta": 56, "sesso": "M", "reparto": "Ambulatorio", "postura_decubito": "Seduto"},
+            {"pa_sistolica": 122, "fc": 74, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Sindrome di Horner destra con ptosi palpebrale destra, miosi e anisocoria."},
+        )
+        r_right_eye, lid_right_eye = _eye_info(svg_horner_r, "eyeClipL")
+        r_left_eye, lid_left_eye = _eye_info(svg_horner_r, "eyeClipR")
+        self.assertAlmostEqual(r_right_eye, 1.6, places=1)
+        self.assertTrue(lid_right_eye)
+        self.assertAlmostEqual(r_left_eye, 2.2, places=1)
+        self.assertFalse(lid_left_eye)
+
+        # Ptosis right with normal left eye MUST stay unilateral right
+        svg_pt_r = render_patient_svg(
+            {"eta": 50, "sesso": "F", "reparto": "Ambulatorio", "postura_decubito": "Seduta"},
+            {"pa_sistolica": 120, "fc": 74, "fr": 15, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Ptosi palpebrale destra, occhio sinistro normale."},
+        )
+        _, lid_r = _eye_info(svg_pt_r, "eyeClipL")
+        _, lid_l = _eye_info(svg_pt_r, "eyeClipR")
+        self.assertTrue(lid_r)
+        self.assertFalse(lid_l)
+
+        # DVT right with normal left leg -> dvtGlow on viewer-left (cx < 140)
+        dvt_ell = next((el for el in root_cd.iter(f"{ns}ellipse") if el.attrib.get("fill") == "url(#dvtGlow)"), None)
+        self.assertIsNotNone(dvt_ell)
+        assert dvt_ell is not None
+        self.assertLess(float(dvt_ell.attrib["cx"]), 140.0)
+
+        # Facial droop right vs left mirror mouth path
+        svg_fd_r = render_patient_svg(
+            {"eta": 60, "sesso": "M", "reparto": "Ambulatorio", "postura_decubito": "Seduto"},
+            {"pa_sistolica": 130, "fc": 76, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Paralisi facciale destra."},
+        )
+        svg_fd_l = render_patient_svg(
+            {"eta": 60, "sesso": "M", "reparto": "Ambulatorio", "postura_decubito": "Seduto"},
+            {"pa_sistolica": 130, "fc": 76, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Paralisi facciale sinistra."},
+        )
+        self.assertIn("M 133.0 121.9 Q 140.0 118.5 147.0 117.0", svg_fd_r)
+        self.assertIn("M 133.0 117.0 Q 140.0 118.5 147.0 121.9", svg_fd_l)
+
+        # ---- C4: IOT intubation tier, 15 room-air phrases in 5 languages, generic O2 + eo_txt CPAP ----
+        svg_iot = render_patient_svg(
+            {"eta": 62, "sesso": "M", "reparto": "Terapia Intensiva", "postura_decubito": "Supino"},
+            {"pa_sistolica": 95, "fc": 110, "fr": 16, "spo2": 95, "tc": 37.0, "gcs": 7, "ossigenoterapia_ingresso": "IOT ventilazione meccanica FiO2 60%"},
+        )
+        self.assertIn('data-role="intubated-ett"', svg_iot)
+        self.assertNotIn("#6AC4D1", svg_iot)
+
+        for ra_phrase in (
+            "O2: no", "Ossigeno: no", "Oxygen: no", "FiO2 21", "Non in ossigenoterapia",
+            "Sin O2", "Sin oxígeno", "Sans O2", "Sans oxygène", "Ohne O2", "Ohne Sauerstoff",
+            "Kein O2", "Kein Sauerstoff", "Aucun oxygène", "Ningún oxígeno",
+        ):
+            svg_no_o2 = render_patient_svg(
+                {"eta": 45, "sesso": "M", "reparto": "Ambulatorio", "postura_decubito": "Seduto"},
+                {"pa_sistolica": 120, "fc": 72, "fr": 15, "spo2": 98, "tc": 36.6, "gcs": 15, "ossigenoterapia_ingresso": ra_phrase},
+            )
+            self.assertNotIn("#6AC4D1", svg_no_o2, f"False O2 cannula for {ra_phrase!r}")
+            self.assertNotIn('data-role="wire-exit"', svg_no_o2, f"False O2 wire for {ra_phrase!r}")
+
+        svg_eo_cpap = render_patient_svg(
+            {"eta": 68, "sesso": "M", "reparto": "Medicina Interna", "postura_decubito": "Semiseduto"},
+            {"pa_sistolica": 135, "fc": 92, "fr": 24, "spo2": 93, "tc": 36.8, "gcs": 15, "ossigenoterapia_ingresso": "O2 6 L/min"},
+            {"esame_obiettivo": "Paziente in ventilazione non invasiva CPAP."},
+        )
+        self.assertIn('stroke-dasharray="2.5,3.5"', svg_eo_cpap)
+
+        # ---- C5: "Glasgow Coma Scale 15/15" MUST NOT close eyes ----
+        svg_gcs15 = render_patient_svg(
+            {"eta": 40, "sesso": "M", "stato_coscienza": "Vigile, Glasgow Coma Scale 15/15", "postura_decubito": "Seduto"},
+            {"pa_sistolica": 120, "fc": 74, "fr": 16, "spo2": 99, "tc": 36.6, "gcs": 15},
+        )
+        self.assertIn("url(#irisGrad)", svg_gcs15)
+
+        # ---- C6: Coexisting signs (jaundice+cyanosis, malar+petechiae), rash site negations, acrocyanosis ----
+        svg_jc = render_patient_svg(
+            {"eta": 64, "sesso": "M", "colorito_cute": "Itterico con cianosi labiale", "postura_decubito": "Supino"},
+            {"pa_sistolica": 118, "fc": 86, "fr": 18, "spo2": 88, "tc": 36.9, "gcs": 15},
+        )
+        self.assertIn("#F2E285", svg_jc)  # Icteric sclera preserved
+        self.assertIn("#786A9C", svg_jc)  # Cyanotic lips preserved
+
+        svg_mp = render_patient_svg(
+            {"eta": 30, "sesso": "F", "postura_decubito": "Supina"},
+            {"pa_sistolica": 116, "fc": 82, "fr": 16, "spo2": 98, "tc": 37.0, "gcs": 15},
+            {"esame_obiettivo": "Eritema a farfalla al volto e petecchie agli arti inferiori."},
+        )
+        self.assertIn("#C9464A", svg_mp)  # Malar rash
+        self.assertIn("#A42E3E", svg_mp)  # Lower-limb petechiae
+
+        svg_non_pet = render_patient_svg(
+            {"eta": 32, "sesso": "M", "postura_decubito": "Seduto"},
+            {"pa_sistolica": 120, "fc": 76, "fr": 15, "spo2": 98, "tc": 36.7, "gcs": 15},
+            {"esame_obiettivo": "Rash maculopapulare al tronco, non petecchiale."},
+        )
+        self.assertIn("#C85058", svg_non_pet)
+        self.assertNotIn("#A42E3E", svg_non_pet)
+
+        svg_no_legs = render_patient_svg(
+            {"eta": 32, "sesso": "M", "postura_decubito": "Supino"},
+            {"pa_sistolica": 120, "fc": 76, "fr": 15, "spo2": 98, "tc": 36.7, "gcs": 15},
+            {"esame_obiettivo": "Petecchie al tronco, assenti agli arti inferiori."},
+        )
+        rt_nl = ET.fromstring(svg_no_legs)
+        pet_ys = [
+            float(c.attrib["cy"])
+            for g in rt_nl.iter(f"{ns}g")
+            if g.attrib.get("fill") == "#A42E3E"
+            for c in g.findall(f"{ns}circle")
+        ]
+        self.assertTrue(len(pet_ys) >= 4 and all(cy < 200.0 for cy in pet_ys), f"Negated lower-limb petechiae drawn: {pet_ys}")
+
+        svg_acro = render_patient_svg(
+            {"eta": 35, "sesso": "F", "postura_decubito": "Seduta"},
+            {"pa_sistolica": 115, "fc": 74, "fr": 15, "spo2": 98, "tc": 36.5, "gcs": 15},
+            {"esame_obiettivo": "Acrocianosi lieve alle dita delle mani, volto roseo."},
+        )
+        self.assertNotIn("#CEB7B5", svg_acro)  # Face NOT turned cyanotic grey
+        self.assertIn("#6A639A", svg_acro)     # Nails cyanotic
+
+        # ---- C7: Pediatric BMI & PALS vital thresholds ----
+        svg_kid_obese = render_patient_svg({"eta": 10, "sesso": "M", "peso_kg": 65, "altezza_cm": 138, "postura_decubito": "In piedi"})
+        svg_kid_norm = render_patient_svg({"eta": 10, "sesso": "M", "peso_kg": 32, "altezza_cm": 138, "postura_decubito": "In piedi"})
+        self.assertNotEqual(svg_kid_obese, svg_kid_norm)
+
+        svg_toddler_ok = render_patient_svg(
+            {"eta": 2, "sesso": "M", "reparto": "Pronto Soccorso", "postura_decubito": "Supino"},
+            {"pa_sistolica": 88, "pa_diastolica": 55, "fc": 126, "fr": 28, "spo2": 99, "tc": 36.8, "gcs": 15},
+            {"esame_obiettivo": "Vigile, roseo, eupnoico."},
+        )
+        self.assertNotIn("#FAF2EC", svg_toddler_ok)   # No false pallor
+        self.assertNotIn("#D65A5A", svg_toddler_ok)   # No false ICU monitoring
+        self.assertNotIn("#5D3035", svg_toddler_ok)   # No false respiratory distress open mouth
+        self.assertEqual(
+            compute_stability_label({"pa_sistolica": 88, "pa_diastolica": 55, "fc": 126, "fr": 28, "spo2": 99, "tc": 36.8, "gcs": 15}, age_years=2.0)[1],
+            "green",
+        )
+
+        # ---- C8: Exposed adult feet NOT clipped by blanket roll; bed_supine sheet clears fingertips ----
+        svg_bed_dvt = render_patient_svg(
+            {"eta": 62, "sesso": "M", "reparto": "Medicina Interna", "postura_decubito": "Supino"},
+            {"pa_sistolica": 120, "fc": 78, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Tumefazione del polpaccio destro."},
+        )
+        rt_bd = ET.fromstring(svg_bed_dvt)
+        roll_rect = next((el for el in rt_bd.iter(f"{ns}rect") if el.attrib.get("fill") == "url(#sheetGrad)"), None)
+        self.assertIsNotNone(roll_rect)
+        assert roll_rect is not None
+        self.assertGreaterEqual(float(roll_rect.attrib["y"]), 413.0)
+
+        svg_bed_sup = render_patient_svg(
+            {"eta": 55, "sesso": "M", "reparto": "Medicina Interna", "postura_decubito": "Supino"},
+            {"pa_sistolica": 120, "fc": 76, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+        )
+        rt_bs = ET.fromstring(svg_bed_sup)
+        sheet_p = next(el for el in rt_bs.iter(f"{ns}path") if el.attrib.get("fill") == "url(#sheetGrad)")
+        m_sh = re.match(r"M 29 ([\d.]+) Q 140(?:\.0)? ([\d.]+) 251 ([\d.]+)", sheet_p.attrib["d"])
+        self.assertIsNotNone(m_sh)
+        assert m_sh is not None
+        y0, yc, y2 = float(m_sh.group(1)), float(m_sh.group(2)), float(m_sh.group(3))
+        # Evaluate quadratic Bezier at fingertip x=90 -> t = (90-29)/(251-29)
+        t_h = (90.0 - 29.0) / (251.0 - 29.0)
+        y_sheet_at_hand = (1 - t_h) ** 2 * y0 + 2 * (1 - t_h) * t_h * yc + t_h ** 2 * y2
+        self.assertGreater(y_sheet_at_hand, 248.5)
+
+        # ---- M1, M2, M3: Decimal split, long negative list, né/ni, post-neg, in_pain, sex, multilingual synonyms ----
+        self.assertFalse(_has_affirmative("Assenza di febbre (T 36.5°C) e ittero.", r"\bitter\w*\b"))
+        self.assertFalse(_has_affirmative("Non presenta pallore (Hb 13.8 g/dL) o cianosi.", r"\bcianos\w*\b"))
+        self.assertFalse(_has_affirmative("Nessun segno di pallore, cianosi, ittero, diaforesi, rash cutaneo o edema declive.", r"\bedem\w*\b"))
+        self.assertFalse(_has_affirmative("Cute rosea, né ittero né cianosi.", r"\bitter\w*|cianos\w*"))
+        self.assertFalse(_has_affirmative("Piel normal, ni ictericia ni cianosis.", r"\bicteric\w*|cianos\w*"))
+        self.assertFalse(_has_affirmative("Edemi declivi (pretibiali) assenti.", r"\bedem\w*\b"))
+        self.assertFalse(_has_affirmative("Turgore giugulare a 45° assente.", r"turgor\w*\s+giugular\w*"))
+        self.assertFalse(_has_affirmative("Ittero alle sclere e alla cute assente.", r"\bitter\w*\b"))
+
+        svg_palp = render_patient_svg(
+            {"eta": 44, "sesso": "M", "postura_decubito": "Supino"},
+            {"pa_sistolica": 120, "fc": 74, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Addome trattabile, lieve dolore alla palpazione profonda."},
+        )
+        svg_no_pain = render_patient_svg(
+            {"eta": 44, "sesso": "M", "postura_decubito": "Supino"},
+            {"pa_sistolica": 120, "fc": 74, "fr": 16, "spo2": 98, "tc": 36.6, "gcs": 15},
+            {"esame_obiettivo": "Addome trattabile."},
+        )
+        self.assertEqual(svg_palp, svg_no_pain)
+
+        svg_f = render_patient_svg({"iniziali": "X", "eta": 35, "sesso": "F", "postura_decubito": "Seduta"})
+        self.assertEqual(svg_f, render_patient_svg({"iniziali": "X", "eta": 35, "sesso": "Donna", "postura_decubito": "Seduta"}))
+        self.assertEqual(svg_f, render_patient_svg({"iniziali": "X", "eta": 35, "sesso": "Mujer", "postura_decubito": "Seduta"}))
+
+        # Multilingual edema, DVT, ptosis, rash synonyms
+        svg_base = render_patient_svg({"eta": 50, "sesso": "M", "postura_decubito": "Supino"})
+        for txt_syn in (
+            "Edema bilaterale alle caviglie",
+            "Bilateral lower extremity edema",
+            "Left leg swelling",
+            "Swollen left calf",
+            "Gamba sinistra gonfia",
+            "Ptosi destra",
+            "Ptôse palpébrale gauche",
+            "Hautausschlag an Brust und Knöcheln",
+        ):
+            self.assertNotEqual(
+                render_patient_svg({"eta": 50, "sesso": "M", "postura_decubito": "Supino"}, None, {"esame_obiettivo": txt_syn}),
+                svg_base,
+                f"Synonym not rendered: {txt_syn!r}",
+            )
+
+        # ---- M4: _detect_scene_mode negations, ER abbreviations, GCS<=12 guard, tripod ----
+        self.assertEqual(_detect_scene_mode("Non deambulante, allettato", "", "", 15.0), "bed_supine")
+        self.assertEqual(_detect_scene_mode("Incapace di stazione eretta, supino", "", "", 15.0), "bed_supine")
+        self.assertEqual(_detect_scene_mode("", "Ambulatorio", "Non necessita di carrozzina.", 15.0), "chair")
+        for abbr in ("PS", "ED", "ER", "DEA", "Notfallambulanz"):
+            self.assertEqual(_detect_scene_mode("", abbr, "", 15.0), "bed_supine", f"ER abbr failed: {abbr}")
+        self.assertEqual(_detect_scene_mode("In piedi", "", "", 6.0), "bed_supine")
+        self.assertEqual(_detect_scene_mode("Posizione a tripode", "PS", "", 15.0), "chair")
+
+        # ---- M7: VITAL_THRESHOLDS sync (bradypnea, hypothermia, hyperpyrexia, high PAD) ----
+        for crit_vit in ({"fr": 8}, {"tc": 34.5}, {"tc": 40.8}, {"pa_diastolica": 118}):
+            svg_mon = render_patient_svg({"eta": 55, "sesso": "M", "postura_decubito": "Supino"}, crit_vit)
+            self.assertIn("#D65A5A", svg_mon, f"Expected monitoring for {crit_vit}")
+
+        # ---- M8 & B3: EGA SVG 1.1 fill-opacity, inclusive crit thresholds, EGV/CBG/pH urinario/LAC/bounds/spacing ----
+        ega_crit_eq = render_ega_svg({"ega_ph": 7.25, "ega_lattati": 4.0, "ega_hco3": 15.0, "ega_pao2": 60.0}, is_dark=True, lang="de")
+        self.assertNotIn("rgba(", ega_crit_eq)
+        self.assertIn('fill-opacity="0.28"', ega_crit_eq)
+        self.assertIn('x="184"', ega_crit_eq)
+        self.assertIn("7.25 ↓‼", ega_crit_eq)
+        self.assertNotIn("7.25  ↓", ega_crit_eq)
+        self.assertIn("4.0 mmol/L ↑‼", ega_crit_eq)
+        self.assertIn("15.0 mEq/L ↓‼", ega_crit_eq)
+        self.assertIn("60.0 mmHg ↓‼", ega_crit_eq)
+
+        for non_art in ("EGV", "GSV", "VBGA", "Emogasanalisi capillare", "Capillary blood gas (CBG)"):
+            self.assertIsNone(
+                get_report_ega_svg({"titolo_esame": non_art, "tipo_grafico": "ega", "dati_grafico": {"ega_ph": 7.35}}),
+                f"Non-arterial blood gas not excluded: {non_art}",
+            )
+        self.assertEqual(
+            render_ega_svg(
+                {"ega_ph": 74.0},
+                [
+                    {"parametro": "pH urinario", "valore": "5.5", "unita": ""},
+                    {"parametro": "Lupus Anticoagulant (LAC)", "valore": "1.8", "unita": "ratio"},
+                ],
+            ),
+            "",
+        )
+
+        # ---- M9: Phototype priority & disease/geography false positives ----
+        self.assertEqual(_detect_skin_phototype("Uomo nord-africano di 42 anni", 0), "olive_tan")
+        self.assertEqual(_detect_skin_phototype("Uomo sud-asiatico di 38 anni", 0), "olive_tan")
+        self.assertNotEqual(_detect_skin_phototype("Paziente proveniente dall'Europa orientale", 0), "east_asian")
+        self.assertNotEqual(_detect_skin_phototype("Tripanosomiasi africana in turista italiano", 0), "deep_brown")
+
+        # ---- B1, B2, B4: parse_age_years, devices/signs, pruned <defs> ----
+        self.assertAlmostEqual(parse_age_years("18 mesi"), 1.5, places=3)
+        self.assertLess(parse_age_years("20 giorni"), 0.1)
+        svg_dev = render_patient_svg(
+            {"eta": 42, "sesso": "M", "reparto": "Sala Rossa", "postura_decubito": "Barella"},
+            {"pa_sistolica": 100, "fc": 110, "fr": 20, "spo2": 94, "tc": 36.8, "gcs": 14},
+            {"esame_obiettivo": "Collare cervicale posizionato, accesso venoso periferico, gozzo tiroideo, esoftalmo, ascite."},
+        )
+        ET.fromstring(svg_dev)
+        self.assertIn('data-role="cervical-collar"', svg_dev)
+        self.assertIn('data-role="iv-line"', svg_dev)
+        self.assertIn('data-role="spo2-sensor"', svg_dev)
+        self.assertIn('ry="4.3"', svg_dev)  # Exophthalmos scleral show
+
+        # Dynamic <defs> pruning: standing SVG omits unused bed/chair/dvt/cuff gradients & has zero dangling url(#...)
+        svg_stand = render_patient_svg({"eta": 35, "sesso": "M", "postura_decubito": "In piedi"})
+        rt_st = ET.fromstring(svg_stand)
+        for unused_id in ("mattressGrad", "pillowGrad", "sheetGrad", "chairGrad", "cuffGrad", "dvtGlow"):
+            self.assertNotIn(f'id="{unused_id}"', svg_stand)
+        defs_ids = {el.attrib["id"] for el in rt_st.findall(f".//{ns}defs/*") if "id" in el.attrib}
+        used_ids = set(re.findall(r"url\(#([^)]+)\)", svg_stand))
+        self.assertTrue(used_ids.issubset(defs_ids), f"Dangling defs references: {used_ids - defs_ids}")
 
     def test_ankiweb_legal_compliance_and_support_links(self):
         from clinsym_for_anki.core.open_access_media import USER_AGENT, _BLOCKED_LICENSE_RE, _OPEN_LICENSE_RE

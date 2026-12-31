@@ -76,24 +76,118 @@ def _parse_optional_num(val: Any) -> float | None:
         return None
 
 
-def compute_stability_label(vital_signs: dict[str, Any], lang: str = "it") -> tuple[str, str]:
+def parse_age_years(val: Any, default: float = 54.0) -> float:
+    """Parse patient age into years (handling months/weeks/days in IT/EN/ES/FR/DE)."""
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return max(0.01, min(105.0, f)) if math.isfinite(f) else default
+    s = str(val).strip()
+    if not s:
+        return default
+    m = re.search(r"\d+(?:[.,]\d+)?", s)
+    if not m:
+        return default
+    try:
+        num = float(m.group(0).replace(",", "."))
+    except ValueError:
+        return default
+    if not math.isfinite(num):
+        return default
+    sl = s.lower()
+    if re.search(r"\b(?:mes[ei]|months?|mois|monat\w*|mo)\b", sl):
+        num = num / 12.0
+    elif re.search(r"\b(?:settiman\w*|weeks?|semanas?|semaines?|wochen?)\b", sl):
+        num = num / 52.0
+    elif re.search(r"\b(?:giorn\w*|days?|d[ií]as?|jours?|tagen?)\b", sl):
+        num = num / 365.0
+    return max(0.01, min(105.0, num))
+
+
+# PALS/PEWS age-banded pediatric vital sign thresholds (<12 years)
+PEDIATRIC_VITAL_THRESHOLDS: tuple[tuple[float, dict[str, dict[str, float]]], ...] = (
+    (
+        1.0,
+        {
+            "pa_sistolica": {"crit_low": 70.0, "warn_low": 75.0, "warn_high": 110.0, "crit_high": 125.0},
+            "pa_diastolica": {"crit_low": 35.0, "warn_low": 40.0, "warn_high": 70.0, "crit_high": 85.0},
+            "fc": {"crit_low": 90.0, "warn_low": 100.0, "warn_high": 165.0, "crit_high": 190.0},
+            "fr": {"crit_low": 20.0, "warn_low": 25.0, "warn_high": 55.0, "crit_high": 65.0},
+        },
+    ),
+    (
+        3.0,
+        {
+            "pa_sistolica": {"crit_low": 72.0, "warn_low": 80.0, "warn_high": 115.0, "crit_high": 130.0},
+            "pa_diastolica": {"crit_low": 38.0, "warn_low": 45.0, "warn_high": 75.0, "crit_high": 90.0},
+            "fc": {"crit_low": 75.0, "warn_low": 85.0, "warn_high": 145.0, "crit_high": 165.0},
+            "fr": {"crit_low": 16.0, "warn_low": 20.0, "warn_high": 38.0, "crit_high": 46.0},
+        },
+    ),
+    (
+        6.0,
+        {
+            "pa_sistolica": {"crit_low": 76.0, "warn_low": 84.0, "warn_high": 120.0, "crit_high": 135.0},
+            "pa_diastolica": {"crit_low": 40.0, "warn_low": 48.0, "warn_high": 78.0, "crit_high": 95.0},
+            "fc": {"crit_low": 65.0, "warn_low": 75.0, "warn_high": 130.0, "crit_high": 150.0},
+            "fr": {"crit_low": 14.0, "warn_low": 18.0, "warn_high": 32.0, "crit_high": 38.0},
+        },
+    ),
+    (
+        12.0,
+        {
+            "pa_sistolica": {"crit_low": 82.0, "warn_low": 90.0, "warn_high": 130.0, "crit_high": 145.0},
+            "pa_diastolica": {"crit_low": 45.0, "warn_low": 52.0, "warn_high": 85.0, "crit_high": 100.0},
+            "fc": {"crit_low": 55.0, "warn_low": 65.0, "warn_high": 118.0, "crit_high": 138.0},
+            "fr": {"crit_low": 12.0, "warn_low": 15.0, "warn_high": 26.0, "crit_high": 32.0},
+        },
+    ),
+)
+
+
+def get_vital_thresholds(age_years: float | None = None) -> dict[str, dict[str, float]]:
+    """Return age-appropriate vital sign thresholds (PALS/PEWS for <12y, adult `VITAL_THRESHOLDS` otherwise)."""
+    if age_years is None or not math.isfinite(age_years) or age_years >= 12.0:
+        return VITAL_THRESHOLDS
+    for max_age, band in PEDIATRIC_VITAL_THRESHOLDS:
+        if age_years < max_age:
+            return {
+                **VITAL_THRESHOLDS,
+                **band,
+            }
+    return VITAL_THRESHOLDS
+
+
+def compute_stability_label(
+    vital_signs: dict[str, Any],
+    lang: str = "it",
+    age_years: float | None = None,
+) -> tuple[str, str]:
     """Return `(localized_label, tone)` where tone in {'green', 'amber', 'red'}."""
     l = normalize_lang(lang)
-    pas = _safe_num(vital_signs.get("pa_sistolica"), 120.0)
-    pad = _safe_num(vital_signs.get("pa_diastolica"), 78.0)
-    fc = _safe_num(vital_signs.get("fc"), 78.0)
+    vt = get_vital_thresholds(age_years)
+    vt_pas = vt["pa_sistolica"]
+    vt_pad = vt["pa_diastolica"]
+    vt_fc = vt["fc"]
+    vt_spo2 = vt["spo2"]
+    vt_fr = vt["fr"]
+    vt_tc = vt["tc"]
+    vt_gcs = vt["gcs"]
+
+    is_ped = age_years is not None and math.isfinite(age_years) and age_years < 12.0
+    def_pas = round((vt_pas["warn_low"] + vt_pas["warn_high"]) * 0.5, 1) if is_ped else 120.0
+    def_pad = round((vt_pad["warn_low"] + vt_pad["warn_high"]) * 0.5, 1) if is_ped else 78.0
+    def_fc = round((vt_fc["warn_low"] + vt_fc["warn_high"]) * 0.5, 1) if is_ped else 78.0
+    def_fr = round((vt_fr["warn_low"] + vt_fr["warn_high"]) * 0.5, 1) if is_ped else 16.0
+
+    pas = _safe_num(vital_signs.get("pa_sistolica"), def_pas)
+    pad = _safe_num(vital_signs.get("pa_diastolica"), def_pad)
+    fc = _safe_num(vital_signs.get("fc"), def_fc)
     spo2 = _safe_num(vital_signs.get("spo2"), 97.0)
-    fr = _safe_num(vital_signs.get("fr"), 16.0)
+    fr = _safe_num(vital_signs.get("fr"), def_fr)
     gcs = _safe_num(vital_signs.get("gcs"), 15.0)
     tc = _safe_num(vital_signs.get("tc"), 36.7)
-
-    vt_pas = VITAL_THRESHOLDS["pa_sistolica"]
-    vt_pad = VITAL_THRESHOLDS["pa_diastolica"]
-    vt_fc = VITAL_THRESHOLDS["fc"]
-    vt_spo2 = VITAL_THRESHOLDS["spo2"]
-    vt_fr = VITAL_THRESHOLDS["fr"]
-    vt_tc = VITAL_THRESHOLDS["tc"]
-    vt_gcs = VITAL_THRESHOLDS["gcs"]
 
     if (
         pas < vt_pas["crit_low"]
@@ -182,6 +276,99 @@ def _parse_optional_gas_mmhg(val: Any, unit_hint: str = "") -> float | None:
     return parsed
 
 
+_EGA_BOUNDS: dict[str, tuple[float, float]] = {
+    "ph": (6.5, 7.9),
+    "paco2": (5.0, 200.0),
+    "pao2": (10.0, 700.0),
+    "hco3": (2.0, 80.0),
+    "be": (-40.0, 40.0),
+    "lac": (0.0, 35.0),
+}
+
+_PH_EXCLUDE: tuple[str, ...] = (
+    r"\b(?:urin\w*|harn\w*|gastric\w*|g[aá]stric\w*|fecal\w*|stool|pleur\w*|ascit\w*|liquor|csf|synovial\w*|vaginal\w*)\b",
+)
+
+_LAC_EXCLUDE: tuple[str, ...] = (
+    r"\bldh\b",
+    r"deidrogenas\w*|dehydrogenas\w*",
+    r"\b(?:lupus|anticoag\w*|antifosfolipid\w*|antiphospholipid\w*)\b",
+)
+
+
+def _ega_in_bounds(val: float | None, key: str) -> float | None:
+    if val is None or not math.isfinite(val):
+        return None
+    lo, hi = _EGA_BOUNDS[key]
+    return val if lo <= val <= hi else None
+
+
+def _extract_ega_values(
+    dg: dict[str, Any],
+    tbl: list[dict[str, Any]],
+) -> tuple[float | None, float | None, float | None, float | None, float | None, float | None]:
+    dg_unit_hint = f"{dg.get('ega_unit') or ''} {dg.get('unit') or ''}"
+
+    ph = _ega_in_bounds(_parse_optional_num(dg.get("ega_ph")), "ph")
+    if ph is None:
+        ph = _ega_in_bounds(
+            _extract_float_from_table(tbl, (r"\bph\b",), exclude_patterns=_PH_EXCLUDE),
+            "ph",
+        )
+
+    paco2 = _ega_in_bounds(_parse_optional_gas_mmhg(dg.get("ega_paco2"), dg_unit_hint), "paco2")
+    if paco2 is None:
+        paco2 = _ega_in_bounds(
+            _extract_float_from_table(tbl, (r"\b(?:paco2|pco2|paco₂|pco₂)\b",), convert_kpa_to_mmhg=True),
+            "paco2",
+        )
+
+    pao2 = _ega_in_bounds(_parse_optional_gas_mmhg(dg.get("ega_pao2"), dg_unit_hint), "pao2")
+    if pao2 is None:
+        pao2 = _ega_in_bounds(
+            _extract_float_from_table(
+                tbl,
+                (r"\b(?:pao2|po2|pao₂|po₂)\b(?!\s*/\s*fio)",),
+                exclude_patterns=(r"\b(?:rapporto|ratio|p/f|pf)\b", r"pao[2₂]\s*/\s*fio"),
+                convert_kpa_to_mmhg=True,
+            ),
+            "pao2",
+        )
+
+    hco3 = _ega_in_bounds(_parse_optional_num(dg.get("ega_hco3")), "hco3")
+    if hco3 is None:
+        hco3 = _ega_in_bounds(
+            _extract_float_from_table(tbl, (r"\b(?:hco3|hco₃|bicarbonat\w*)\b",)),
+            "hco3",
+        )
+
+    be = _ega_in_bounds(_parse_optional_num(dg.get("ega_be")), "be")
+    if be is None:
+        be = _ega_in_bounds(
+            _extract_float_from_table(
+                tbl,
+                (r"\b(?:be|sbe|be\s*\((?:ecf|b)\)|base\s*excess|eccesso\s+(?:di\s+)?basi|exceso\s+de\s+bases|exc[èe]s\s+de\s+base|basen[üu]berschuss)\b",),
+            ),
+            "be",
+        )
+    if be is None and ph is not None and hco3 is not None:
+        # Standard Base Excess (Siggaard-Andersen Van Slyke equation for ECF, Hb=5 g/dL)
+        be = _ega_in_bounds(round(0.9287 * ((hco3 - 24.4) + 14.83 * (ph - 7.40)), 1), "be")
+
+    lac = _ega_in_bounds(_parse_optional_num(dg.get("ega_lattati")), "lac")
+    if lac is None:
+        lac = _ega_in_bounds(
+            _extract_float_from_table(
+                tbl,
+                (r"\b(?:lattat\w*|lactat\w*|laktat\w*|lac)\b",),
+                exclude_patterns=_LAC_EXCLUDE,
+            ),
+            "lac",
+        )
+
+    return ph, paco2, pao2, hco3, be, lac
+
+
 def render_ega_svg(
     dati_grafico: dict[str, Any] | None = None,
     valori_tabella: list[dict[str, Any]] | None = None,
@@ -196,45 +383,7 @@ def render_ega_svg(
     l = normalize_lang(lang)
     dg = dati_grafico if isinstance(dati_grafico, dict) else {}
     tbl = valori_tabella if isinstance(valori_tabella, list) else []
-    dg_unit_hint = f"{dg.get('ega_unit') or ''} {dg.get('unit') or ''}"
-
-    ph = _parse_optional_num(dg.get("ega_ph"))
-    if ph is None:
-        ph = _extract_float_from_table(tbl, (r"\bph\b",))
-
-    paco2 = _parse_optional_gas_mmhg(dg.get("ega_paco2"), dg_unit_hint)
-    if paco2 is None:
-        paco2 = _extract_float_from_table(tbl, (r"\b(?:paco2|pco2|paco₂|pco₂)\b",), convert_kpa_to_mmhg=True)
-
-    pao2 = _parse_optional_gas_mmhg(dg.get("ega_pao2"), dg_unit_hint)
-    if pao2 is None:
-        pao2 = _extract_float_from_table(
-            tbl,
-            (r"\b(?:pao2|po2|pao₂|po₂)\b(?!\s*/\s*fio)",),
-            exclude_patterns=(r"\b(?:rapporto|ratio|p/f|pf)\b", r"pao[2₂]\s*/\s*fio"),
-            convert_kpa_to_mmhg=True,
-        )
-
-    hco3 = _parse_optional_num(dg.get("ega_hco3"))
-    if hco3 is None:
-        hco3 = _extract_float_from_table(tbl, (r"\b(?:hco3|hco₃|bicarbonat\w*)\b",))
-
-    be = _parse_optional_num(dg.get("ega_be"))
-    if be is None:
-        be = _extract_float_from_table(
-            tbl,
-            (r"\b(?:be|sbe|be\s*\((?:ecf|b)\)|base\s*excess|eccesso\s+(?:di\s+)?basi|exceso\s+de\s+bases|exc[èe]s\s+de\s+base|basen[üu]berschuss)\b",),
-        )
-    if be is None and ph is not None and hco3 is not None:
-        be = round((hco3 - 24.4) + (2.3 * 14.0 + 7.7) * (ph - 7.40), 1)
-
-    lac = _parse_optional_num(dg.get("ega_lattati"))
-    if lac is None:
-        lac = _extract_float_from_table(
-            tbl,
-            (r"\b(?:lattat\w*|lactat\w*|laktat\w*|lac)\b",),
-            exclude_patterns=(r"\bldh\b", r"deidrogenas\w*|dehydrogenas\w*"),
-        )
+    ph, paco2, pao2, hco3, be, lac = _extract_ega_values(dg, tbl)
 
     lbl_be = tr(l, it="Base Excess (BE)", en="Base Excess (BE)", es="Exceso de bases (BE)", fr="Excès de base (BE)", de="Basenüberschuss (BE)")
     lbl_lac = tr(l, it="Lattati", en="Lactate", es="Lactato", fr="Lactates", de="Laktat")
@@ -260,7 +409,8 @@ def render_ega_svg(
     txt = "#F1F2F4" if is_dark else "#202124"
     muted = "#B0B3BA" if is_dark else "#63666C"
     track_bg = "#2E3035" if is_dark else "#EAECEF"
-    norm_bg = "rgba(51, 174, 191, 0.28)" if is_dark else "rgba(51, 174, 191, 0.24)"
+    norm_fill = "#33AEBF"
+    norm_opacity = "0.28" if is_dark else "0.24"
     norm_border = "#33AEBF"
     ok_col = "#68D98A" if is_dark else "#1B7A38"
     warn_col = "#FFD699" if is_dark else "#9A5B00"
@@ -269,8 +419,8 @@ def render_ega_svg(
     row_h = 34
     top_pad = 32
     height = top_pad + len(params) * row_h + 10
-    bar_x = 176
-    bar_w = 326
+    bar_x = 184
+    bar_w = 318
 
     rows_svg: list[str] = []
     for idx, (name, val, unit, vmin, vmax, n_low, n_high, c_low, c_high, fmt, ref_lbl) in enumerate(params):
@@ -281,10 +431,10 @@ def render_ega_svg(
         pct = max(0.0, min(1.0, (val - vmin) / span))
         vx = bar_x + pct * bar_w
 
-        if val < c_low:
+        if val <= c_low:
             col = crit_col
             flag = "↓‼"
-        elif val > c_high:
+        elif val >= c_high:
             col = crit_col
             flag = "↑‼"
         elif val < n_low or val > n_high:
@@ -301,11 +451,11 @@ def render_ega_svg(
         elif val > vmax:
             off_mark = f'<text x="{bar_x+bar_w+9}" y="{cy+4}" fill="{col}" font-size="11" font-weight="800">▸</text>'
 
-        val_label = xml_escape(f"{val_fmt} {unit} {flag}".strip())
+        val_label = xml_escape(" ".join(p for p in (val_fmt, unit, flag) if p))
         rows_svg.append(
             f'<text x="14" y="{cy+4}" fill="{txt}" font-size="12" font-weight="700">{xml_escape(name)}</text>'
             f'<rect x="{bar_x}" y="{cy-5}" width="{bar_w}" height="10" rx="5" fill="{track_bg}"/>'
-            f'<rect x="{nx1:.1f}" y="{cy-6}" width="{max(4.0, nx2-nx1):.1f}" height="12" rx="4" fill="{norm_bg}" stroke="{norm_border}" stroke-width="1"/>'
+            f'<rect x="{nx1:.1f}" y="{cy-6}" width="{max(4.0, nx2-nx1):.1f}" height="12" rx="4" fill="{norm_fill}" fill-opacity="{norm_opacity}" stroke="{norm_border}" stroke-width="1"/>'
             f'{off_mark}'
             f'<circle cx="{vx:.1f}" cy="{cy}" r="6.0" fill="{col}" stroke="{bg}" stroke-width="1.8"/>'
             f'<text x="{bar_x+bar_w+22}" y="{cy+4}" fill="{col}" font-size="12" font-weight="800">{val_label}</text>'
@@ -326,24 +476,7 @@ def render_ega_svg(
 
 
 def _has_any_ega_data(dg: dict[str, Any], tbl: list[dict[str, Any]]) -> bool:
-    for k in ("ega_ph", "ega_paco2", "ega_pao2", "ega_hco3", "ega_be", "ega_lattati"):
-        if _parse_optional_num(dg.get(k)) is not None:
-            return True
-    if _extract_float_from_table(
-        tbl,
-        (
-            r"\bph\b",
-            r"\b(?:paco2|pco2|paco₂|pco₂)\b",
-            r"\b(?:hco3|hco₃|bicarbonat\w*)\b",
-            r"\b(?:be|sbe|base\s*excess|eccesso\s+(?:di\s+)?basi|exceso\s+de\s+bases|exc[èe]s\s+de\s+base|basen[üu]berschuss)\b",
-        ),
-    ) is not None:
-        return True
-    if _extract_float_from_table(tbl, (r"\b(?:pao2|po2|pao₂|po₂)\b(?!\s*/\s*fio)",), exclude_patterns=(r"\b(?:rapporto|ratio|p/f|pf)\b",)) is not None:
-        return True
-    if _extract_float_from_table(tbl, (r"\b(?:lattat\w*|lactat\w*|laktat\w*|lac)\b",), exclude_patterns=(r"\bldh\b", r"deidrogenas\w*|dehydrogenas\w*")) is not None:
-        return True
-    return False
+    return any(v is not None for v in _extract_ega_values(dg, tbl))
 
 
 def get_report_ega_svg(report: dict[str, Any], is_dark: bool = False, lang: str = "it") -> str | None:
@@ -352,8 +485,11 @@ def get_report_ega_svg(report: dict[str, Any], is_dark: bool = False, lang: str 
     tit = str(report.get("titolo_esame") or "").lower()
     cat = str(report.get("categoria") or "").lower()
     tg = str(report.get("tipo_grafico") or "").lower()
-    # Never mislabel a purely venous blood gas (VBG) as Arterial Blood Gas
-    if re.search(r"\b(?:venos\w*|venous|veineu\w*|venös\w*|vbg)\b", f"{tit} {cat}") and not re.search(r"\barteri\w*\b", f"{tit} {cat}"):
+    # Never mislabel a venous (VBG/EGV/GSV/VBGA) or capillary (CBG) blood gas as Arterial Blood Gas
+    if re.search(
+        r"\b(?:venos\w*|venous|veineu\w*|ven[öo]s\w*|vbg|egv|gsv|vbga|capillar\w*|capilar\w*|kapill[aä]r\w*|cbg|cbga)\b",
+        f"{tit} {cat}",
+    ) and not re.search(r"\barteri\w*\b", f"{tit} {cat}"):
         return None
     is_ega = (
         tg == "ega"

@@ -30,21 +30,32 @@ import re
 from typing import Any
 import zlib
 
-from .visuals import VITAL_THRESHOLDS
+from .visuals import VITAL_THRESHOLDS, _parse_optional_num, get_vital_thresholds, parse_age_years
 
 
 _NEGATION_RE = re.compile(
     r"\b(?:assent\w*|negativ\w*|nega\w*|senza|privo\s+di|priva\s+di|privi\s+di|"
     r"non(?![\s\-]*(?:rebreather|invasiv\w*|blanch\w*|pitting|tender|prurit\w*|itchy|painful|"
     r"pulsatil\w*|palpabl\w*|sbiancant\w*|dolent\w*|pruriginos\w*|improntabil\w*))|"
+    r"n[éè]\b|no\b|none|absent|without|denies|denied|negative\s+for|free\s+of|no\s+evidence\s+of|"
+    r"not(?!\s+(?:only|just))\b|esclus\w*|assenza\s+di|nessun\w*|incapac\w*\s+di|unable\s+to|"
+    r"kein\w*|nicht|ohne|aucun\w*|pas\b|sans|sin|ni\b|niega|ausencia\s+de|absence\s+de)\b",
+    re.IGNORECASE,
+)
+
+# Negations that scope across comma-separated negative lists (e.g. "Nessun segno di pallore, cianosi, ittero")
+# without letting single-adjective negations (e.g. "Non deambulante, allettato") bleed past a comma.
+_LIST_NEGATION_RE = re.compile(
+    r"\b(?:assent\w*|negativ\w*|nega\w*|senza|privo\s+di|priva\s+di|privi\s+di|"
+    r"assenza\s+di|nessun\w*|esclus\w*|n[éè]\b|"
+    r"non\s+(?:present\w*|riferisc\w*|mostr\w*|evidenzi\w*|si\s+rilev\w*|si\s+apprezz\w*|segni\s+di|ha\b)|"
     r"no\b|none|absent|without|denies|denied|negative\s+for|free\s+of|no\s+evidence\s+of|"
-    r"not(?!\s+(?:only|just))\b|esclus\w*|assenza\s+di|nessun\w*|"
-    r"kein\w*|nicht|ohne|aucun\w*|pas\b|sans|sin|niega|ausencia\s+de|absence\s+de)\b",
+    r"kein\w*|ohne|aucun\w*|sans|sin|ni\b|niega|ausencia\s+de|absence\s+de)\b",
     re.IGNORECASE,
 )
 
 _POST_NEG_RE = re.compile(
-    r"^(?:\s*[:\-–—]?\s*(?:[a-zà-ú'-]+\s+){0,3})(?:assent\w*|negativ\w*|"
+    r"^(?:\s*[:\-–—]?\s*(?:(?:\([^)]{0,36}\)|[a-zà-ú0-9°%/.'-]+)\s+){0,6})(?:assent\w*|negativ\w*|"
     r"non\s+(?:present\w*|rilevat\w*|apprezzabil\w*|evidenziabil\w*|visibil\w*|evident\w*|osservat\w*|indicat\w*|necessari\w*|in\s+atto)|"
     r"absent\w*|negative|none|no\b|excluded|ruled\s+out|not\s+(?:present|seen|noted|observed)|in\s+asse|simmetric\w*|"
     r"ausent\w*|descartad\w*|n[eé]gati[fv]\w*|unauff[aä]llig\w*|ausgeschlossen)\b",
@@ -53,6 +64,14 @@ _POST_NEG_RE = re.compile(
 
 _ADVERSATIVE_RESET_RE = re.compile(
     r"\b(?:ma|per[òo]|tuttavia|mentre|bens[ìi]|but|however|while|yet|aber|mais|pero)\b",
+    re.IGNORECASE,
+)
+
+_LAT_LEFT_RE = re.compile(r"\b(?:sinistr\w*|left|izquierd\w*|gauche|links\w*)\b", re.IGNORECASE)
+_LAT_RIGHT_RE = re.compile(r"\b(?:destr\w*|right|derech\w*|droit\w*|rechts\w*)\b", re.IGNORECASE)
+_LAT_BILAT_RE = re.compile(r"\b(?:bilateral\w*|beidseit\w*|amb[ie]\w*|both)\b", re.IGNORECASE)
+_NORMAL_GUARD_RE = re.compile(
+    r"\b(?:normal\w*|indenn\w*|assent\w*|negativ\w*|preservat\w*|conservat\w*|in\s+asse|simmetric\w*|unauff[aä]llig\w*|intact\w*|spared)\b",
     re.IGNORECASE,
 )
 
@@ -83,13 +102,13 @@ def _affirmative_clauses(blob: str, pattern: str) -> list[str]:
         return []
     rx = re.compile(pattern, re.IGNORECASE)
     matched: list[str] = []
-    for clause in re.split(r"[.;!?\n]+", blob):
+    for clause in re.split(r"(?:(?<!\d)\.(?!\d)|[;!?\n])+", blob):
         c = clause.strip()
         if not c:
             continue
         for m in rx.finditer(c):
-            prefix = c[max(0, m.start() - 56) : m.start()]
-            tail = c[m.end() : min(len(c), m.end() + 48)]
+            prefix = c[: m.start()]
+            tail = c[m.end() : min(len(c), m.end() + 72)]
             if _POST_NEG_RE.match(tail):
                 continue
             last_comma = prefix.rfind(",")
@@ -101,9 +120,11 @@ def _affirmative_clauses(blob: str, pattern: str) -> list[str]:
                 continue
             if last_comma != -1 and not has_adv_reset:
                 pre_comma = prefix[:last_comma]
-                if _NEGATION_RE.search(pre_comma) and not re.search(
+                pre_adv = list(_ADVERSATIVE_RESET_RE.finditer(pre_comma))
+                pre_comma_eff = pre_comma[pre_adv[-1].end() :] if pre_adv else pre_comma
+                if _LIST_NEGATION_RE.search(pre_comma_eff) and not re.search(
                     r"\b(?:presenta|riferisce|mostra|si\s+rileva|si\s+apprezza|"
-                    r"evidenzia|con|shows|presents|with)\b",
+                    r"evidenzia|con|shows|presents|with|presente|presenti|positiv\w*)\b",
                     prefix_local,
                     re.IGNORECASE,
                 ):
@@ -117,14 +138,60 @@ def _has_affirmative(blob: str, pattern: str) -> bool:
     return bool(_affirmative_clauses(blob, pattern))
 
 
+def _detect_laterality(clauses: list[str], anchor_pattern: str) -> tuple[bool, bool, bool]:
+    """Return `(has_left, has_right, is_bilateral)` using only the local segment around affirmative matches."""
+    if not clauses:
+        return False, False, False
+    rx = re.compile(anchor_pattern, re.IGNORECASE)
+    has_l = False
+    has_r = False
+    is_bi = False
+    for clause in clauses:
+        for seg in re.split(r"[,;]+", clause):
+            s = seg.strip()
+            if not s:
+                continue
+            for m in rx.finditer(s):
+                if _NEGATION_RE.search(s[: m.start()]) or _POST_NEG_RE.match(s[m.end() :]):
+                    continue
+                win_start = max(0, m.start() - 36)
+                local = s[win_start : min(len(s), m.end() + 44)]
+                rel_end = m.end() - win_start
+                nm = _NORMAL_GUARD_RE.search(local, rel_end)
+                if nm:
+                    local = local[: nm.start()]
+                if _LAT_BILAT_RE.search(local):
+                    is_bi = True
+                if _LAT_LEFT_RE.search(local):
+                    has_l = True
+                if _LAT_RIGHT_RE.search(local):
+                    has_r = True
+    return has_l or is_bi, has_r or is_bi, is_bi
+
+
 def _detect_skin_phototype(text_blob: str, seed: int) -> str:
     """Detect explicit ethnicity / complexion cues or derive a natural deterministic tone."""
     t = (text_blob or "").lower()
-    if re.search(r"\b(?:african\w*|afroamerican\w*|sub[\s\-]?saharian\w*|pelle\s+scura|dark[\s\-]?skinn\w*|black\s+(?:man|woman|male|female|patient|boy|girl)|nigerian\w*|senegales\w*|etiop\w*)\b", t):
-        return "deep_brown"
-    if re.search(r"\b(?:sudasiatic\w*|indian\w*|pakistan\w*|nordafrican\w*|arab\w*|maghreb\w*|medioriental\w*|ispanic\w*|hispanic|latin[oa]\b|olivastr\w*|abbronzat\w*|south\s+asian|middle\s+eastern)\b", t):
+    # Check specific compound/regional cues BEFORE broad continental labels
+    if re.search(
+        r"\b(?:nord[\s\-]?african\w*|north[\s\-]?african\w*|sud[\s\-]?asiatic\w*|south[\s\-]?asian\w*|"
+        r"indian\w*|pakistan\w*|arab\w*|maghreb\w*|medioriental\w*|middle[\s\-]?eastern|"
+        r"ispanic\w*|hispanic|latin[oa]\b|olivastr\w*|abbronzat\w*)\b",
+        t,
+    ):
         return "olive_tan"
-    if re.search(r"\b(?:asiatic\w*|oriental\w*|cines\w*|giappones\w*|corean\w*|east\s+asian|chinese|japanese|korean|vietnames\w*)\b", t):
+    if re.search(
+        r"(?<!tripanosomiasi\s)(?<!trypanosomiasis\s)(?<!febbre\s)(?<!fever\s)(?<!peste\s)(?<!nord[\s\-])(?<!north[\s\-])\bafrican\w*|"
+        r"\b(?:afroamerican\w*|sub[\s\-]?saharian\w*|pelle\s+scura|dark[\s\-]?skinn\w*|"
+        r"black\s+(?:man|woman|male|female|patient|boy|girl)|nigerian\w*|senegales\w*|etiop\w*)\b",
+        t,
+    ):
+        return "deep_brown"
+    if re.search(
+        r"(?<!sud[\s\-])(?<!south[\s\-])\basiatic\w*|"
+        r"\b(?:estremo[\s\-]?orient\w*|east[\s\-]?asian|cines\w*|giappones\w*|corean\w*|chinese|japanese|korean|vietnames\w*)\b",
+        t,
+    ):
         return "east_asian"
     if re.search(r"\b(?:nordic\w*|scandinav\w*|celtic\w*|carnagione\s+chiara|fair[\s\-]?skinn\w*)\b", t):
         return "fair"
@@ -134,7 +201,8 @@ def _detect_skin_phototype(text_blob: str, seed: int) -> str:
 def _skin_palette(
     *,
     is_jaundiced: bool,
-    is_cyanotic: bool,
+    is_central_cyanosis: bool,
+    is_acrocyanosis: bool = False,
     is_pale: bool,
     is_flushed: bool,
     phototype: str = "light_warm",
@@ -165,40 +233,58 @@ def _skin_palette(
             "blush": "#9B5F48", "lip": "#7B4A44", "lip_hi": "#9C6B63", "sclera": "#F8FAFC", "nail": "#9A7057",
         },
     }
-    base = dict(base_map.get(phototype, base_map["light_warm"]))
+    pal = dict(base_map.get(phototype, base_map["light_warm"]))
+
+    # Composable clinical skin-tone layers so coexisting signs (e.g. jaundice + cyanosis, pallor + febrile flush) remain visible
     if is_jaundiced:
         if phototype == "deep_brown":
-            return {**base, "hi": "#B28B56", "mid": "#8F6A3B", "sh": "#664823", "sclera": "#F2E285"}
-        return {
-            "hi": "#F4E29A", "mid": "#E2C96E", "sh": "#B99E46", "deep": "#8A712A",
-            "blush": "#CFAF57", "lip": "#B58565", "lip_hi": "#D4A88B", "sclera": "#F2E285", "nail": "#C9AD55",
-        }
-    if is_cyanotic:
-        if phototype == "deep_brown":
-            return {**base, "lip": "#5D527C", "lip_hi": "#7A6F9B", "nail": "#5A5386"}
-        return {
-            "hi": "#E4D3CE", "mid": "#CEB7B5", "sh": "#9E848C", "deep": "#705966",
-            "blush": "#A68A9F", "lip": "#786A9C", "lip_hi": "#9386B5", "sclera": "#F5F7FA", "nail": "#6A639A",
-        }
-    if is_pale:
+            pal.update({"hi": "#B28B56", "mid": "#8F6A3B", "sh": "#664823", "sclera": "#F2E285"})
+        else:
+            pal.update(
+                {
+                    "hi": "#F3E5B0", "mid": "#E1CC88", "sh": "#BA9F5A", "deep": "#8B7338",
+                    "blush": "#CFAF68", "lip": "#B58565", "lip_hi": "#D4A88B", "sclera": "#F2E285", "nail": "#C9B26B",
+                }
+            )
+    elif is_pale:
         if phototype in ("deep_brown", "olive_tan"):
-            return {
-                **base,
-                "hi": "#C9B09E" if phototype == "deep_brown" else "#E6D2BE",
-                "mid": "#A48874" if phototype == "deep_brown" else "#CEB59C",
-                "lip": "#997B78", "lip_hi": "#B59A96",
-            }
-        return {
-            "hi": "#FAF2EC", "mid": "#EEDDD3", "sh": "#C9B3A5", "deep": "#9B8375",
-            "blush": "#E1C7BC", "lip": "#BD938D", "lip_hi": "#D8B4AE", "sclera": "#F8FAFC", "nail": "#DAC3B8",
-        }
+            pal.update(
+                {
+                    "hi": "#C9B09E" if phototype == "deep_brown" else "#E6D2BE",
+                    "mid": "#A48874" if phototype == "deep_brown" else "#CEB59C",
+                    "lip": "#997B78", "lip_hi": "#B59A96",
+                }
+            )
+        else:
+            pal.update(
+                {
+                    "hi": "#FAF2EC", "mid": "#EEDDD3", "sh": "#C9B3A5", "deep": "#9B8375",
+                    "blush": "#E1C7BC", "lip": "#BD938D", "lip_hi": "#D8B4AE", "nail": "#DAC3B8",
+                }
+            )
+
+    if is_central_cyanosis:
+        if not is_jaundiced and phototype != "deep_brown":
+            pal.update(
+                {
+                    "hi": "#E4D3CE", "mid": "#CEB7B5", "sh": "#9E848C", "deep": "#705966",
+                    "blush": "#A68A9F", "sclera": "#F5F7FA",
+                }
+            )
+        if phototype == "deep_brown":
+            pal.update({"lip": "#5D527C", "lip_hi": "#7A6F9B", "nail": "#5A5386"})
+        else:
+            pal.update({"lip": "#786A9C", "lip_hi": "#9386B5", "nail": "#6A639A"})
+    elif is_acrocyanosis:
+        # Acrocyanosis affects distal extremities/nails ONLY, never turns the face cyanotic
+        pal["nail"] = "#5A5386" if phototype == "deep_brown" else "#6A639A"
+
     if is_flushed:
-        return {
-            **base,
-            "blush": "#DE7A6C" if phototype != "deep_brown" else "#B45C4A",
-            "lip": "#C06B6B" if phototype != "deep_brown" else "#8B4D46",
-        }
-    return base
+        pal["blush"] = "#B45C4A" if phototype == "deep_brown" else "#DE7A6C"
+        if not is_central_cyanosis:
+            pal["lip"] = "#8B4D46" if phototype == "deep_brown" else "#C06B6B"
+
+    return pal
 
 
 def _detect_scene_mode(posture_txt: str, dept_txt: str, obs_blob: str, gcs: float) -> str:
@@ -206,42 +292,51 @@ def _detect_scene_mode(posture_txt: str, dept_txt: str, obs_blob: str, gcs: floa
     Determine clinically authentic scene background:
       - `wheelchair`  (carrozzina / sedia a rotelle / wheelchair / Rollstuhl / fauteuil roulant)
       - `stretcher`   (barella / stretcher / 118 / brancard / camilla / Trage)
-      - `chair`       (seduto / sedia / poltrona / ambulatorio / Sitzend / Assis / Sentado)
+      - `chair`       (seduto / sedia / poltrona / ambulatorio / tripode / Sitzend / Assis / Sentado)
       - `standing`    (in piedi / ortostatismo / eretto / standing / Stehend / Debout / de pie)
       - `bed_fowler`  (semiseduto / ortopnoico / fowler / semi-fowler / Halbsitzend / demi-assis)
       - `bed_supine`  (supino / allettato / decubito dorsale/laterale/prono / letto / Rückenlage)
-    Explicit `postura_decubito` ALWAYS wins over narrative history mentions.
+    Explicit `postura_decubito` ALWAYS wins over narrative history mentions (while honoring negations and GCS <= 12).
     """
     p = (posture_txt or "").lower()
     d = (dept_txt or "").lower()
     obs = (obs_blob or "").lower()
 
-    # 1. Explicit posture field wins
-    if _has_raw(p, r"\b(?:carrozzin\w*|sedia\s+a\s+rotelle|wheelchair|rollstuhl|fauteuil\s+roulant|silla\s+de\s+ruedas)\b"):
-        return "wheelchair"
-    if _has_raw(p, r"\b(?:barell\w*|stretcher|trolley|gurney|brancard|camilla|trage)\b"):
+    def _gcs_guard(mode: str) -> str:
+        if gcs <= 12 and mode in ("standing", "chair", "wheelchair"):
+            return "bed_supine"
+        return mode
+
+    # 1. Explicit posture field wins (negation-safe)
+    if _has_affirmative(p, r"\b(?:barell\w*|stretcher|trolley|gurney|brancard|camilla|trage)\b"):
         return "stretcher"
-    if _has_raw(p, r"\b(?:semisedut\w*|semi[\s\-]?sedut\w*|fowler|ortopn\w*|orthopn\w*|semi[\s\-]?recumbent|semi[\s\-]?sitting|semi[\s\-]?sentad\w*|demi[\s\-]?assis\w*|halb[\s\-]?sitzend|elevat\w*\s+testat\w*)\b"):
+    if _has_affirmative(p, r"\b(?:semisedut\w*|semi[\s\-]?sedut\w*|fowler|ortopn\w*|orthopn\w*|semi[\s\-]?recumbent|semi[\s\-]?sitting|semi[\s\-]?sentad\w*|demi[\s\-]?assis\w*|halb[\s\-]?sitzend|elevat\w*\s+testat\w*)\b"):
         return "bed_fowler"
-    if _has_raw(p, r"\b(?:in\s+piedi|erett\w*|ortostat\w*|stazione\s+eretta|deambulant\w*|standing|upright|ambulatory|stehend|debout|de\s+pie)\b"):
-        return "standing"
-    if _has_raw(p, r"\b(?:sedut\w*|sedia|poltron\w*|seated|sitting|chair|sitzend|assis\w*|sentad\w*)\b"):
-        return "chair"
-    if _has_raw(p, r"\b(?:supin\w*|allettat\w*|sdraiat\w*|distes\w*|pron[oa]\b|prone\b(?!\s+to\b)|d[eé]cubit(?:o|us)\s+(?:dorsal\w*|lat[eé]ral\w*|supin\w*|pron\w*|obbligat\w*)|bedridden|lying|recumbent|bed\b|rückenlage|liegend|allong[ée]\w*|acostad\w*)\b"):
+    if _has_affirmative(p, r"\b(?:carrozzin\w*|sedia\s+a\s+rotelle|wheelchair|rollstuhl|fauteuil\s+roulant|silla\s+de\s+ruedas)\b"):
+        return _gcs_guard("wheelchair")
+    if _has_affirmative(p, r"\b(?:in\s+piedi|erett\w*|ortostat\w*|stazione\s+eretta|deambulant\w*|standing|upright|ambulatory|stehend|debout|de\s+pie)\b"):
+        return _gcs_guard("standing")
+    if _has_affirmative(p, r"\b(?:tripod\w*|kutschersitz|tr[eé]pied|sedut\w*|sedia|poltron\w*|seated|sitting|chair|sitzend|assis\w*|sentad\w*)\b"):
+        return _gcs_guard("chair")
+    if _has_affirmative(p, r"\b(?:supin\w*|allettat\w*|sdraiat\w*|distes\w*|pron[oa]\b|prone\b(?!\s+to\b)|d[eé]cubit(?:o|us)\s+(?:dorsal\w*|lat[eé]ral\w*|supin\w*|pron\w*|obbligat\w*)|bedridden|lying|recumbent|bed\b|r[üu]ckenlage|liegend|allong[ée]\w*|acostad\w*)\b"):
         return "bed_supine"
 
-    # 2. Clinical observation cues when posture field is vague/empty
-    if _has_raw(obs, r"\b(?:carrozzin\w*|sedia\s+a\s+rotelle|wheelchair|rollstuhl|fauteuil\s+roulant)\b"):
-        return "wheelchair"
-    if _has_raw(obs, r"\b(?:su\s+barell\w*|in\s+barell\w*|on\s+a?\s*stretcher|brancard)\b"):
+    # 2. Clinical observation cues when posture field is vague/empty (negation-safe)
+    if _has_affirmative(obs, r"\b(?:su\s+barell\w*|in\s+barell\w*|on\s+a?\s*stretcher|brancard)\b"):
         return "stretcher"
     if gcs <= 12:
+        if _has_affirmative(obs, r"\b(?:ortopne\w*|orthopne\w*|semisedut\w*|fowler)\b"):
+            return "bed_fowler"
         return "bed_supine"
+    if _has_affirmative(obs, r"\b(?:carrozzin\w*|sedia\s+a\s+rotelle|wheelchair|rollstuhl|fauteuil\s+roulant|silla\s+de\s+ruedas)\b"):
+        return "wheelchair"
     if _has_affirmative(obs, r"\b(?:ortopne\w*|orthopne\w*|semisedut\w*|fowler|con\s+due\s+cuscini|con\s+tre\s+cuscini)\b"):
         return "bed_fowler"
-    if _has_raw(obs, r"\b(?:in\s+piedi|stazione\s+eretta|ortostatismo|standing)\b"):
+    if _has_affirmative(obs, r"\b(?:tripod\w*|kutschersitz|tr[eé]pied)\b"):
+        return "chair"
+    if _has_affirmative(obs, r"\b(?:in\s+piedi|stazione\s+eretta|ortostatismo|standing)\b"):
         return "standing"
-    if _has_raw(obs, r"\b(?:sedut\w*\s+(?:su|sulla|in)\s+(?:sedia|poltrona|ambulatorio)|seated\s+on\s+(?:a\s+)?chair)\b"):
+    if _has_affirmative(obs, r"\b(?:sedut\w*\s+(?:su|sulla|in)\s+(?:sedia|poltrona|ambulatorio)|seated\s+on\s+(?:a\s+)?chair)\b"):
         return "chair"
 
     # 3. Department / setting cues
@@ -249,9 +344,9 @@ def _detect_scene_mode(posture_txt: str, dept_txt: str, obs_blob: str, gcs: floa
         return "stretcher"
     if _has_raw(d, r"\b(?:ambulatori\w*|ambulan(?:z\b|t\w*)|\w*praxis|outpatient|cl[ií]nic\w*|cabinet|studio\s+medic\w*|consult\w*|office|day\s+hospital)\b"):
         return "chair"
-    if _has_raw(d, r"\b(?:pronto\s+soccorso|terapia\s+intensiva|utic|utip|tin|rianimazion\w*|degenz\w*|reparto|ward|icu|ccu|emergency|notaufnahme|urgences|urgencias|uci|medicina\s+interna|m[ée]decine\s+interne|internal\s+medicine|innere\s+medizin|cardiologia|pneumologia|chirurgia|neurologia|geriatria)\b"):
+    if _has_raw(d, r"\b(?:pronto\s+soccorso|ps|ed|er|dea|notfallambulanz|notfallstation|terapia\s+intensiva|utic|utip|tin|rianimazion\w*|degenz\w*|reparto|ward|icu|ccu|emergency|notaufnahme|urgences|urgencias|uci|medicina\s+interna|m[ée]decine\s+interne|internal\s+medicine|innere\s+medizin|cardiologia|pneumologia|chirurgia|neurologia|geriatria)\b"):
         return "bed_supine"
-    if _has_raw(obs, r"\b(?:supin\w*|allettat\w*|letto\b(?!\s+ungueal\w*))\b"):
+    if _has_affirmative(obs, r"\b(?:supin\w*|allettat\w*|letto\b(?!\s+ungueal\w*))\b"):
         return "bed_supine"
     return "chair"
 
@@ -306,19 +401,34 @@ def render_patient_svg(
     vit = parametri_vitali if isinstance(parametri_vitali, dict) else {}
     vign = vignetta_clinica if isinstance(vignetta_clinica, dict) else {}
 
-    age = max(1.0, min(105.0, _num(paz.get("eta"), 54.0)))
+    age = parse_age_years(paz.get("eta"), 54.0)
     sex_raw = str(paz.get("sesso") or "M").strip().upper()
-    is_female = sex_raw.startswith("F") or sex_raw.startswith("W")
-    weight = _num(paz.get("peso_kg"), 62.0 if is_female else 76.0)
-    height = _num(paz.get("altezza_cm"), 164.0 if is_female else 175.0)
+    is_female = sex_raw.startswith(("F", "W")) or bool(
+        re.match(r"^(?:DONNA|FEMMIN\w*|MUJER|FEMME|FRAU|GIRL|BAMBINA|RAGAZZA)\b", sex_raw)
+    )
+    raw_weight = _parse_optional_num(paz.get("peso_kg"))
+    raw_height = _parse_optional_num(paz.get("altezza_cm"))
     if age < 12.0:
-        weight = min(weight, max(10.0, age * 3.1 + 7.5))
-        height = min(height, max(78.0, age * 6.2 + 76.0))
-    bmi = weight / ((max(height, 75.0) / 100.0) ** 2)
+        default_w = max(4.0, age * 2.5 + 8.0)
+        default_h = max(55.0, age * 6.5 + 75.0)
+        weight = max(2.0, min(140.0, raw_weight)) if raw_weight is not None else default_w
+        height = max(45.0, min(175.0, raw_height)) if raw_height is not None else default_h
+    else:
+        weight = max(25.0, min(250.0, raw_weight)) if raw_weight is not None else (62.0 if is_female else 76.0)
+        height = max(110.0, min(230.0, raw_height)) if raw_height is not None else (164.0 if is_female else 175.0)
+    bmi = weight / ((max(height, 45.0) / 100.0) ** 2)
 
-    pas = _num(vit.get("pa_sistolica"), 122.0)
-    fc = _num(vit.get("fc"), 78.0)
-    fr = _num(vit.get("fr"), 16.0)
+    vt = get_vital_thresholds(age)
+    is_ped_age = age < 12.0
+    def_pas = round((vt["pa_sistolica"]["warn_low"] + vt["pa_sistolica"]["warn_high"]) * 0.5, 1) if is_ped_age else 122.0
+    def_pad = round((vt["pa_diastolica"]["warn_low"] + vt["pa_diastolica"]["warn_high"]) * 0.5, 1) if is_ped_age else 76.0
+    def_fc = round((vt["fc"]["warn_low"] + vt["fc"]["warn_high"]) * 0.5, 1) if is_ped_age else 78.0
+    def_fr = round((vt["fr"]["warn_low"] + vt["fr"]["warn_high"]) * 0.5, 1) if is_ped_age else 16.0
+
+    pas = _num(vit.get("pa_sistolica"), def_pas)
+    pad = _num(vit.get("pa_diastolica"), def_pad)
+    fc = _num(vit.get("fc"), def_fc)
+    fr = _num(vit.get("fr"), def_fr)
     spo2 = _num(vit.get("spo2"), 97.0)
     tc = _num(vit.get("tc"), 36.7)
     gcs = _num(vit.get("gcs"), 15.0)
@@ -349,20 +459,25 @@ def render_patient_svg(
         r"jaundic\w*|jaunisse|gelbsucht|cute\s+giall\w*|yellow(?:ish)?\s+(?:skin|sclera\w*)|"
         r"piel\s+amarill\w*|peau\s+jaun\w*|scl[eè]res?\s+jaun\w*|gelb(?:lich\w*)?\s+(?:haut|skler\w*))\b",
     )
-    has_cyanosis = spo2 <= VITAL_THRESHOLDS["spo2"]["crit_low"] or _has_affirmative(
+    has_acrocyanosis = _has_affirmative(
         obs_blob,
-        r"\b(?:cianos\w*|cian[oó]tic\w*|acrocian[oó]\w*|acrocianos\w*|cyanos[eé]?\w*|cyanotic|cyanotique\w*|"
-        r"acrocyanos\w*|zyanos\w*|zyanotisch\w*|akrozyanos\w*|lippenzyanos\w*|"
-        r"blu(?:e|ish)\s+(?:lips|nails|extremities)|labios?\s+azul\w*|l[eè]vres?\s+bleut[eé]\w*|"
-        r"bl[aä]ulich\w*\s+(?:lippen|n[aä]gel|akren))\b",
+        r"\b(?:acrocian[oó]\w*|acrocianos\w*|acrocyanos\w*|akrozyanos\w*|"
+        r"blu(?:e|ish)\s+(?:nails|fingers|toes|extremities)|bl[aä]ulich\w*\s+(?:n[aä]gel|akren|finger\w*))\b",
     )
-    has_pallor = pas < VITAL_THRESHOLDS["pa_sistolica"]["crit_low"] or _has_affirmative(
+    has_central_cyanosis = spo2 <= vt["spo2"]["crit_low"] or _has_affirmative(
+        obs_blob,
+        r"\b(?:cianos\w*|cian[oó]tic\w*|cyanos[eé]?\w*|cyanotic|cyanotique\w*|"
+        r"zyanos\w*|zyanotisch\w*|lippenzyanos\w*|"
+        r"blu(?:e|ish)\s+lips|labios?\s+azul\w*|l[eè]vres?\s+bleut[eé]\w*|bl[aä]ulich\w*\s+lippen)\b",
+    )
+    has_cyanosis = has_central_cyanosis or has_acrocyanosis
+    has_pallor = pas < vt["pa_sistolica"]["crit_low"] or _has_affirmative(
         obs_blob,
         r"\b(?:pallid\w*|pallor\w*|pale|p[aá]lid\w*|palidez|p[aâ]le\w*|p[aâ]leur|blass\w*|bl[aä]sse|fahl\w*|"
         r"esangue|ashen|(?:cute|mucose|congiuntive|aspetto)\s+anemic\w*)\b",
     )
     has_flushed = (
-        tc >= VITAL_THRESHOLDS["tc"]["warn_high"]
+        tc >= vt["tc"]["warn_high"]
         or _has_affirmative(
             skin_insp_blob,
             r"\b(?:iperemic\w*|arrossat\w*|rubicond\w*|pletoric\w*|flushed|plethoric|febbril\w*|"
@@ -386,7 +501,8 @@ def render_patient_svg(
 
     eyes_closed = gcs <= 10 or _has_affirmative(
         consc_txt + ". " + insp_txt,
-        r"\b(?:coma|comatos\w*|comateu\w*|komat[oö]s\w*|soporos\w*|stuporos\w*|estuporos\w*|"
+        r"(?<!glasgow\s)\bcoma\b(?!\s+scale\b)|"
+        r"\b(?:comatos\w*|comateu\w*|komat[oö]s\w*|soporos\w*|stuporos\w*|estuporos\w*|"
         r"unresponsive|incoscient\w*|inconscient\w*|bewusstlos\w*|nicht\s+erweckbar\w*|avpu\s*[:=]?\s*u\b)\b",
     )
     consc_is_alert = _has_affirmative(
@@ -394,7 +510,7 @@ def render_patient_svg(
         r"\b(?:vigil\w*|alert\w*|awake|conscient\w*|despiert\w*|[eé]veill[eé]\w*|wach|orientiert\w*)\b",
     )
     eyes_drowsy = (not eyes_closed) and (
-        gcs < VITAL_THRESHOLDS["gcs"]["warn_low"]
+        gcs < vt["gcs"]["warn_low"]
         or _has_affirmative(
             consc_txt + ". " + insp_txt,
             r"\b(?:sonnolent\w*|somnolient\w*|somnolent\w*|torpid\w*|obnubilat\w*|obnubilad\w*|obnubil[eé]\w*|"
@@ -404,7 +520,7 @@ def render_patient_svg(
         or (not consc_is_alert and _has_affirmative(consc_txt, r"\b(?:confus\w*|verwirrt\w*)\b"))
     )
     resp_distress = (
-        fr >= 24
+        fr >= (vt["fr"]["crit_high"] - 2.0)
         or spo2 <= 91
         or _has_affirmative(
             obs_blob,
@@ -418,33 +534,41 @@ def render_patient_svg(
     )
     in_pain = _has_affirmative(
         symptom_blob,
-        r"\b(?:dolor[ei]\b|dolor\w*(?!\s+a\s+la\s+palpaci[oó]n)(?!\s+alla\s+palpazione)|"
-        r"doloros\w*(?!\s+alla\s+palpazione)|sofferent\w*|[aá]lgic\w*|algique\w*|"
+        r"\b(?:dolor\w*(?!\s+(?:alla\s+palpazione|a\s+la\s+palpaci[oó]n))|"
+        r"sofferent\w*|[aá]lgic\w*|algique\w*|"
         r"douleur\w*(?!\s+[àa]\s+la\s+palpation)|douloureux\w*|schmerz\w*(?!\s+bei\s+palpation)|"
         r"pain(?!\s+on\s+palpation)|distress|anginos\w*)\b",
     )
 
-    miosis = _has_affirmative(obs_blob, r"\b(?:miosi|miotic\w*|pupill\w*\s+puntiform\w*|pinpoint\s+pupils?)\b")
-    mydriasis = _has_affirmative(obs_blob, r"\b(?:midriasi|midriatic\w*|mydrias\w*|mydriat\w*|dilated\s+pupils?)\b")
+    _MIOSIS_PAT = r"\b(?:miosi|miotic\w*|pupill\w*\s+puntiform\w*|pinpoint\s+pupils?)\b"
+    _MYDRIASIS_PAT = r"\b(?:midriasi|midriatic\w*|mydrias\w*|mydriat\w*|dilated\s+pupils?)\b"
+    miosis_clauses = _affirmative_clauses(obs_blob, _MIOSIS_PAT)
+    mydriasis_clauses = _affirmative_clauses(obs_blob, _MYDRIASIS_PAT)
+    miosis = bool(miosis_clauses)
+    mydriasis = bool(mydriasis_clauses)
+    miosis_l, miosis_r, miosis_bi = _detect_laterality(miosis_clauses, _MIOSIS_PAT)
+    myd_l, myd_r, myd_bi = _detect_laterality(mydriasis_clauses, _MYDRIASIS_PAT)
     anisocoria = _has_affirmative(obs_blob, r"\b(?:anisocori\w*|asimmetri\w*\s+pupillar\w*|unequal\s+pupils?)\b")
     exophthalmos = _has_affirmative(obs_blob, r"\b(?:esoftalm\w*|exophthalm\w*|proptos\w*)\b")
+    has_horner = _has_affirmative(obs_blob, r"\bhorner\b")
 
-    ptosis_clauses = _affirmative_clauses(
-        obs_blob,
-        r"\b(?:ptosi\s+palpebral\w*|palpebr\w*\s+calat\w*|(?<!renal\s)(?<!breast\s)(?<!gastric\s)ptosis|horner)\b",
-    )
-    ptosis_txt = " ".join(ptosis_clauses).lower()
-    ptosis_bilat = bool(ptosis_clauses and re.search(r"\bbilateral\w*\b", ptosis_txt))
-    ptosis_left = bool(ptosis_clauses and (ptosis_bilat or re.search(r"\b(?:sinistr\w*|left|izquierd\w*|gauche|links\w*)\b", ptosis_txt)))
-    ptosis_right = bool(ptosis_clauses and (ptosis_bilat or not ptosis_left or re.search(r"\b(?:destr\w*|right|derech\w*|droit\w*|rechts\w*)\b", ptosis_txt)))
+    _PTOSIS_PAT = r"(?<!renal\s)(?<!breast\s)(?<!gastric\s)\b(?:ptosi(?:\s+palpebral\w*)?|pt[oô]se(?:\s+palp[eé]bral\w*)?|ptosis|palpebr\w*\s+calat\w*|horner)\b"
+    ptosis_clauses = _affirmative_clauses(obs_blob, _PTOSIS_PAT)
+    pt_l, pt_r, pt_bi = _detect_laterality(ptosis_clauses, _PTOSIS_PAT)
+    ptosis_left = bool(ptosis_clauses and (pt_bi or pt_l))
+    ptosis_right = bool(ptosis_clauses and (pt_bi or pt_r or not pt_l))
 
-    facial_droop = _has_affirmative(
-        obs_blob,
+    _FACIAL_DROOP_PAT = (
         r"\b(?:deviazion\w*\s+(?:della\s+)?rima(?:\s+buccale)?|rima\s+buccale\s+(?:deviat\w*|cadent\w*|asimmetric\w*|stirat\w*)|"
         r"spianamento\s+(?:del\s+)?solco\s+naso[\s\-]?labiale|(?:emi)?paresi\s+faccial\w*|paralisi\s+faccial\w*|"
         r"par[aá]lisis\s+facial|desviaci[oó]n\s+(?:de\s+la\s+)?comisura|paralysie\s+faciale|d[eé]viation\s+labiale|"
-        r"fazialisparese|h[aä]ngend\w*\s+mundwinkel|facial\s+(?:droop|palsy)|bell(?:'s)?\s+palsy)\b",
+        r"fazialisparese|h[aä]ngend\w*\s+mundwinkel|facial\s+(?:droop|palsy)|bell(?:'s)?\s+palsy)\b"
     )
+    facial_droop_clauses = _affirmative_clauses(obs_blob, _FACIAL_DROOP_PAT)
+    facial_droop = bool(facial_droop_clauses)
+    fd_l, fd_r, _fd_bi = _detect_laterality(facial_droop_clauses, _FACIAL_DROOP_PAT)
+    facial_droop_right = bool(facial_droop and fd_r and not fd_l)
+
     has_jvd = _has_affirmative(
         obs_blob,
         r"\b(?:turgor\w*\s+(?:delle\s+vene\s+)?giugular\w*|turgescenz\w*\s+(?:delle\s+)?giugular\w*|giugular\w*\s+turgid\w*|"
@@ -453,57 +577,97 @@ def render_patient_svg(
         r"turgescence\s+(?:des\s+veines\s+)?jugulaire\w*|distension\s+jugulaire\w*|\btvj\b|"
         r"halsvenenstauung\w*|gestaut\w*\s+halsvenen|jugularvenenstauung\w*)\b",
     )
+    has_goiter = _has_affirmative(obs_blob, r"\b(?:gozz\w*|goit(?:er|re)|bocio|struma)\b")
+    has_periorbital_edema = _has_affirmative(
+        obs_blob,
+        r"\b(?:edema\s+periorbit\w*|periorbital\s+edema|edema\s+palpebral\w*|lid[oö]dem\w*|"
+        r"[oœ]d[eè]me\s+(?:palp[eé]bral|p[eé]riorbitaire))\b",
+    )
+    has_angioedema = _has_affirmative(
+        obs_blob,
+        r"\b(?:angioedem\w*|edema\s+(?:del\s+volto|faccial\w*|delle\s+labbra)|facial\s+swelling|"
+        r"[oœ]d[eè]me\s+(?:de\s+la\s+face|des\s+l[eè]vres|de\s+quincke))\b",
+    )
+    has_cervical_collar = _has_affirmative(
+        obs_blob + ". " + pres_txt + ". " + posture_txt,
+        r"\b(?:collare\s+cervical\w*|cervical\s+collar|philadelphia\s+collar|collar[ií]n\s+cervical|"
+        r"collier\s+cervical|halskrause|stiffneck)\b",
+    )
+    has_iv_access = _has_affirmative(
+        obs_blob + ". " + pres_txt,
+        r"\b(?:accesso\s+venos\w*|flebo\w*|infusion\w*\s+(?:ev|iv|endovenos\w*)|"
+        r"iv\s+(?:line|access|cannula|fluids?)|catetere\s+venos\w*|\bcvc\b|"
+        r"voie\s+veineuse|v[ií]a\s+venosa|peripher\w*\s+zugang)\b",
+    )
     has_malar_rash = _has_affirmative(
         obs_blob,
         r"\b(?:eritema\s+a\s+farfalla|rash\s+malar\w*|eritema\s+malar\w*|malar\s+rash|butterfly\s+rash|"
         r"eritema\s+(?:malar|en\s+alas\s+de\s+mariposa)|[eé]ryth[eè]me\s+(?:malaire|en\s+ailes\s+de\s+papillon)|schmetterlingserythem)\b",
     )
 
-    # Site-aware rash / petechiae / purpura detection (multilingual IT/EN/ES/FR/DE + face-sparing guard)
-    rash_clauses = (
-        []
-        if has_malar_rash
-        else _affirmative_clauses(
-            obs_blob,
-            r"\b(?:rash|esantema|exanthem\w*|petecchi\w*|petechi\w*|petequi\w*|p[eé]t[eé]chi\w*|porpor\w*|p[uú]rpur\w*|purpur\w*|orticari\w*|"
-            r"eritema\s+(?:diffus\w*|generalizzat\w*|maculopapular\w*|agli\s+arti|al\s+tronco|al\s+volto)|"
-            r"maculopapular\w*|urticari\w*)\b",
+    # Site-aware rash / petechiae / purpura detection (multilingual IT/EN/ES/FR/DE + coexists with malar rash + negation-safe sites)
+    rash_clauses = _affirmative_clauses(
+        obs_blob,
+        r"\b(?:rash(?!\s+malar\w*)|esantema|exanthem\w*|hautausschlag|ausschlag|erupci[oó]n|[eé]ruption|"
+        r"petecchi\w*|petechi\w*|petequi\w*|p[eé]t[eé]chi\w*|porpor\w*|p[uú]rpur\w*|purpur\w*|orticari\w*|"
+        r"eritema\s+(?:diffus\w*|generalizzat\w*|maculopapular\w*|agli\s+arti|al\s+tronco|al\s+volto)|"
+        r"maculopapular\w*|urticari\w*)\b",
+    )
+    rash_txt = ". ".join(rash_clauses)
+    has_rash = bool(rash_clauses)
+    is_petechial = bool(
+        has_rash
+        and _has_affirmative(
+            rash_txt,
+            r"\b(?:petecchi\w*|petechi\w*|petequi\w*|p[eé]t[eé]chi\w*|porpor\w*|p[uú]rpur\w*|purpur\w*|puntiform\w*)\b",
         )
     )
-    rash_txt = " ".join(rash_clauses).lower()
-    has_rash = bool(rash_clauses)
-    is_petechial = bool(has_rash and re.search(r"\b(?:petecchi\w*|petechi\w*|petequi\w*|p[eé]t[eé]chi\w*|porpor\w*|p[uú]rpur\w*|purpur\w*|puntiform\w*)\b", rash_txt))
     rash_lower_limbs = bool(
         has_rash
-        and re.search(
+        and _has_affirmative(
+            rash_txt,
             r"\b(?:arti\s+inferiori|gamb[ae]|polpacc\w*|tibial\w*|pretibial\w*|cavigli\w*|pied[ei]|cosc[ei]\w*|glute\w*|"
             r"lower\s+(?:limb|extremit)\w*|legs?|shins?|ankles?|calves|buttocks?|"
-            r"miembros?\s+inferior\w*|piern\w*|membres?\s+inf[eé]rieur\w*|jamb\w*|untere\w*\s+extremit[aä]t\w*|bein\w*)\b",
-            rash_txt,
+            r"miembros?\s+inferior\w*|piern\w*|tobillos?|membres?\s+inf[eé]rieur\w*|jamb\w*|chevilles?|"
+            r"untere\w*\s+extremit[aä]t\w*|bein\w*|kn[oö]chel\w*|waden?)\b",
         )
     )
     rash_upper_limbs = bool(
         has_rash
-        and re.search(
+        and _has_affirmative(
+            rash_txt,
             r"\b(?:arti\s+superiori|bracci\w*|avambracci\w*|man[oi]|pols[oi]|palm[oi]|"
             r"upper\s+(?:limb|extremit)\w*|arms?|forearms?|hands?|wrists?|"
             r"miembros?\s+superior\w*|braz\w*|membres?\s+sup[eé]rieur\w*|bras\b|obere\w*\s+extremit[aä]t\w*|arm\w*)\b",
-            rash_txt,
         )
     )
-    rash_trunk = bool(has_rash and re.search(r"\b(?:tronco|torac\w*|addom\w*|dors\w*|schien\w*|collo|trunk|chest|abdomen|back|neck|torso|rumpf|tronc)\b", rash_txt))
+    rash_trunk = bool(
+        has_rash
+        and _has_affirmative(
+            rash_txt,
+            r"\b(?:tronco|torac\w*|addom\w*|dors\w*|schien\w*|collo|trunk|chest|abdomen|back|neck|torso|rumpf|tronc|"
+            r"pecho|espalda|poitrine|dos|brust|r[üu]cken)\b",
+        )
+    )
     face_spared = bool(
         has_rash
         and re.search(
             r"(?:\b(?:volt\w*|vis\w*|facci\w*|face|facial|gesicht|visage|rostro)\b[\w\s,:'-]{0,24}\b(?:risparmiat\w*|spared|indenn\w*|[eé]pargn[eé]\w*|ausgespart\w*)\b|"
             r"\b(?:risparmio|sparing|senza\s+interessamento)\b[\w\s,:'-]{0,20}\b(?:volt\w*|vis\w*|facci\w*|face|facial|gesicht|visage|rostro)\b)",
             rash_txt,
+            re.IGNORECASE,
         )
     )
     rash_face = (not face_spared) and bool(
         has_rash and _has_affirmative(rash_txt, r"\b(?:volt\w*|vis\w*|facci\w*|guanc\w*|front\w*|face|facial|cheeks?|forehead|gesicht|visage|rostro)\b")
     )
-    rash_diffuse = bool(has_rash and re.search(r"\b(?:diffus\w*|generalizzat\w*|ubiquitari\w*|tutto\s+il\s+corpo|widespread|generalized|diffuse|whole\s+body)\b", rash_txt))
+    rash_diffuse = bool(
+        has_rash
+        and _has_affirmative(
+            rash_txt,
+            r"\b(?:diffus\w*|generalizzat\w*|ubiquitari\w*|tutto\s+il\s+corpo|widespread|generalized|diffuse|whole\s+body)\b",
+        )
+    )
     rash_has_named_site = rash_lower_limbs or rash_upper_limbs or rash_trunk or rash_face
     if has_rash and (rash_diffuse or not rash_has_named_site):
         rash_upper_limbs = True
@@ -513,32 +677,36 @@ def render_patient_svg(
 
     has_edema = _has_affirmative(
         obs_blob,
-        r"\b(?:edem\w*\s+(?:decliv\w*|periferic\w*|pretibial\w*|malleolar\w*|improntabil\w*|agli\s+arti\s+inferiori|alle\s+caviglie)|"
-        r"segno\s+della\s+fovea|pitting\s+edema|ankle\s+edema|peripheral\s+edema|pedal\s+edema|"
-        r"edemas?\s+(?:con\s+f[oó]vea|maleolar\w*|perif[eé]ric\w*|pretibial\w*|en\s+miembros?\s+inferior\w*|en\s+tobillos?)|"
+        r"\b(?:edem\w*(?:\s+[a-zà-ú]+){0,2}\s+(?:decliv\w*|periferic\w*|pretibial\w*|malleolar\w*|improntabil\w*|agli\s+arti\s+inferiori|alle\s+caviglie)|"
+        r"segno\s+della\s+fovea|(?:bilateral\s+)?(?:lower\s+extremit\w*|pretibial|dependent|leg|ankle|pedal|peripheral|pitting)\s+edema|"
+        r"edemas?(?:\s+[a-zà-ú]+){0,2}\s+(?:con\s+f[oó]vea|maleolar\w*|perif[eé]ric\w*|pretibial\w*|en\s+miembros?\s+inferior\w*|en\s+tobillos?)|"
         r"signo\s+de\s+la\s+f[oó]vea|"
-        r"[oœ]d[eè]mes?\s+(?:des\s+membres?\s+inf[eé]rieurs?|p[eé]riph[eé]rique\w*|pr[eé]tibia\w*|mall[eé]olaire\w*|prenant\s+le\s+godet|aux\s+chevilles?)|"
+        r"[oœ]d[eè]mes?(?:\s+[a-zà-ú]+){0,2}\s+(?:des\s+membres?\s+inf[eé]rieurs?|p[eé]riph[eé]rique\w*|pr[eé]tibia\w*|mall[eé]olaire\w*|prenant\s+le\s+godet|aux\s+chevilles?)|"
         r"signe\s+du\s+godet|"
         r"bein[oö]dem\w*|kn[oö]chel[oö]dem\w*|unterschenkel[oö]dem\w*|pr[aä]tibial\w*\s+[oö]dem\w*|"
         r"peripher\w*\s+[oö]dem\w*|eindr[uü]ckbar\w*\s+[oö]dem\w*)\b",
     )
-    dvt_clauses = _affirmative_clauses(
-        obs_blob,
-        r"\b(?:polpaccio\s+(?:tumefatt\w*|edematos\w*|teso|arrossat\w*)|tumefazion\w*\s+(?:del\s+)?polpaccio|"
-        r"edem\w*\s+monolateral\w*|segno\s+di\s+homans|unilateral\s+(?:calf|leg)\s+swelling|calf\s+swelling|"
+    _DVT_PAT = (
+        r"\b(?:(?:polpaccio|gamba|arto\s+inferiore)(?:\s+(?:sinistr\w*|destr\w*))?\s+(?:tumefatt\w*|edematos\w*|teso|arrossat\w*|gonfi\w*)|"
+        r"(?:tumefazion\w*|gonfiore)\s+(?:(?:del|della|al|alla)\s+)?(?:polpaccio|gamba|arto\s+inferiore)|"
+        r"edem\w*\s+monolateral\w*|segno\s+di\s+homans|"
+        r"(?:unilateral|left|right)\s+(?:calf|leg|lower\s+limb)\s+swelling|calf\s+swelling|"
+        r"swollen\s+(?:(?:left|right)\s+)?(?:calf|leg)|"
         r"edema\s+unilateral|tumefacci[oó]n\s+(?:de\s+la\s+)?pantorrilla|"
         r"[oœ]d[eè]me\s+unilat[eé]ral|mollet\s+(?:tendu|gonfl[eé])|"
-        r"einseitig\w*\s+beinschwellung|wadenschwellung)\b",
+        r"einseitig\w*\s+beinschwellung|wadenschwellung)\b"
     )
+    dvt_clauses = _affirmative_clauses(obs_blob, _DVT_PAT)
     has_dvt_calf = bool(dvt_clauses)
-    dvt_is_left = bool(has_dvt_calf and re.search(r"\b(?:sinistr\w*|left|izquierd\w*|gauche|links\w*)\b", " ".join(dvt_clauses), re.IGNORECASE))
+    dvt_l, dvt_r, _dvt_bi = _detect_laterality(dvt_clauses, _DVT_PAT)
+    dvt_is_left = bool(has_dvt_calf and dvt_l and not dvt_r)
     has_ascites = _has_affirmative(
         obs_blob,
         r"\b(?:ascit\w*|ascitis|ascite|aszites|addome\s+(?:globos\w*|batracian\w*|disteso)|"
         r"abdominal\s+disten\w*|distensi[oó]n\s+abdominal|distension\s+abdominale|bauchumfangsvermehrung)\b",
     )
 
-    # ---- 4-Tier Oxygen Delivery Classification (strict room-air veto) ----
+    # ---- 5-Tier Oxygen Delivery Classification (strict room-air veto + IOT + eo_txt fallback) ----
     o2_clean = o2_str.strip()
     o2_no_spo2 = re.sub(r"\bs(?:p|at)o?[2₂]\s*[:=]?\s*\d+(?:[.,]\d+)?\s*%?", " ", o2_clean, flags=re.IGNORECASE)
     has_pos_o2_num = bool(
@@ -550,11 +718,29 @@ def render_patient_svg(
             re.IGNORECASE,
         )
     )
+    _IOT_PAT = (
+        r"\b(?:iot|ett|intubat\w*|tubo\s+(?:endotracheal\w*|orotracheal\w*)|endotracheal\s+tube|"
+        r"(?<!non[\s\-])(?<!non\s)ventilazion\w*\s+meccanic\w*(?:\s+invasiv\w*)?|"
+        r"(?<!non[\s\-])(?<!non\s)(?:invasive\s+)?mechanical\s+ventilation|"
+        r"(?<!nicht[\s\-])maschinell\w*\s+beatmung|(?<!non[\s\-])ventilation\s+m[eé]canique|"
+        r"(?<!no[\s\-])ventilaci[oó]n\s+mec[aá]nica|tracheostom\w*|trach[eé]otom\w*)\b"
+    )
+    _CPAP_PAT = r"\b(?:cpap|niv|bipap|bilevel|ventilazion\w*\s+non\s+invasiv\w*|non[\s\-]?invasive\s+ventilation|ventilation\s+non\s+invasive|nicht[\s\-]?invasive\s+beatmung|ventilaci[oó]n\s+no\s+invasiva)\b"
+    _RESERVOIR_PAT = r"\b(?:reservoir|reservorio|r[eé]servoir|non[\s\-]?rebreather|nrb|maschera\s+con\s+(?:sacca|reservoir)|mascarilla\s+con\s+reservorio|masque\s+[àa]\s+haute\s+concentration|high[\s\-]?concentration\s+mask)\b"
+    _MASK_PAT = (
+        r"(?<!facies a )(?<!faccia a )(?<!volto a )\b(?:venturi|"
+        r"maschera(?!\s+(?:parkinson\w*|gravidic\w*|amimic\w*))|mascarilla|masque(?:\s+[àa]\s+oxyg[èe]ne|\s+simple|\s+venturi)?|sauerstoffmaske|"
+        r"(?:simple\s+|face\s+|oxygen\s+)?mask(?!\s*[\- ]?like))\b"
+    )
+    _CANNULA_PAT = r"\b(?:occhialini|gafas\s+nasales|lunettes\s+nasales|nasenbrille|cannul\w*\s+nasal\w*|c[aá]nula\s+nasal|nasal\s+(?:cannula|prongs?)|hfnc|alti\s+flussi|high[\s\-]?flow\s+nasal)\b"
+
     has_aff_o2_device = bool(
         o2_clean
         and _has_affirmative(
             o2_clean,
-            r"\b(?:cpap|niv|bipap|bilevel|reservoir|reservorio|non[\s\-]?rebreather|nrb|venturi|"
+            r"\b(?:iot|ett|intubat\w*|tubo\s+(?:endotracheal\w*|orotracheal\w*)|endotracheal|tracheostom\w*|"
+            r"ventilazion\w*\s+meccanic\w*|mechanical\s+ventilation|"
+            r"cpap|niv|bipap|bilevel|reservoir|reservorio|non[\s\-]?rebreather|nrb|venturi|"
             r"maschera|mascarilla|masque|sauerstoffmaske|mask|occhialini|gafas\s+nasales|lunettes\s+nasales|nasenbrille|cannul\w*|hfnc)\b",
         )
     )
@@ -563,41 +749,51 @@ def render_patient_svg(
         and not has_pos_o2_num
         and not has_aff_o2_device
         and (
-            bool(re.fullmatch(r"(?:[\s\-–—./]+|non|no|none|nessun\w*|nein|aucun\w*|ningun\w*)", o2_clean, re.IGNORECASE))
+            bool(re.fullmatch(r"(?:[\s\-–—./]+|non|no|none|nessun\w*|nein|aucun\w*|ning[uú]n\w*)", o2_clean, re.IGNORECASE))
             or _has_raw(
                 o2_no_spo2,
                 r"(?:\b(?:aria\s+ambiente|room\s+air|aire\s+ambiente|air\s+ambiant|raumluft|aa|nessun\w*|none|n/a|n/d|"
-                r"assent\w*|spontane\w*|keine|aucune|ninguna|zero)\b|"
-                r"\bno\s+(?:o2|o₂|ossigen\w*|oxygen\w*|terapia|suplement\w*)\b|"
-                r"\bnon\s+(?:in\s+atto|necessari\w*|somministrat\w*|richiest\w*|indicat\w*|present\w*)\b|"
-                r"\bsenza\s+(?:o2|ossigen\w*)\b|\b0(?:[.,]0+)?\s*(?:l/min|l/m|lpm|l\b|%)|"
-                r"(?:fio[2₂]\s*[:=]?\s*)?(?:21(?:[.,]0+)?\s*%|0[.,]21\b))",
+                r"assent\w*|spontane\w*|keine?|aucune?|ning[uú]n\w*|zero)\b|"
+                r"\bno\s+(?:o2|o₂|ossigen\w*|oxygen\w*|oxyg[èe]ne|ox[ií]geno|sauerstoff|terapia|suplement\w*)\b|"
+                r"\b(?:o2|o₂|ossigen\w*|oxygen\w*|oxyg[èe]ne|ox[ií]geno|sauerstoff)\s*[:=]\s*(?:no|none|assent\w*|nein|non|0)\b|"
+                r"\bnon\s+(?:in\s+atto|in\s+(?:ossigenoterapia|o2[\s\-]?terapia|ossigeno)|necessari\w*|somministrat\w*|richiest\w*|indicat\w*|present\w*)\b|"
+                r"\b(?:senza|sin|sans|ohne)\s+(?:o2|o₂|ossigen\w*|oxygen\w*|oxyg[èe]ne|ox[ií]geno|sauerstoff|support\w*|terapi\w*)\b|"
+                r"\b0(?:[.,]0+)?\s*(?:l/min|l/m|lpm|l\b|%)|"
+                r"(?:fio[2₂]\s*[:=]?\s*)(?:21(?:[.,]0+)?(?:\s*%|\b)|0[.,]21\b)|"
+                r"\b21(?:[.,]0+)?\s*%)",
             )
         )
     )
+
+    def _classify_o2_tier(src: str) -> tuple[str, bool]:
+        if not src:
+            return "none", False
+        if _has_affirmative(src, _IOT_PAT) and not _has_affirmative(src, _CPAP_PAT):
+            return "intubated", False
+        if _has_affirmative(src, _CPAP_PAT):
+            return "cpap_niv", False
+        if _has_affirmative(src, _RESERVOIR_PAT):
+            return "reservoir_mask", False
+        if _has_affirmative(src, _MASK_PAT):
+            return "venturi_or_simple_mask", _has_raw(src, r"\bventuri\b")
+        if _has_affirmative(src, _CANNULA_PAT):
+            return "nasal_cannula", False
+        return "none", False
 
     o2_device = "none"
     is_venturi = False
     if not o2_explicit_room_air:
         o2_from_field = bool(o2_clean and not re.fullmatch(r"[\s\-–—./]+", o2_clean))
-        o2_src = " ".join((o2_clean if o2_from_field else eo_txt).split())
-        if _has_affirmative(o2_src, r"\b(?:cpap|niv|bipap|bilevel|ventilazion\w*\s+non\s+invasiv\w*|non[\s\-]?invasive\s+ventilation|ventilation\s+non\s+invasive|nicht[\s\-]?invasive\s+beatmung)\b"):
-            o2_device = "cpap_niv"
-        elif _has_affirmative(o2_src, r"\b(?:reservoir|reservorio|r[eé]servoir|non[\s\-]?rebreather|nrb|maschera\s+con\s+(?:sacca|reservoir)|mascarilla\s+con\s+reservorio|masque\s+[àa]\s+haute\s+concentration|high[\s\-]?concentration\s+mask)\b"):
-            o2_device = "reservoir_mask"
-        elif _has_affirmative(
-            o2_src,
-            r"(?<!facies a )(?<!faccia a )(?<!volto a )\b(?:venturi|"
-            r"maschera(?!\s+(?:parkinson\w*|gravidic\w*|amimic\w*))|mascarilla|masque(?:\s+[àa]\s+oxyg[èe]ne|\s+simple|\s+venturi)?|sauerstoffmaske|"
-            r"(?:simple\s+|face\s+|oxygen\s+)?mask(?!\s*[\- ]?like))\b",
-        ):
-            o2_device = "venturi_or_simple_mask"
-            is_venturi = _has_raw(o2_src, r"\bventuri\b")
-        elif _has_affirmative(
-            o2_src,
-            r"\b(?:occhialini|gafas\s+nasales|lunettes\s+nasales|nasenbrille|cannul\w*\s+nasal\w*|c[aá]nula\s+nasal|nasal\s+(?:cannula|prongs?)|hfnc|alti\s+flussi|high[\s\-]?flow\s+nasal)\b",
-        ) or (o2_from_field and (has_pos_o2_num or _has_raw(o2_clean, r"\b(?:o2|ossigen\w*|oxygen|oxyg[èe]ne|ox[ií]geno|sauerstoff|fio[2₂])\b"))):
-            o2_device = "nasal_cannula"
+        if o2_from_field:
+            o2_device, is_venturi = _classify_o2_tier(" ".join(o2_clean.split()))
+            if o2_device == "none":
+                eo_dev, eo_vent = _classify_o2_tier(" ".join(eo_txt.split()))
+                if eo_dev != "none":
+                    o2_device, is_venturi = eo_dev, eo_vent
+                elif has_pos_o2_num or _has_raw(o2_clean, r"\b(?:o2|ossigen\w*|oxygen|oxyg[èe]ne|ox[ií]geno|sauerstoff|fio[2₂])\b"):
+                    o2_device = "nasal_cannula"
+        else:
+            o2_device, is_venturi = _classify_o2_tier(" ".join(eo_txt.split()))
 
     # ---- Clinically Accurate Monitoring Trigger (NEVER on stable non-ECG ER cases!) ----
     is_high_acuity_unit = _has_raw(
@@ -607,22 +803,47 @@ def render_patient_svg(
         r"icu|ccu|micu|sicu|picu|nicu|resus\w*|trauma\s+bay|critical\s+care|intensivstation|réanimation|uci)\b",
     )
     is_red_triage = _has_raw(triage_txt, r"\b(?:rosso|red|codice\s*1|priorit[àa]\s*1|emergenza|emergency|rouge|rojo|rot)\b")
-    is_physio_unstable = pas < 90 or pas >= 180 or fc >= 125 or fc <= 48 or spo2 <= 90 or fr >= 28 or gcs <= 12
+    is_physio_unstable = (
+        pas < vt["pa_sistolica"]["crit_low"]
+        or pas >= vt["pa_sistolica"]["crit_high"]
+        or pad < vt["pa_diastolica"]["crit_low"]
+        or pad >= vt["pa_diastolica"]["crit_high"]
+        or fc >= vt["fc"]["crit_high"]
+        or fc <= vt["fc"]["crit_low"]
+        or spo2 <= vt["spo2"]["crit_low"]
+        or fr >= vt["fr"]["crit_high"]
+        or fr < vt["fr"]["crit_low"]
+        or tc < vt["tc"]["crit_low"]
+        or tc >= vt["tc"]["crit_high"]
+        or gcs <= vt["gcs"]["crit_low"]
+    )
     has_explicit_telemetry = _has_affirmative(
         obs_blob + ". " + pres_txt,
         r"\b(?:monitoraggio\s+(?:continuo|cardiac\w*|ecg|multiparametric\w*|emodinamic\w*)|"
         r"telemetri\w*|cardiac\s+monitor\w*|continuous\s+(?:ecg|telemetry|monitoring)|telemetry)\b",
     )
     has_ecg_exam = _has_ecg_in_exams(esami_effettuati)
-    monitored = is_bed_scene and (
-        is_high_acuity_unit or is_red_triage or is_physio_unstable or has_explicit_telemetry or has_ecg_exam
+    monitored = (
+        is_bed_scene and (is_high_acuity_unit or is_red_triage or is_physio_unstable or has_explicit_telemetry or has_ecg_exam)
+    ) or (
+        is_seated and (is_high_acuity_unit or is_red_triage or has_explicit_telemetry)
     )
 
     is_child = age < 12.0
     is_elderly = age >= 63.0
     is_midage = 42.0 <= age < 63.0
-    is_obese = bmi >= 29.5
-    is_thin = bmi <= 18.8
+    if age < 2.0:
+        obese_bmi, thin_bmi = 19.5, 14.0
+    elif age < 5.0:
+        obese_bmi, thin_bmi = 18.2, 13.8
+    elif age < 9.0:
+        obese_bmi, thin_bmi = 20.0, 13.8
+    elif age < 12.0:
+        obese_bmi, thin_bmi = 23.0, 14.5
+    else:
+        obese_bmi, thin_bmi = 29.5, 18.8
+    is_obese = bmi >= obese_bmi
+    is_thin = bmi <= thin_bmi
 
     # Deterministic per-case visual identity seed (100% reproducible across reloads & themes)
     seed_key = "|".join(
@@ -729,7 +950,8 @@ def render_patient_svg(
 
     pal = _skin_palette(
         is_jaundiced=has_jaundice,
-        is_cyanotic=has_cyanosis,
+        is_central_cyanosis=has_central_cyanosis,
+        is_acrocyanosis=has_acrocyanosis,
         is_pale=has_pallor,
         is_flushed=has_flushed,
         phototype=phototype,
@@ -738,7 +960,12 @@ def render_patient_svg(
     # ---- Parametric Anthropometric Coordinates (280 x 436) ----
     cx = 140.0
     head_ratio = 1.12 if is_child else 1.0
-    w_sh = (42.0 if not is_child else 36.0) + (7.5 if is_obese else (-4.5 if is_thin else (-4.5 if is_female else 2.5)))
+    if is_child:
+        w_sh = 36.0 + (6.5 if is_obese else (-3.5 if is_thin else (-2.0 if is_female else 1.0)))
+    elif is_female:
+        w_sh = 45.5 if is_obese else (35.5 if is_thin else 37.5)
+    else:
+        w_sh = 50.5 if is_obese else (38.5 if is_thin else 44.5)
     w_waist = (31.5 if not is_female else 26.5) + (9.0 if is_obese else (-4.0 if is_thin else 0.0))
     if has_ascites:
         w_waist += 7.5
@@ -775,18 +1002,22 @@ def render_patient_svg(
         ankle_sep = leg_sep - 1.0
 
     if is_child:
-        body_scale = 0.78
+        body_scale = round(0.56 + 0.30 * min(1.0, age / 12.0), 3)
         if scene_mode == "standing":
             y_shift = 412.0 - (foot_y + 2.0) * body_scale
         elif is_bed_scene:
-            y_shift = 12.0
+            y_shift = 58.0 - head_cy * body_scale
         else:
-            y_shift = 59.4  # Keeps child squarely seated on cushion y=274
+            y_shift = 279.0 - (hip_y + 21.0) * body_scale  # Keeps any pediatric age seated squarely on cushion y=274
+    elif scene_mode == "standing":
+        ref_h = 164.0 if is_female else 175.0
+        body_scale = round(max(0.96, min(1.04, 1.0 + (height - ref_h) * 0.002)), 3)
+        y_shift = (412.0 - (foot_y + 2.0) * body_scale) if body_scale != 1.0 else 0.0
     else:
         body_scale = 1.0
         y_shift = 0.0
 
-    body_transform = f' transform="translate({cx*(1-body_scale):.1f},{y_shift:.1f}) scale({body_scale:.2f})"' if body_scale != 1.0 else ""
+    body_transform = f' transform="translate({cx*(1-body_scale):.1f},{y_shift:.1f}) scale({body_scale:.3f})"' if body_scale != 1.0 else ""
     off_right_x = (286.0 - cx * (1.0 - body_scale)) / body_scale if body_scale != 1.0 else 286.0
 
     outpatient_attire = (scene_mode in ("chair", "standing", "wheelchair")) and not monitored
@@ -834,9 +1065,10 @@ def render_patient_svg(
             f'<rect x="250" y="158" width="5" height="6" rx="1" fill="{bed_rail}" opacity="0.7"/>'
             f'<rect x="250" y="258" width="5" height="6" rx="1" fill="{bed_rail}" opacity="0.7"/>'
         )
-        # Canvas-mapped top of foreground bed sheet (works identically for adult & pediatric!)
-        sheet_top_c = y_shift + (hip_y + (42.0 if is_fowler else 38.0)) * body_scale
+        # Canvas-mapped top of foreground bed sheet (clears adult & pediatric fingertips in both Fowler & supine!)
+        sheet_top_c = y_shift + (hip_y + (42.0 if is_fowler else 42.5)) * body_scale
         foot_y_c = min(408.0, y_shift + foot_y * body_scale)
+        sheet_mid_c = sheet_top_c + (foot_y_c - sheet_top_c) * 0.55
         leg_sep_c = leg_sep * body_scale
         if not expose_lower_legs:
             # 100% opaque hospital sheet with 3D draped leg-crest highlights & central fold valley
@@ -851,9 +1083,9 @@ def render_patient_svg(
                 f'<path d="M 31 {sheet_top_c+18.0:.1f} Q {cx:.1f} {sheet_top_c+12.0:.1f} 249 {sheet_top_c+18.0:.1f}" '
                 f'fill="none" stroke="{sheet_sh}" stroke-width="3.6" opacity="0.62" filter="url(#aoSoft)"/>'
                 # Organic 3D cloth draping over lower limbs (NO X-ray transparency!)
-                f'<path d="M {cx-leg_sep_c-3:.1f} {sheet_top_c+26:.1f} Q {cx-leg_sep_c-1:.1f} {(sheet_top_c+foot_y_c)*0.55:.1f} {cx-leg_sep_c:.1f} {foot_y_c-6:.1f}" '
+                f'<path d="M {cx-leg_sep_c-3:.1f} {sheet_top_c+26:.1f} Q {cx-leg_sep_c-1:.1f} {sheet_mid_c:.1f} {cx-leg_sep_c:.1f} {foot_y_c-6:.1f}" '
                 f'fill="none" stroke="{sheet_hi}" stroke-width="4.0" opacity="0.38" stroke-linecap="round" filter="url(#aoSoft)"/>'
-                f'<path d="M {cx+leg_sep_c+3:.1f} {sheet_top_c+26:.1f} Q {cx+leg_sep_c+1:.1f} {(sheet_top_c+foot_y_c)*0.55:.1f} {cx+leg_sep_c:.1f} {foot_y_c-6:.1f}" '
+                f'<path d="M {cx+leg_sep_c+3:.1f} {sheet_top_c+26:.1f} Q {cx+leg_sep_c+1:.1f} {sheet_mid_c:.1f} {cx+leg_sep_c:.1f} {foot_y_c-6:.1f}" '
                 f'fill="none" stroke="{sheet_hi}" stroke-width="4.0" opacity="0.38" stroke-linecap="round" filter="url(#aoSoft)"/>'
                 f'<path d="M {cx:.1f} {sheet_top_c+24:.1f} L {cx:.1f} {foot_y_c-12:.1f}" '
                 f'fill="none" stroke="{sheet_sh}" stroke-width="5.2" opacity="0.34" stroke-linecap="round" filter="url(#aoSoft)"/>'
@@ -867,12 +1099,16 @@ def render_patient_svg(
                 f'fill="none" stroke="{sheet_sh}" stroke-width="1.1" opacity="0.22" stroke-linecap="round"/>'
             )
         else:
-            # Neatly folded opaque blanket roll tucked at foot of bed so knees/calves/ankles are 100% visible
-            sheet_front_svg = (
-                f'<rect x="30" y="402" width="220" height="13" rx="5.5" fill="url(#sheetGrad)" stroke="{bed_rail}" stroke-width="0.85"/>'
-                f'<path d="M 32 405 Q {cx:.1f} 402 248 405" fill="none" stroke="{sheet_hi}" stroke-width="2.0" opacity="0.72"/>'
+            # Neatly folded blanket roll tucked cleanly behind/below feet at footboard (y=413.5..423) so bare feet are 100% unobstructed!
+            scene_back_svg += (
+                f'<rect x="30" y="413.5" width="220" height="9.5" rx="4.5" fill="url(#sheetGrad)" stroke="{bed_rail}" stroke-width="0.85"/>'
+                f'<path d="M 33 416 Q {cx:.1f} 414 247 416" fill="none" stroke="{sheet_hi}" stroke-width="1.8" opacity="0.72"/>'
             )
     elif scene_mode == "stretcher":
+        sheet_top_c = y_shift + (hip_y + 42.5) * body_scale
+        foot_y_c = min(404.0, y_shift + foot_y * body_scale)
+        sheet_mid_c = sheet_top_c + (foot_y_c - sheet_top_c) * 0.55
+        leg_sep_c = leg_sep * body_scale
         scene_back_svg = (
             f'<rect x="40" y="16" width="200" height="404" rx="16" fill="{bed_frame}" opacity="0.58"/>'
             # 4 dark rubber corner bumpers
@@ -890,11 +1126,30 @@ def render_patient_svg(
             f'<rect x="231" y="144" width="5" height="5" fill="{bed_rail}" opacity="0.7"/>'
             f'<rect x="231" y="268" width="5" height="5" fill="{bed_rail}" opacity="0.7"/>'
         )
+        if not expose_lower_legs:
+            # Clean EMS transport blanket/sheet neatly tucked within stretcher rails
+            sheet_front_svg = (
+                f'<path d="M 50 {sheet_top_c:.1f} Q {cx:.1f} {sheet_top_c-5.5:.1f} 230 {sheet_top_c:.1f} '
+                f'L 230 404 Q 230 412 220 412 L 60 412 Q 50 412 50 404 Z" '
+                f'fill="url(#sheetGrad)" stroke="{bed_rail}" stroke-width="0.85"/>'
+                f'<path d="M 50 {sheet_top_c:.1f} Q {cx:.1f} {sheet_top_c-5.5:.1f} 230 {sheet_top_c:.1f} '
+                f'L 230 {sheet_top_c+14.0:.1f} Q {cx:.1f} {sheet_top_c+8.5:.1f} 50 {sheet_top_c+14.0:.1f} Z" '
+                f'fill="{sheet_hi}" stroke="{bed_rail}" stroke-width="0.7"/>'
+                f'<path d="M {cx-leg_sep_c-2:.1f} {sheet_top_c+22:.1f} Q {cx-leg_sep_c:.1f} {sheet_mid_c:.1f} {cx-leg_sep_c:.1f} {foot_y_c-6:.1f}" '
+                f'fill="none" stroke="{sheet_hi}" stroke-width="3.6" opacity="0.34" stroke-linecap="round" filter="url(#aoSoft)"/>'
+                f'<path d="M {cx+leg_sep_c+2:.1f} {sheet_top_c+22:.1f} Q {cx+leg_sep_c:.1f} {sheet_mid_c:.1f} {cx+leg_sep_c:.1f} {foot_y_c-6:.1f}" '
+                f'fill="none" stroke="{sheet_hi}" stroke-width="3.6" opacity="0.34" stroke-linecap="round" filter="url(#aoSoft)"/>'
+            )
+        else:
+            scene_back_svg += (
+                f'<rect x="52" y="413.0" width="176" height="8.5" rx="4.0" fill="url(#sheetGrad)" stroke="{bed_rail}" stroke-width="0.8"/>'
+            )
     elif scene_mode == "chair":
-        # Sleek, ergonomically proportioned modern clinical chair (seat at y=272..294, realistic 119px legs!)
+        # Sleek, ergonomically proportioned modern clinical chair (seat at y=272..294, armrests clear of elbows!)
         chair_hw = max(41.0 if is_child else 53.0, eff_sh + 10.5, eff_hip + 13.5)
         back_hw = chair_hw - 1.5
-        arm_x_off = chair_hw + 2.5
+        arm_x_off = max(chair_hw + 4.0, (w_sh + 3.0 + arm_w * 0.44 + 6.5) * body_scale)
+        arm_pad_y = y_shift + (waist_y + 17.5) * body_scale
         scene_back_svg = (
             f'<ellipse cx="{cx:.1f}" cy="414.5" rx="{chair_hw+18:.1f}" ry="8.5" fill="{floor_col}" opacity="0.82" filter="url(#aoWide)"/>'
             # Recessed rear legs
@@ -913,13 +1168,13 @@ def render_patient_svg(
             f'<rect x="{cx-back_hw:.1f}" y="148" width="{2*back_hw:.1f}" height="126" rx="14" fill="url(#chairGrad)" stroke="{chair_leg}" stroke-width="1.2"/>'
             f'<path d="M {cx-back_hw+12:.1f} 150.2 L {cx+back_hw-12:.1f} 150.2" stroke="#FFFFFF" stroke-width="1.0" opacity="0.18" stroke-linecap="round"/>'
             f'<rect x="{cx-back_hw+7:.1f}" y="158" width="{2*back_hw-14:.1f}" height="104" rx="9" fill="none" stroke="{chair_hi}" stroke-width="0.9" opacity="0.34"/>'
-            # Sleek T-armrest posts & padded caps tucked right alongside seated elbows
-            f'<line x1="{cx-arm_x_off:.1f}" y1="242" x2="{cx-arm_x_off:.1f}" y2="288" stroke="{chair_leg}" stroke-width="3.4" stroke-linecap="round"/>'
-            f'<line x1="{cx+arm_x_off:.1f}" y1="242" x2="{cx+arm_x_off:.1f}" y2="288" stroke="{chair_leg}" stroke-width="3.4" stroke-linecap="round"/>'
+            # Sleek T-armrest posts & padded caps positioned cleanly outside/below seated elbows
+            f'<line x1="{cx-arm_x_off:.1f}" y1="{arm_pad_y+5:.1f}" x2="{cx-arm_x_off:.1f}" y2="288" stroke="{chair_leg}" stroke-width="3.4" stroke-linecap="round"/>'
+            f'<line x1="{cx+arm_x_off:.1f}" y1="{arm_pad_y+5:.1f}" x2="{cx+arm_x_off:.1f}" y2="288" stroke="{chair_leg}" stroke-width="3.4" stroke-linecap="round"/>'
             f'<line x1="{cx-arm_x_off:.1f}" y1="286" x2="{cx-chair_hw+3:.1f}" y2="286" stroke="{chair_leg}" stroke-width="3.0" stroke-linecap="round"/>'
             f'<line x1="{cx+arm_x_off:.1f}" y1="286" x2="{cx+chair_hw-3:.1f}" y2="286" stroke="{chair_leg}" stroke-width="3.0" stroke-linecap="round"/>'
-            f'<rect x="{cx-arm_x_off-5.0:.1f}" y="236" width="10.5" height="9.5" rx="4.2" fill="{chair_sh}" stroke="{chair_leg}" stroke-width="1.0"/>'
-            f'<rect x="{cx+arm_x_off-5.5:.1f}" y="236" width="10.5" height="9.5" rx="4.2" fill="{chair_sh}" stroke="{chair_leg}" stroke-width="1.0"/>'
+            f'<rect x="{cx-arm_x_off-5.0:.1f}" y="{arm_pad_y:.1f}" width="10.5" height="9.0" rx="4.2" fill="{chair_sh}" stroke="{chair_leg}" stroke-width="1.0"/>'
+            f'<rect x="{cx+arm_x_off-5.5:.1f}" y="{arm_pad_y:.1f}" width="10.5" height="9.0" rx="4.2" fill="{chair_sh}" stroke="{chair_leg}" stroke-width="1.0"/>'
             # Contoured seat cushion + subtle seated contact shadow & front bevel
             f'<rect x="{cx-chair_hw:.1f}" y="272" width="{2*chair_hw:.1f}" height="22" rx="8" fill="url(#chairGrad)" stroke="{chair_leg}" stroke-width="1.2"/>'
             f'<rect x="{cx-chair_hw+6:.1f}" y="272.5" width="{2*chair_hw-12:.1f}" height="10" rx="5" fill="url(#seatShadowGrad)"/>'
@@ -928,6 +1183,8 @@ def render_patient_svg(
     elif scene_mode == "wheelchair":
         wc_hw = max(40.0 if is_child else 50.0, eff_sh + 6.5, eff_hip + 11.5)
         wc_back_hw = wc_hw - 4.0
+        wc_arm_x = max(wc_hw + 3.5, (w_sh + 3.0 + arm_w * 0.44 + 5.5) * body_scale)
+        wc_arm_y = y_shift + (waist_y + 17.5) * body_scale
         footplate_y = y_shift + (foot_y + 1.5) * body_scale
         ank_sep_c = ankle_sep * body_scale
         fp_w = 28.0 * body_scale
@@ -950,12 +1207,12 @@ def render_patient_svg(
             f'<line x1="{cx+wc_hw-3:.1f}" y1="134" x2="{cx+wc_hw-3:.1f}" y2="292" stroke="{chair_leg}" stroke-width="4.0" stroke-linecap="round"/>'
             f'<rect x="{cx-wc_hw-1:.1f}" y="124" width="8" height="15" rx="3.5" fill="#2A3038"/>'
             f'<rect x="{cx+wc_hw-7:.1f}" y="124" width="8" height="15" rx="3.5" fill="#2A3038"/>'
-            # Sling backrest, compact armrests & seat sling
+            # Sling backrest, elbow-clear armrests & seat sling
             f'<rect x="{cx-wc_back_hw:.1f}" y="160" width="{2*wc_back_hw:.1f}" height="114" rx="9" fill="url(#chairGrad)" stroke="{chair_leg}" stroke-width="1.15"/>'
-            f'<line x1="{cx-wc_hw-2.5:.1f}" y1="242" x2="{cx-wc_hw-2.5:.1f}" y2="288" stroke="{chair_leg}" stroke-width="3.2"/>'
-            f'<line x1="{cx+wc_hw+2.5:.1f}" y1="242" x2="{cx+wc_hw+2.5:.1f}" y2="288" stroke="{chair_leg}" stroke-width="3.2"/>'
-            f'<rect x="{cx-wc_hw-7:.1f}" y="236" width="9.5" height="9" rx="3.8" fill="{chair_sh}" stroke="{chair_leg}" stroke-width="0.95"/>'
-            f'<rect x="{cx+wc_hw-2.5:.1f}" y="236" width="9.5" height="9" rx="3.8" fill="{chair_sh}" stroke="{chair_leg}" stroke-width="0.95"/>'
+            f'<line x1="{cx-wc_arm_x:.1f}" y1="{wc_arm_y+5:.1f}" x2="{cx-wc_arm_x:.1f}" y2="288" stroke="{chair_leg}" stroke-width="3.2"/>'
+            f'<line x1="{cx+wc_arm_x:.1f}" y1="{wc_arm_y+5:.1f}" x2="{cx+wc_arm_x:.1f}" y2="288" stroke="{chair_leg}" stroke-width="3.2"/>'
+            f'<rect x="{cx-wc_arm_x-4.5:.1f}" y="{wc_arm_y:.1f}" width="9.5" height="8.5" rx="3.8" fill="{chair_sh}" stroke="{chair_leg}" stroke-width="0.95"/>'
+            f'<rect x="{cx+wc_arm_x-5.0:.1f}" y="{wc_arm_y:.1f}" width="9.5" height="8.5" rx="3.8" fill="{chair_sh}" stroke="{chair_leg}" stroke-width="0.95"/>'
             f'<rect x="{cx-wc_hw:.1f}" y="274" width="{2*wc_hw:.1f}" height="20" rx="6" fill="url(#chairGrad)" stroke="{chair_leg}" stroke-width="1.15"/>'
             # Dynamic footrest hangers & twin footplates aligned directly beneath shoes
             f'<line x1="{cx-wc_hw+6:.1f}" y1="294" x2="{cx-ank_sep_c-fp_w*0.42:.1f}" y2="{footplate_y:.1f}" stroke="{chair_leg}" stroke-width="3.2" stroke-linecap="round"/>'
@@ -973,12 +1230,53 @@ def render_patient_svg(
     # =========================================================================
     eye_y = head_cy - 1.5
     eye_dx = 8.4 * head_ratio
-    pr_l = 1.55 if miosis else (3.1 if mydriasis else 2.2)
-    pr_r = (3.1 if miosis else 1.5) if anisocoria else pr_l
-    if anisocoria and not miosis and not mydriasis:
-        pr_l, pr_r = 2.9, 1.5
-    iris_r = 3.9 if exophthalmos else 3.3
-    eye_ry = 4.0 if exophthalmos else (2.7 if eyes_drowsy else 3.2)
+    # Anatomical perspective: patient's right eye is at viewer-left (`pr_l`), patient's left eye is at viewer-right (`pr_r`)
+    pr_right_eye = 2.2
+    pr_left_eye = 2.2
+    if has_horner:
+        if ptosis_left and not ptosis_right:
+            pr_left_eye = 1.55
+        elif ptosis_right and not ptosis_left:
+            pr_right_eye = 1.55
+        else:
+            pr_right_eye = 1.55
+            pr_left_eye = 1.55
+    else:
+        if miosis:
+            if miosis_l and not miosis_r:
+                pr_left_eye = 1.55
+            elif miosis_r and not miosis_l:
+                pr_right_eye = 1.55
+            elif anisocoria and not miosis_bi:
+                if ptosis_left and not ptosis_right:
+                    pr_left_eye = 1.55
+                else:
+                    pr_right_eye = 1.55
+            else:
+                pr_right_eye = 1.55
+                pr_left_eye = 1.55
+        if mydriasis:
+            if myd_l and not myd_r:
+                pr_left_eye = 3.1
+            elif myd_r and not myd_l:
+                pr_right_eye = 3.1
+            elif anisocoria and not myd_bi:
+                if ptosis_left and not ptosis_right:
+                    pr_left_eye = 3.1
+                elif ptosis_right and not ptosis_left:
+                    pr_right_eye = 3.1
+                else:
+                    pr_left_eye = 3.1
+            else:
+                pr_right_eye = 3.1
+                pr_left_eye = 3.1
+        if anisocoria and not miosis and not mydriasis:
+            pr_right_eye = 2.9
+            pr_left_eye = 1.55
+    pr_l, pr_r = pr_right_eye, pr_left_eye
+    # Exophthalmos: enlarged vertical palpebral fissure with unchanged iris -> visible superior/inferior scleral show
+    iris_r = 3.2 if exophthalmos else 3.3
+    eye_ry = 4.3 if exophthalmos else (2.7 if eyes_drowsy else 3.2)
 
     if eyes_closed:
         eyes_svg = (
@@ -1027,10 +1325,16 @@ def render_patient_svg(
 
     mouth_y = head_cy + 13.5 * head_ratio
     if facial_droop:
-        mouth_svg = (
-            f'<path d="M {cx-7.0:.1f} {mouth_y-0.5:.1f} Q {cx:.1f} {mouth_y+1.0:.1f} {cx+7.0:.1f} {mouth_y+4.4:.1f}" fill="none" stroke="{pal["lip"]}" stroke-width="2.1" stroke-linecap="round"/>'
-            f'<path d="M {cx-11.5:.1f} {head_cy+6.5:.1f} Q {cx-10.5:.1f} {mouth_y+1.0:.1f} {cx-8.2:.1f} {mouth_y+2.8:.1f}" fill="none" stroke="{pal["deep"]}" stroke-width="0.7" opacity="0.34"/>'
-        )
+        if facial_droop_right:
+            mouth_svg = (
+                f'<path d="M {cx-7.0:.1f} {mouth_y+4.4:.1f} Q {cx:.1f} {mouth_y+1.0:.1f} {cx+7.0:.1f} {mouth_y-0.5:.1f}" fill="none" stroke="{pal["lip"]}" stroke-width="2.1" stroke-linecap="round"/>'
+                f'<path d="M {cx+11.5:.1f} {head_cy+6.5:.1f} Q {cx+10.5:.1f} {mouth_y+1.0:.1f} {cx+8.2:.1f} {mouth_y+2.8:.1f}" fill="none" stroke="{pal["deep"]}" stroke-width="0.7" opacity="0.34"/>'
+            )
+        else:
+            mouth_svg = (
+                f'<path d="M {cx-7.0:.1f} {mouth_y-0.5:.1f} Q {cx:.1f} {mouth_y+1.0:.1f} {cx+7.0:.1f} {mouth_y+4.4:.1f}" fill="none" stroke="{pal["lip"]}" stroke-width="2.1" stroke-linecap="round"/>'
+                f'<path d="M {cx-11.5:.1f} {head_cy+6.5:.1f} Q {cx-10.5:.1f} {mouth_y+1.0:.1f} {cx-8.2:.1f} {mouth_y+2.8:.1f}" fill="none" stroke="{pal["deep"]}" stroke-width="0.7" opacity="0.34"/>'
+            )
     elif resp_distress:
         mouth_svg = (
             f'<path d="M {cx-6.2:.1f} {mouth_y+0.5:.1f} Q {cx-2.4:.1f} {mouth_y-1.5:.1f} {cx:.1f} {mouth_y-0.8:.1f} Q {cx+2.4:.1f} {mouth_y-1.5:.1f} {cx+6.2:.1f} {mouth_y+0.5:.1f} '
@@ -1041,6 +1345,12 @@ def render_patient_svg(
         mouth_svg = (
             f'<path d="M {cx-6.8:.1f} {mouth_y+1.8:.1f} Q {cx:.1f} {mouth_y-1.4:.1f} {cx+6.8:.1f} {mouth_y+1.8:.1f}" fill="none" stroke="{pal["lip"]}" stroke-width="2.0" stroke-linecap="round"/>'
             f'<path d="M {cx-4.2:.1f} {mouth_y+2.5:.1f} Q {cx:.1f} {mouth_y+1.3:.1f} {cx+4.2:.1f} {mouth_y+2.5:.1f}" fill="none" stroke="{pal["lip_hi"]}" stroke-width="0.9" opacity="0.75"/>'
+        )
+    elif has_angioedema:
+        mouth_svg = (
+            f'<path d="M {cx-7.4:.1f} {mouth_y:.1f} Q {cx-2.6:.1f} {mouth_y-2.6:.1f} {cx:.1f} {mouth_y-1.4:.1f} Q {cx+2.6:.1f} {mouth_y-2.6:.1f} {cx+7.4:.1f} {mouth_y:.1f} '
+            f'Q {cx:.1f} {mouth_y+4.6:.1f} {cx-7.4:.1f} {mouth_y:.1f} Z" fill="{pal["lip"]}" opacity="0.92"/>'
+            f'<path d="M {cx-4.6:.1f} {mouth_y+1.8:.1f} Q {cx:.1f} {mouth_y+3.0:.1f} {cx+4.6:.1f} {mouth_y+1.8:.1f}" fill="none" stroke="{pal["lip_hi"]}" stroke-width="1.15" stroke-linecap="round" opacity="0.84"/>'
         )
     else:
         mouth_svg = (
@@ -1057,8 +1367,12 @@ def render_patient_svg(
             f'<path d="M {cx+10.5:.1f} {head_cy+8.2:.1f} Q {cx+9.5:.1f} {mouth_y+0.5:.1f} {cx+8.0:.1f} {mouth_y+2.4:.1f}" fill="none" stroke="{pal["deep"]}" stroke-width="0.7" opacity="0.26"/>'
         )
 
-    # Voluminous Multi-Layered Hair (deterministic per-case style variety, seamless layering, zero bald-cap!)
-    hair_stroke = f' stroke="{hair_sh}" stroke-width="0.55" stroke-opacity="0.58"' if is_elderly else ""
+    # Voluminous Multi-Layered Hair (deterministic per-case style variety, crisp Light-mode silver contrast, zero bald-cap!)
+    hair_stroke = (
+        f' stroke="{hair_sh if is_dark else "#6E7A8A"}" stroke-width="{"0.55" if is_dark else "0.75"}" stroke-opacity="{"0.58" if is_dark else "0.72"}"'
+        if is_elderly
+        else ""
+    )
     h_var = (case_seed >> 11) % 3
     if is_child and is_female:
         crown_y = skull_top_y - 8.5
@@ -1077,20 +1391,21 @@ def render_patient_svg(
                 f'<circle cx="{cx+rx_h+4.6:.1f}" cy="{head_cy+6.8:.1f}" r="2.2" fill="{gown_hi}"/>'
             )
         else:
+            # Soft rounded chin-length bob (tapers naturally inward instead of boxy helmet silhouette)
             hair_back = (
-                f'<path d="M {cx-rx_h-4.5:.1f} {head_cy-10:.1f} '
-                f'C {cx-rx_h-8.5:.1f} {head_cy+8:.1f}, {cx-rx_h-6.5:.1f} {chin_y+2:.1f}, {cx-rx_h-1.0:.1f} {chin_y+9.0:.1f} '
-                f'Q {cx:.1f} {chin_y+11.5:.1f} {cx+rx_h+1.0:.1f} {chin_y+9.0:.1f} '
-                f'C {cx+rx_h+6.5:.1f} {chin_y+2:.1f}, {cx+rx_h+8.5:.1f} {head_cy+8:.1f}, {cx+rx_h+4.5:.1f} {head_cy-10:.1f} Z" fill="url(#hairBackGrad)"/>'
+                f'<path d="M {cx-rx_h-4.0:.1f} {head_cy-9:.1f} '
+                f'C {cx-rx_h-7.2:.1f} {head_cy+7:.1f}, {cx-rx_h-4.8:.1f} {chin_y+2:.1f}, {cx-rx_h+3.5:.1f} {chin_y+7.5:.1f} '
+                f'Q {cx:.1f} {chin_y+10.0:.1f} {cx+rx_h-3.5:.1f} {chin_y+7.5:.1f} '
+                f'C {cx+rx_h+4.8:.1f} {chin_y+2:.1f}, {cx+rx_h+7.2:.1f} {head_cy+7:.1f}, {cx+rx_h+4.0:.1f} {head_cy-9:.1f} Z" fill="url(#hairBackGrad)"/>'
             )
         hair_front = (
-            f'<path d="M {cx-rx_h-3.8:.1f} {chin_y+1.0:.1f} '
-            f'C {cx-rx_h-7.2:.1f} {head_cy+4:.1f}, {cx-rx_h-6.5:.1f} {head_cy-12:.1f}, {cx-16:.1f} {crown_y:.1f} '
-            f'Q {cx:.1f} {crown_y-3.4:.1f} {cx+16:.1f} {crown_y:.1f} '
-            f'C {cx+rx_h+6.5:.1f} {head_cy-12:.1f}, {cx+rx_h+7.2:.1f} {head_cy+4:.1f}, {cx+rx_h+3.8:.1f} {chin_y+1.0:.1f} '
-            f'C {cx+rx_h+1.8:.1f} {head_cy+10:.1f}, {cx+rx_h+0.8:.1f} {head_cy-8:.1f}, {cx+13:.1f} {head_cy-15.5:.1f} '
+            f'<path d="M {cx-rx_h-1.8:.1f} {chin_y+0.5:.1f} '
+            f'C {cx-rx_h-6.4:.1f} {head_cy+5:.1f}, {cx-rx_h-6.0:.1f} {head_cy-11:.1f}, {cx-15.5:.1f} {crown_y:.1f} '
+            f'Q {cx:.1f} {crown_y-3.4:.1f} {cx+15.5:.1f} {crown_y:.1f} '
+            f'C {cx+rx_h+6.0:.1f} {head_cy-11:.1f}, {cx+rx_h+6.4:.1f} {head_cy+5:.1f}, {cx+rx_h+1.8:.1f} {chin_y+0.5:.1f} '
+            f'C {cx+rx_h+1.6:.1f} {head_cy+9:.1f}, {cx+rx_h+0.8:.1f} {head_cy-8:.1f}, {cx+13:.1f} {head_cy-15.5:.1f} '
             f'Q {cx:.1f} {head_cy-14.2:.1f} {cx-13:.1f} {head_cy-15.5:.1f} '
-            f'C {cx-rx_h-0.8:.1f} {head_cy-8:.1f}, {cx-rx_h-1.8:.1f} {head_cy+10:.1f}, {cx-rx_h-3.8:.1f} {chin_y+1.0:.1f} Z" fill="url(#hairGrad)"/>'
+            f'C {cx-rx_h-0.8:.1f} {head_cy-8:.1f}, {cx-rx_h-1.6:.1f} {head_cy+9:.1f}, {cx-rx_h-1.8:.1f} {chin_y+0.5:.1f} Z" fill="url(#hairGrad)"/>'
             f'<path d="M {cx-12:.1f} {crown_y+5.5:.1f} Q {cx:.1f} {crown_y+1.8:.1f} {cx+12:.1f} {crown_y+5.5:.1f}" fill="none" stroke="{hair_hi}" stroke-width="1.35" opacity="0.38" stroke-linecap="round"/>'
         )
     elif is_child:
@@ -1241,6 +1556,8 @@ def render_patient_svg(
         # Young & Middle-aged Male: 3 distinct cuts (0=side-parted crop, 1=fuller wavy executive top, 2=neat textured short curls)
         crown_lift = (9.6 if h_var == 1 else (9.0 if h_var == 2 else 8.8)) + (0.0 if is_midage else 1.0)
         crown_y = skull_top_y - crown_lift
+        if is_bed_scene and body_scale >= 0.95:
+            crown_y = max(29.0, crown_y)
         part_x = cx - (6.0 if h_var == 1 else 8.5)
         hair_back = (
             f'<path d="M {cx-rx_h-3.2:.1f} {head_cy-11:.1f} '
@@ -1305,6 +1622,27 @@ def render_patient_svg(
         neck_overlays.append(
             f'<path d="M {cx-neck_w+2.8:.1f} {neck_top+5:.1f} Q {cx-neck_w+4.4:.1f} {sh_y-3:.1f} {cx-neck_w+2.2:.1f} {sh_y+8:.1f}" '
             f'fill="none" stroke="#535D94" stroke-width="2.1" opacity="0.72" stroke-linecap="round"/>'
+        )
+    if has_goiter:
+        neck_overlays.append(
+            f'<ellipse cx="{cx-4.2:.1f}" cy="{sh_y-0.5:.1f}" rx="5.8" ry="4.0" fill="{pal["mid"]}" stroke="{pal["sh"]}" stroke-width="0.65" opacity="0.88"/>'
+            f'<ellipse cx="{cx+4.2:.1f}" cy="{sh_y-0.5:.1f}" rx="5.8" ry="4.0" fill="{pal["mid"]}" stroke="{pal["sh"]}" stroke-width="0.65" opacity="0.88"/>'
+            f'<path d="M {cx-8.8:.1f} {sh_y+2.2:.1f} Q {cx:.1f} {sh_y+5.2:.1f} {cx+8.8:.1f} {sh_y+2.2:.1f}" fill="none" stroke="{pal["deep"]}" stroke-width="1.1" opacity="0.42" stroke-linecap="round"/>'
+        )
+    if has_cervical_collar:
+        col_top = chin_y - 1.2
+        col_bot = sh_y + 9.2
+        col_w = neck_w + 6.5
+        neck_overlays.append(
+            f'<g data-role="cervical-collar">'
+            f'<path d="M {cx-col_w:.1f} {col_top:.1f} Q {cx:.1f} {col_top+3.2:.1f} {cx+col_w:.1f} {col_top:.1f} '
+            f'L {cx+col_w+2.4:.1f} {col_bot:.1f} Q {cx:.1f} {col_bot+4.0:.1f} {cx-col_w-2.4:.1f} {col_bot:.1f} Z" '
+            f'fill="#CBD5E1" stroke="#475569" stroke-width="1.1"/>'
+            f'<path d="M {cx-col_w+1.0:.1f} {col_top+1.5:.1f} Q {cx:.1f} {col_top+4.5:.1f} {cx+col_w-1.0:.1f} {col_top+1.5:.1f}" fill="none" stroke="#64748B" stroke-width="1.6" opacity="0.65"/>'
+            f'<ellipse cx="{cx:.1f}" cy="{(col_top+col_bot)*0.5+0.8:.1f}" rx="4.2" ry="2.6" fill="#334155" stroke="#64748B" stroke-width="0.7"/>'
+            f'<line x1="{cx-col_w-0.8:.1f}" y1="{(col_top+col_bot)*0.5+1.0:.1f}" x2="{cx-5.5:.1f}" y2="{(col_top+col_bot)*0.5+1.0:.1f}" stroke="#475569" stroke-width="1.5"/>'
+            f'<line x1="{cx+5.5:.1f}" y1="{(col_top+col_bot)*0.5+1.0:.1f}" x2="{cx+col_w+0.8:.1f}" y2="{(col_top+col_bot)*0.5+1.0:.1f}" stroke="#475569" stroke-width="1.5"/>'
+            f'</g>'
         )
 
     # =========================================================================
@@ -1391,9 +1729,9 @@ def render_patient_svg(
                 f'L {-side*(r_wr-0.6):.1f} 6.4 '
                 f'C {-side*(r_wr-1.4):.1f} 12.0, {side*0.6:.1f} 15.2, {side*2.6:.1f} 14.2 '
                 f'C {side*5.0:.1f} 12.8, {side*5.2:.1f} 6.2, {side*(r_wr+0.6):.1f} -1.0 Z" '
-                f'fill="{pal["mid"]}" stroke="{pal["sh"]}" stroke-width="0.6"/>'
+                f'fill="url(#skinNeck)" stroke="{pal["sh"]}" stroke-width="0.6"/>'
                 # Seamless wrist skin bridge covering the forearm/hand stroke seam
-                f'<rect x="{-(r_wr+0.1):.1f}" y="-2.2" width="{2*(r_wr+0.1):.1f}" height="3.6" rx="1.0" fill="{pal["mid"]}"/>'
+                f'<rect x="{-(r_wr+0.1):.1f}" y="-2.2" width="{2*(r_wr+0.1):.1f}" height="3.6" rx="1.0" fill="url(#skinNeck)"/>'
                 f'<line x1="{-side*0.4:.1f}" y1="7.8" x2="{-side*0.1:.1f}" y2="12.6" stroke="{pal["sh"]}" stroke-width="0.5" opacity="0.48"/>'
                 f'<line x1="{side*1.7:.1f}" y1="7.4" x2="{side*2.0:.1f}" y2="12.2" stroke="{pal["sh"]}" stroke-width="0.5" opacity="0.48"/>'
                 + (
@@ -1428,7 +1766,7 @@ def render_patient_svg(
             f'L {wx-side*(r_wr-1.0):.1f} {wy+6.5:.1f} '
             f'C {wx-side*(r_wr-1.5):.1f} {wy+13.0:.1f}, {wx+side*0.5:.1f} {wy+16.2:.1f}, {wx+side*2.3:.1f} {wy+15.2:.1f} '
             f'C {wx+side*4.6:.1f} {wy+13.8:.1f}, {wx+side*4.8:.1f} {wy+6.5:.1f}, {wx+side*r_wr:.1f} {wy-1.0:.1f} Z" '
-            f'fill="{pal["mid"]}" stroke="{pal["sh"]}" stroke-width="0.6"/>'
+            f'fill="url(#skinNeck)" stroke="{pal["sh"]}" stroke-width="0.6"/>'
             f'<line x1="{wx-side*0.4:.1f}" y1="{wy+8.2:.1f}" x2="{wx-side*0.2:.1f}" y2="{wy+13.5:.1f}" stroke="{pal["sh"]}" stroke-width="0.5" opacity="0.48"/>'
             f'<line x1="{wx+side*1.5:.1f}" y1="{wy+7.8:.1f}" x2="{wx+side*1.8:.1f}" y2="{wy+13.0:.1f}" stroke="{pal["sh"]}" stroke-width="0.5" opacity="0.48"/>'
             + (
@@ -1520,22 +1858,32 @@ def render_patient_svg(
             )
             trouser_leg = ""
             if outpatient_attire:
-                tr_end = (knee_y + kn_ry + 4.0) if (has_dvt_calf or rash_lower_limbs) else ((ankle_y - 20.0) if has_edema else (ankle_y + 1.0))
+                is_short_tr = has_dvt_calf or rash_lower_limbs
+                tr_end = (knee_y + kn_ry + 4.0) if is_short_tr else ((ankle_y - 20.0) if has_edema else (ankle_y + 1.0))
                 t_cw = cw + 1.8
-                t_aw = aw + 2.5
+                t_aw = (kn_rx * 0.88) if is_short_tr else (aw + 2.5)
+                dy_t = max(6.0, tr_end - (knee_y + 1.0))
+                cp1_y = knee_y + 1.0 + dy_t * 0.35
+                cp2_y = knee_y + 1.0 + dy_t * 0.72
+                c_mid_w = t_cw if dy_t >= 26.0 else max(t_aw, kn_rx * 0.90)
+                shin_decor = ""
+                if dy_t >= 26.0:
+                    spec_mid_y = knee_y + (tr_end - knee_y) * 0.55
+                    shin_decor = (
+                        f'<path d="M {kx+side*0.8:.1f} {knee_y+16.0:.1f} Q {ax+side*0.7:.1f} {spec_mid_y:.1f} {ax+side*0.4:.1f} {tr_end-8.0:.1f}" '
+                        f'fill="none" stroke="{pants_lit}" stroke-width="2.4" opacity="0.18" stroke-linecap="round"/>'
+                        f'<path d="M {kx-side*(t_cw*0.56):.1f} {knee_y+14.0:.1f} L {ax-side*(t_aw*0.54):.1f} {tr_end-5.0:.1f}" '
+                        f'fill="none" stroke="{pants_deep}" stroke-width="1.0" opacity="0.16" stroke-linecap="round"/>'
+                    )
                 trouser_leg = (
-                    # Recessed vertical shin shaded with depth gradient (darkest under knee overhang -> brighter down shin!)
+                    # Recessed vertical shin shaded with depth gradient (monotonic Bezier control points for both long & rolled trousers)
                     f'<path d="M {kx-kn_rx*0.86:.1f} {knee_y+1:.1f} '
-                    f'C {kx-t_cw:.1f} {knee_y+24:.1f}, {ax-t_cw*0.84:.1f} {tr_end-20:.1f}, {ax-t_aw:.1f} {tr_end:.1f} '
+                    f'C {kx-c_mid_w:.1f} {cp1_y:.1f}, {ax-c_mid_w*0.88:.1f} {cp2_y:.1f}, {ax-t_aw:.1f} {tr_end:.1f} '
                     f'Q {ax:.1f} {tr_end+2.2:.1f} {ax+t_aw:.1f} {tr_end:.1f} '
-                    f'C {ax+t_cw*0.84:.1f} {tr_end-20:.1f}, {kx+t_cw:.1f} {knee_y+24:.1f}, {kx+kn_rx*0.86:.1f} {knee_y+1:.1f} Z" '
+                    f'C {ax+c_mid_w*0.88:.1f} {cp2_y:.1f}, {kx+c_mid_w:.1f} {cp1_y:.1f}, {kx+kn_rx*0.86:.1f} {knee_y+1:.1f} Z" '
                     f'fill="url(#shinDepthGrad)" stroke="{pants_sh}" stroke-width="0.75"/>'
-                    # Subtle cylindrical outer-shin specular highlight & soft tailored cuff hem
-                    f'<path d="M {kx+side*0.8:.1f} {knee_y+24:.1f} Q {ax+side*0.7:.1f} {(knee_y+tr_end)*0.58:.1f} {ax+side*0.4:.1f} {tr_end-8:.1f}" '
-                    f'fill="none" stroke="{pants_lit}" stroke-width="2.4" opacity="0.18" stroke-linecap="round"/>'
-                    f'<path d="M {kx-side*(t_cw*0.56):.1f} {knee_y+18:.1f} L {ax-side*(t_aw*0.54):.1f} {tr_end-5:.1f}" '
-                    f'fill="none" stroke="{pants_deep}" stroke-width="1.0" opacity="0.16" stroke-linecap="round"/>'
-                    f'<path d="M {ax-t_aw+0.4:.1f} {tr_end-0.4:.1f} Q {ax:.1f} {tr_end+2.0:.1f} {ax+t_aw-0.4:.1f} {tr_end-0.4:.1f}" '
+                    + shin_decor
+                    + f'<path d="M {ax-t_aw+0.4:.1f} {tr_end-0.4:.1f} Q {ax:.1f} {tr_end+2.0:.1f} {ax+t_aw-0.4:.1f} {tr_end-0.4:.1f}" '
                     f'fill="none" stroke="{pants_deep}" stroke-width="1.35" opacity="0.58" stroke-linecap="round"/>'
                 )
             return shin_skin, trouser_leg
@@ -1602,18 +1950,23 @@ def render_patient_svg(
         legs_lower_svg = _standing_leg(lx_hip, lx_knee, lx_ank, l_calf_extra, -1.0) + _standing_leg(rx_hip, rx_knee, rx_ank, r_calf_extra, 1.0)
 
         if outpatient_attire:
-            tr_end = (knee_y - 4.0) if (has_dvt_calf or rash_lower_limbs) else ((ankle_y - 22.0) if has_edema else (ankle_y + 0.5))
+            is_short_tr = has_dvt_calf or rash_lower_limbs
+            tr_end = (knee_y - 4.0) if is_short_tr else ((ankle_y - 22.0) if has_edema else (ankle_y + 0.5))
             pw_l = thigh_w * 0.62
-            pw_b = calf_w * 0.56
+            pw_b = max(thigh_w * 0.58, calf_w * 0.68) if is_short_tr else (calf_w * 0.58)
+            hem_lx = lx_knee if is_short_tr else lx_ank
+            hem_rx = rx_knee if is_short_tr else rx_ank
+            outer_cp_y = hip_y + (tr_end - hip_y) * 0.42
             garment_lower_svg = (
                 f'<path d="M {cx-w_hip-1:.1f} {hip_y-8:.1f} L {cx+w_hip+1:.1f} {hip_y-8:.1f} '
-                f'L {rx_ank+pw_b:.1f} {tr_end:.1f} L {rx_ank-pw_b:.1f} {tr_end:.1f} '
+                f'C {cx+w_hip+2:.1f} {hip_y+8:.1f}, {rx_hip+pw_l:.1f} {outer_cp_y:.1f}, {hem_rx+pw_b:.1f} {tr_end:.1f} '
+                f'L {hem_rx-pw_b:.1f} {tr_end:.1f} '
                 f'L {cx+2.5:.1f} {hip_y+24:.1f} L {cx-2.5:.1f} {hip_y+24:.1f} '
-                f'L {lx_ank+pw_b:.1f} {tr_end:.1f} L {lx_ank-pw_b:.1f} {tr_end:.1f} '
-                f'C {lx_hip-pw_l:.1f} {hip_y+28:.1f}, {cx-w_hip-2:.1f} {hip_y+8:.1f}, {cx-w_hip-1:.1f} {hip_y-8:.1f} Z" '
+                f'L {hem_lx+pw_b:.1f} {tr_end:.1f} L {hem_lx-pw_b:.1f} {tr_end:.1f} '
+                f'C {lx_hip-pw_l:.1f} {outer_cp_y:.1f}, {cx-w_hip-2:.1f} {hip_y+8:.1f}, {cx-w_hip-1:.1f} {hip_y-8:.1f} Z" '
                 f'fill="url(#pantsGrad)" stroke="{pants_sh}" stroke-width="0.75"/>'
-                f'<path d="M {lx_hip:.1f} {hip_y+18:.1f} L {lx_ank:.1f} {tr_end-6:.1f}" fill="none" stroke="{pants_lit}" stroke-width="2.0" opacity="0.20" stroke-linecap="round"/>'
-                f'<path d="M {rx_hip:.1f} {hip_y+18:.1f} L {rx_ank:.1f} {tr_end-6:.1f}" fill="none" stroke="{pants_lit}" stroke-width="2.0" opacity="0.20" stroke-linecap="round"/>'
+                f'<path d="M {lx_hip:.1f} {hip_y+18:.1f} L {hem_lx:.1f} {tr_end-6:.1f}" fill="none" stroke="{pants_lit}" stroke-width="2.0" opacity="0.20" stroke-linecap="round"/>'
+                f'<path d="M {rx_hip:.1f} {hip_y+18:.1f} L {hem_rx:.1f} {tr_end-6:.1f}" fill="none" stroke="{pants_lit}" stroke-width="2.0" opacity="0.20" stroke-linecap="round"/>'
             )
 
     # =========================================================================
@@ -1712,14 +2065,29 @@ def render_patient_svg(
             f'<rect x="{cx+8.5:.1f}" y="{chest_y+1.5:.1f}" width="13.5" height="15.0" rx="2.0" fill="none" stroke="{gown_hi}" stroke-width="0.75" opacity="0.28"/>'
             f'<path d="M {cx-neck_w-4.5:.1f} {sh_y+1.5:.1f} L {cx:.1f} {sh_y+21.5:.1f} L {cx+neck_w+4.5:.1f} {sh_y+1.5:.1f}" fill="none" stroke="{gown_hi}" stroke-width="1.55" stroke-linejoin="round"/>'
         )
+    if has_ascites:
+        # Subtle domed abdominal distension contour & lower-belly shading over garment
+        garment_upper_svg += (
+            f'<ellipse cx="{cx:.1f}" cy="{waist_y+6.0:.1f}" rx="{w_waist*0.72:.1f}" ry="18.0" fill="{gown_hi}" opacity="0.20" filter="url(#aoSoft)"/>'
+            f'<path d="M {cx-w_waist*0.78:.1f} {waist_y+12.0:.1f} Q {cx:.1f} {hip_y+2.0:.1f} {cx+w_waist*0.78:.1f} {waist_y+12.0:.1f}" '
+            f'fill="none" stroke="{gown_sh}" stroke-width="2.6" opacity="0.42" stroke-linecap="round" filter="url(#aoMicro)"/>'
+        )
 
     # =========================================================================
     # 7. SITE-AWARE FACE & LIMB CLINICAL OVERLAYS (ZERO painGlow, ZERO clown cheek dots!)
     # =========================================================================
     face_overlays: list[str] = []
+    sweat_overlays: list[str] = []
     if has_diaphoresis:
         for dx, dy, dr in ((cx - 12.0, head_cy - 11.2, 1.05), (cx + 11.2, head_cy - 12.0, 1.15), (cx + 15.0, head_cy - 4.8, 0.95)):
-            face_overlays.append(_teardrop_svg(dx, dy, dr))
+            sweat_overlays.append(_teardrop_svg(dx, dy, dr))
+    if has_periorbital_edema or has_angioedema:
+        face_overlays.append(
+            f'<path d="M {cx-eye_dx-5.2:.1f} {eye_y+3.8:.1f} Q {cx-eye_dx:.1f} {eye_y+7.2:.1f} {cx-eye_dx+5.2:.1f} {eye_y+3.8:.1f}" '
+            f'fill="{pal["blush"]}" fill-opacity="0.34" stroke="{pal["sh"]}" stroke-width="0.65" opacity="0.72"/>'
+            f'<path d="M {cx+eye_dx-5.2:.1f} {eye_y+3.8:.1f} Q {cx+eye_dx:.1f} {eye_y+7.2:.1f} {cx+eye_dx+5.2:.1f} {eye_y+3.8:.1f}" '
+            f'fill="{pal["blush"]}" fill-opacity="0.34" stroke="{pal["sh"]}" stroke-width="0.65" opacity="0.72"/>'
+        )
     if has_malar_rash:
         face_overlays.append(
             f'<path d="M {cx-14.5:.1f} {head_cy+5:.1f} Q {cx-7.5:.1f} {head_cy+1.2:.1f} {cx:.1f} {head_cy+3.5:.1f} '
@@ -1751,11 +2119,15 @@ def render_patient_svg(
         if rash_trunk:
             if outpatient_attire:
                 skin_pts.extend([
-                    (cx - 3.2, sh_y + 1.8), (cx + 2.6, sh_y + 3.2), (cx - 0.8, sh_y + 5.0), (cx + 4.0, sh_y + 2.4),
+                    (cx - 7.8, sh_y + 2.0), (cx - 4.2, sh_y + 4.2), (cx - 1.5, sh_y + 6.4),
+                    (cx + 1.8, sh_y + 3.2), (cx + 4.8, sh_y + 5.8), (cx + 7.6, sh_y + 2.4),
+                    (cx - 5.6, sh_y + 7.2), (cx + 2.4, sh_y + 8.0),
                 ])
             else:
                 skin_pts.extend([
-                    (cx - 3.5, sh_y + 8.5), (cx + 2.8, sh_y + 11.0), (cx - 1.2, sh_y + 13.5), (cx + 5.2, sh_y + 9.2),
+                    (cx - 7.2, sh_y + 6.8), (cx - 3.6, sh_y + 9.2), (cx - 0.8, sh_y + 13.2),
+                    (cx + 2.8, sh_y + 10.4), (cx + 6.4, sh_y + 7.6), (cx - 4.6, sh_y + 14.4),
+                    (cx + 4.2, sh_y + 14.8), (cx + 0.6, sh_y + 16.8),
                 ])
         if rash_upper_limbs:
             for sk_a in (arm_l_sk, arm_r_sk):
@@ -1764,7 +2136,7 @@ def render_patient_svg(
                 skin_pts.extend([(fmx - 1.8, fmy - 3.5), (fmx + 1.6, fmy + 0.5), (fmx - 0.8, fmy + 4.8)])
         if rash_lower_limbs:
             # Clustered anterior shin & ankle stippling on exposed lower legs
-            shin_mid_y = (knee_y + ankle_y) * 0.52
+            shin_mid_y = knee_y + (ankle_y - knee_y) * 0.52
             for sx_l, ax_l in ((lx_knee, lx_ank), (rx_knee, rx_ank)):
                 mx_l = (sx_l + ax_l) * 0.5
                 skin_pts.extend([
@@ -1790,13 +2162,13 @@ def render_patient_svg(
         )
 
     # =========================================================================
-    # 8. BEDSIDE MONITORING & CONTINUOUS OFF-FRAME O2 DEVICES
+    # 8. BEDSIDE MONITORING & CONTINUOUS OFF-FRAME O2 / IV / SpO2 DEVICES
     # =========================================================================
     devices: list[str] = []
     if monitored:
         # 3-lead IEC ECG electrodes routed neatly into a molded trunk yoke -> single continuous cable off-frame!
         hub_x = min(cx + w_sh + 16.0, 206.0)
-        hub_y = waist_y + 10.0
+        hub_y = waist_y + 14.0
         lead_pts = (
             (cx - 16.5, sh_y + 22.0, "#D65A5A"),
             (cx + 16.5, sh_y + 22.0, "#D6B24C"),
@@ -1805,15 +2177,16 @@ def render_patient_svg(
         # Single bundled trunk cable exiting continuously beyond canvas edge (off_right_x >= 286)
         devices.append(
             f'<path data-role="wire-exit" d="M {hub_x+3.5:.1f} {hub_y+5.0:.1f} '
-            f'C {hub_x+24:.1f} {hub_y+12.0:.1f}, {hub_x+46:.1f} {hub_y+18.0:.1f}, {off_right_x:.1f} {hub_y+16.0:.1f}" '
+            f'C {hub_x+24:.1f} {hub_y+10.0:.1f}, {hub_x+46:.1f} {hub_y+16.0:.1f}, {off_right_x:.1f} {hub_y+14.0:.1f}" '
             f'fill="none" stroke="#475569" stroke-width="2.2" stroke-linecap="round" opacity="0.88"/>'
             f'<path d="M {hub_x+3.5:.1f} {hub_y+5.0:.1f} '
-            f'C {hub_x+24:.1f} {hub_y+12.0:.1f}, {hub_x+46:.1f} {hub_y+18.0:.1f}, {off_right_x:.1f} {hub_y+16.0:.1f}" '
+            f'C {hub_x+24:.1f} {hub_y+10.0:.1f}, {hub_x+46:.1f} {hub_y+16.0:.1f}, {off_right_x:.1f} {hub_y+14.0:.1f}" '
             f'fill="none" stroke="#94A3B8" stroke-width="0.55" stroke-linecap="round" opacity="0.65"/>'
         )
         for ex_p, ey_p, col_lead in lead_pts:
+            ctrl_x = ex_p + (hub_x - ex_p) * 0.55
             devices.append(
-                f'<path d="M {ex_p:.1f} {ey_p:.1f} Q {(ex_p+hub_x)*0.55:.1f} {max(ey_p, hub_y)+8:.1f} {hub_x:.1f} {hub_y+5.0:.1f}" '
+                f'<path d="M {ex_p:.1f} {ey_p:.1f} Q {ctrl_x:.1f} {max(ey_p, hub_y)+6:.1f} {hub_x:.1f} {hub_y+5.0:.1f}" '
                 f'fill="none" stroke="{col_lead}" stroke-width="0.95" opacity="0.76" stroke-linecap="round"/>'
                 f'<circle cx="{ex_p:.1f}" cy="{ey_p:.1f}" r="3.4" fill="#F2F5F8" stroke="#9AA5B1" stroke-width="0.75"/>'
                 f'<circle cx="{ex_p:.1f}" cy="{ey_p:.1f}" r="1.45" fill="{col_lead}"/>'
@@ -1834,7 +2207,7 @@ def render_patient_svg(
         port_y = nb_cy + 5.5
         devices.append(
             f'<path data-role="wire-exit" d="M {port_x:.1f} {port_y:.1f} '
-            f'C {port_x+20:.1f} {port_y+8:.1f}, {port_x+45:.1f} {port_y-2:.1f}, {off_right_x:.1f} {port_y+2:.1f}" '
+            f'C {port_x+20:.1f} {port_y+2:.1f}, {port_x+45:.1f} {port_y-4:.1f}, {off_right_x:.1f} {port_y-2:.1f}" '
             f'fill="none" stroke="#526275" stroke-width="1.75" stroke-linecap="round" opacity="0.86"/>'
             f'<g transform="translate({nb_cx:.1f},{nb_cy:.1f}) rotate({nb_ang:.1f})">'
             f'<rect x="{-cuff_w*0.5:.1f}" y="{-cuff_h*0.5:.1f}" width="{cuff_w:.1f}" height="{cuff_h:.1f}" rx="3.2" fill="url(#cuffGrad)" stroke="#475C72" stroke-width="0.85"/>'
@@ -1844,17 +2217,68 @@ def render_patient_svg(
             f'</g>'
         )
 
-    # 4-Tier Oxygen Delivery Devices (ALL with continuous supply tubing routing cleanly off canvas edge!)
-    if o2_device == "cpap_niv":
+        # Digital SpO2 fingertip pulse oximeter sensor on patient's left hand + cable off-frame
+        ox_x = arm_r_sk["wx"] + (3.2 if is_seated else 2.0)
+        ox_y = arm_r_sk["wy"] + (10.5 if is_seated else 13.0)
+        devices.append(
+            f'<g data-role="spo2-sensor">'
+            f'<path data-role="wire-exit" d="M {ox_x+2.4:.1f} {ox_y+1.0:.1f} '
+            f'C {ox_x+22:.1f} {ox_y+10:.1f}, {ox_x+44:.1f} {ox_y+8:.1f}, {off_right_x:.1f} {ox_y+6:.1f}" '
+            f'fill="none" stroke="#64748B" stroke-width="1.05" stroke-linecap="round" opacity="0.82"/>'
+            f'<rect x="{ox_x-2.4:.1f}" y="{ox_y-2.2:.1f}" width="5.2" height="5.6" rx="1.6" fill="#334155" stroke="#94A3B8" stroke-width="0.65"/>'
+            f'<circle cx="{ox_x+0.2:.1f}" cy="{ox_y+0.6:.1f}" r="1.0" fill="#EF4444" opacity="0.85"/>'
+            f'</g>'
+        )
+
+    if has_iv_access:
+        # Peripheral IV cannula on patient's left forearm (viewer's right) with clear dressing + line off-frame
+        iv_x = (arm_r_sk["ex"] + arm_r_sk["wx"]) * 0.52
+        iv_y = (arm_r_sk["ey"] + arm_r_sk["wy"]) * 0.52
+        devices.append(
+            f'<g data-role="iv-line">'
+            f'<path data-role="wire-exit" d="M {iv_x+3.5:.1f} {iv_y+1.5:.1f} '
+            f'C {iv_x+24:.1f} {iv_y+10:.1f}, {iv_x+48:.1f} {iv_y+4:.1f}, {off_right_x:.1f} {iv_y+2:.1f}" '
+            f'fill="none" stroke="#93C5FD" stroke-width="1.35" stroke-linecap="round" opacity="0.84"/>'
+            f'<rect x="{iv_x-4.2:.1f}" y="{iv_y-3.4:.1f}" width="8.4" height="6.8" rx="1.8" fill="#E0F2FE" fill-opacity="0.58" stroke="#60A5FA" stroke-width="0.65"/>'
+            f'<rect x="{iv_x-1.2:.1f}" y="{iv_y-1.6:.1f}" width="4.6" height="3.2" rx="1.0" fill="#3B82F6" stroke="#1D4ED8" stroke-width="0.55"/>'
+            f'</g>'
+        )
+
+    # 5-Tier Oxygen Delivery Devices (ALL with continuous supply tubing routing cleanly below ECG/NIBP off canvas edge!)
+    o2_route_mid_y = waist_y + 22.0
+    o2_route_exit_y = waist_y + 34.0
+    if o2_device == "intubated":
+        ett_y = mouth_y + 1.0
+        devices.append(
+            f'<g data-role="intubated-ett">'
+            # Corrugated ventilator circuit exiting continuously off-frame below ECG/NIBP
+            f'<path data-role="wire-exit" d="M {cx+2.0:.1f} {ett_y+9.5:.1f} '
+            f'C {cx+12:.1f} {o2_route_mid_y:.1f}, {cx+56:.1f} {o2_route_exit_y-4:.1f}, {off_right_x:.1f} {o2_route_exit_y:.1f}" '
+            f'fill="none" stroke="#5B8FA8" stroke-width="4.4" stroke-linecap="round" opacity="0.90"/>'
+            f'<path d="M {cx+2.0:.1f} {ett_y+9.5:.1f} '
+            f'C {cx+12:.1f} {o2_route_mid_y:.1f}, {cx+56:.1f} {o2_route_exit_y-4:.1f}, {off_right_x:.1f} {o2_route_exit_y:.1f}" '
+            f'fill="none" stroke="#D2ECF5" stroke-width="2.5" stroke-dasharray="2.5,3.5" stroke-linecap="round" opacity="0.78"/>'
+            # ETT securement holder strap across upper lip / cheeks
+            f'<path d="M {cx-rx_h+1.5:.1f} {ett_y-1.5:.1f} Q {cx:.1f} {ett_y-3.5:.1f} {cx+rx_h-1.5:.1f} {ett_y-1.5:.1f}" '
+            f'fill="none" stroke="#CBD5E1" stroke-width="2.4" stroke-linecap="round" opacity="0.90"/>'
+            f'<path d="M {cx-rx_h+1.5:.1f} {ett_y-1.5:.1f} Q {cx:.1f} {ett_y-3.5:.1f} {cx+rx_h-1.5:.1f} {ett_y-1.5:.1f}" '
+            f'fill="none" stroke="#64748B" stroke-width="0.6" stroke-linecap="round" opacity="0.75"/>'
+            # Bite block + endotracheal tube + 15mm blue universal connector
+            f'<rect x="{cx-4.0:.1f}" y="{ett_y-2.4:.1f}" width="8.0" height="4.8" rx="1.6" fill="#E2E8F0" stroke="#475569" stroke-width="0.8"/>'
+            f'<rect x="{cx-2.2:.1f}" y="{ett_y+1.8:.1f}" width="4.4" height="6.8" rx="1.2" fill="#BAE6FD" stroke="#0284C7" stroke-width="0.8"/>'
+            f'<rect x="{cx-2.8:.1f}" y="{ett_y+7.2:.1f}" width="5.6" height="4.2" rx="1.2" fill="#2563EB" stroke="#1E40AF" stroke-width="0.65"/>'
+            f'</g>'
+        )
+    elif o2_device == "cpap_niv":
         devices.append(
             f'<g>'
             # 4-point headgear straps
             f'<path d="M {cx-rx_h-1.0:.1f} {head_cy-6:.1f} L {cx-11:.1f} {head_cy+4:.1f} M {cx+rx_h+1.0:.1f} {head_cy-6:.1f} L {cx+11:.1f} {head_cy+4:.1f}" stroke="#475569" stroke-width="1.4" opacity="0.82"/>'
             f'<path d="M {cx-rx_h-1.0:.1f} {head_cy+7:.1f} L {cx-11:.1f} {head_cy+18:.1f} M {cx+rx_h+1.0:.1f} {head_cy+7:.1f} L {cx+11:.1f} {head_cy+18:.1f}" stroke="#475569" stroke-width="1.4" opacity="0.82"/>'
-            # Corrugated ventilator circuit exiting continuously off-frame
-            f'<path data-role="wire-exit" d="M {cx+2.0:.1f} {head_cy+18:.1f} C {cx+24:.1f} {sh_y+26:.1f}, {cx+54:.1f} {chest_y+42:.1f}, {off_right_x:.1f} {chest_y+50:.1f}" '
+            # Corrugated ventilator circuit sweeping along sternum below LA ECG electrode & NIBP cuff
+            f'<path data-role="wire-exit" d="M {cx+2.0:.1f} {head_cy+18:.1f} C {cx+10:.1f} {o2_route_mid_y:.1f}, {cx+54:.1f} {o2_route_exit_y-4:.1f}, {off_right_x:.1f} {o2_route_exit_y:.1f}" '
             f'fill="none" stroke="#6B9FB5" stroke-width="4.2" stroke-linecap="round" opacity="0.88"/>'
-            f'<path d="M {cx+2.0:.1f} {head_cy+18:.1f} C {cx+24:.1f} {sh_y+26:.1f}, {cx+54:.1f} {chest_y+42:.1f}, {off_right_x:.1f} {chest_y+50:.1f}" '
+            f'<path d="M {cx+2.0:.1f} {head_cy+18:.1f} C {cx+10:.1f} {o2_route_mid_y:.1f}, {cx+54:.1f} {o2_route_exit_y-4:.1f}, {off_right_x:.1f} {o2_route_exit_y:.1f}" '
             f'fill="none" stroke="#CDE8F2" stroke-width="2.4" stroke-dasharray="2.5,3.5" stroke-linecap="round" opacity="0.72"/>'
             # Cushioned silicone oronasal NIV mask + front elbow swivel
             f'<path d="M {cx-11.5:.1f} {head_cy+15:.1f} C {cx-13.0:.1f} {head_cy+5:.1f}, {cx-5.5:.1f} {head_cy+0.5:.1f}, {cx:.1f} {head_cy+0.5:.1f} '
@@ -1870,9 +2294,9 @@ def render_patient_svg(
             f'<g>'
             f'<path d="M {cx-rx_h-1.5:.1f} {head_cy+1:.1f} Q {cx-16:.1f} {head_cy+10:.1f} {cx-11.5:.1f} {head_cy+12:.1f}" fill="none" stroke="#6AC4D1" stroke-width="1.05" opacity="0.82"/>'
             f'<path d="M {cx+rx_h+1.5:.1f} {head_cy+1:.1f} Q {cx+16:.1f} {head_cy+10:.1f} {cx+11.5:.1f} {head_cy+12:.1f}" fill="none" stroke="#6AC4D1" stroke-width="1.05" opacity="0.82"/>'
-            # Continuous O2 supply tubing from T-port sweeping off-frame to right edge
+            # Continuous O2 supply tubing from T-port sweeping cleanly below ECG/NIBP off-frame
             f'<path data-role="wire-exit" d="M {cx+3.5:.1f} {bag_top+1.5:.1f} '
-            f'C {cx+24:.1f} {sh_y+24:.1f}, {cx+54:.1f} {chest_y+36:.1f}, {off_right_x:.1f} {chest_y+44:.1f}" '
+            f'C {cx+10:.1f} {o2_route_mid_y:.1f}, {cx+54:.1f} {o2_route_exit_y-4:.1f}, {off_right_x:.1f} {o2_route_exit_y:.1f}" '
             f'fill="none" stroke="#7CC4D1" stroke-width="2.1" stroke-linecap="round" opacity="0.88"/>'
             # Clear translucent reservoir bag beneath mask
             f'<path d="M {cx-3.2:.1f} {bag_top:.1f} L {cx+3.2:.1f} {bag_top:.1f} '
@@ -1903,9 +2327,9 @@ def render_patient_svg(
             f'<g>'
             f'<path d="M {cx-rx_h-1.5:.1f} {head_cy+1:.1f} Q {cx-16:.1f} {head_cy+10:.1f} {cx-11.5:.1f} {head_cy+12:.1f}" fill="none" stroke="#6AC4D1" stroke-width="1.05" opacity="0.82"/>'
             f'<path d="M {cx+rx_h+1.5:.1f} {head_cy+1:.1f} Q {cx+16:.1f} {head_cy+10:.1f} {cx+11.5:.1f} {head_cy+12:.1f}" fill="none" stroke="#6AC4D1" stroke-width="1.05" opacity="0.82"/>'
-            # Continuous O2 supply tubing sweeping smoothly off-frame
+            # Continuous O2 supply tubing sweeping smoothly below ECG/NIBP off-frame
             f'<path data-role="wire-exit" d="M {cx:.1f} {tube_start_y:.1f} '
-            f'C {cx+20:.1f} {sh_y+26:.1f}, {cx+50:.1f} {chest_y+38:.1f}, {off_right_x:.1f} {chest_y+46:.1f}" '
+            f'C {cx+8:.1f} {o2_route_mid_y:.1f}, {cx+52:.1f} {o2_route_exit_y-4:.1f}, {off_right_x:.1f} {o2_route_exit_y:.1f}" '
             f'fill="none" stroke="#7CC4D1" stroke-width="2.1" stroke-linecap="round" opacity="0.88"/>'
             + venturi_barrel
             + f'<path d="M {cx-11.5:.1f} {head_cy+14.5:.1f} C {cx-12.5:.1f} {head_cy+5:.1f}, {cx-5:.1f} {head_cy+1:.1f}, {cx:.1f} {head_cy+1:.1f} '
@@ -1927,9 +2351,9 @@ def render_patient_svg(
             f'<path d="M {cx+4.2:.1f} {head_cy+8.9:.1f} Q {cx+15:.1f} {head_cy+11:.1f} {cx+rx_h+1.2:.1f} {head_cy+1:.1f}" stroke-width="1.2" opacity="0.88"/>'
             f'<path d="M {cx-rx_h-0.8:.1f} {head_cy+6:.1f} Q {cx-12:.1f} {chin_y+4:.1f} {cx:.1f} {cinch_y:.1f}" stroke-width="1.15" opacity="0.78"/>'
             f'<path d="M {cx+rx_h+0.8:.1f} {head_cy+6:.1f} Q {cx+12:.1f} {chin_y+4:.1f} {cx:.1f} {cinch_y:.1f}" stroke-width="1.15" opacity="0.78"/>'
-            # Continuous single O2 supply tube from chin cinch sweeping off-frame to right edge
+            # Continuous single O2 supply tube from chin cinch sweeping smoothly below ECG/NIBP off-frame
             f'<path data-role="wire-exit" d="M {cx:.1f} {cinch_y+2.0:.1f} '
-            f'C {cx+18:.1f} {sh_y+24:.1f}, {cx+48:.1f} {chest_y+34:.1f}, {off_right_x:.1f} {chest_y+42:.1f}" '
+            f'C {cx+8:.1f} {o2_route_mid_y:.1f}, {cx+50:.1f} {o2_route_exit_y-4:.1f}, {off_right_x:.1f} {o2_route_exit_y:.1f}" '
             f'stroke-width="1.85" opacity="0.88"/>'
             f'<rect x="{cx-2.6:.1f}" y="{cinch_y-1.6:.1f}" width="5.2" height="4.2" rx="1.4" fill="#CBEFF5" stroke="#5EA9B8" stroke-width="0.75"/>'
             f'</g>'
@@ -1973,9 +2397,26 @@ def render_patient_svg(
                 f'Q {cx:.1f} {mouth_y+6.2:.1f} {cx-5.5:.1f} {mouth_y+4.8:.1f} Z" fill="{hair_mid}" opacity="0.54"/>'
             )
 
-    has_ocular_sign = eyes_closed or has_jaundice or miosis or mydriasis or anisocoria or exophthalmos or ptosis_left or ptosis_right
+    has_ocular_sign = (
+        eyes_closed
+        or has_jaundice
+        or miosis
+        or mydriasis
+        or anisocoria
+        or exophthalmos
+        or ptosis_left
+        or ptosis_right
+        or has_periorbital_edema
+        or has_angioedema
+    )
     glasses_svg = ""
-    if age >= 28.0 and o2_device == "none" and not has_ocular_sign and ((case_seed >> 18) % 4 == 0):
+    if (
+        age >= 28.0
+        and o2_device == "none"
+        and not has_ocular_sign
+        and not (scene_mode == "stretcher" or (is_bed_scene and monitored))
+        and ((case_seed >> 18) % 4 == 0)
+    ):
         frame_col = "#364152" if (case_seed & 1) else "#5C4738"
         gl_w, gl_h = 11.4, 7.6
         gl_y = eye_y - gl_h * 0.50
@@ -2013,38 +2454,9 @@ def render_patient_svg(
     )
 
     # =========================================================================
-    # 10. ASSEMBLE STRICTLY LAYERED SVG (280 x 436 — ZERO FOOTER TEXT!)
+    # 10. ASSEMBLE STRICTLY LAYERED SVG WITH DYNAMIC <defs> PRUNING (280 x 436)
     # =========================================================================
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 436" width="560" height="872" preserveAspectRatio="xMidYMid meet">'
-        f'<defs>'
-        f'<clipPath id="stageClip"><rect x="1" y="1" width="278" height="434" rx="10"/></clipPath>'
-        f'<clipPath id="eyeClipL"><ellipse cx="{cx-eye_dx:.1f}" cy="{eye_y:.1f}" rx="4.9" ry="{eye_ry:.1f}"/></clipPath>'
-        f'<clipPath id="eyeClipR"><ellipse cx="{cx+eye_dx:.1f}" cy="{eye_y:.1f}" rx="4.9" ry="{eye_ry:.1f}"/></clipPath>'
-        f'<filter id="aoMicro" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="1.1"/></filter>'
-        f'<filter id="aoSoft" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="2.0"/></filter>'
-        f'<filter id="aoWide" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="3.8"/></filter>'
-        f'<linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{bg_top}"/><stop offset="100%" stop-color="{bg_bot}"/></linearGradient>'
-        f'<linearGradient id="mattressGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{mattress_hi}"/><stop offset="100%" stop-color="{mattress_lo}"/></linearGradient>'
-        f'<linearGradient id="pillowGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pillow_hi}"/><stop offset="100%" stop-color="{pillow_sh}"/></linearGradient>'
-        f'<linearGradient id="sheetGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{sheet_hi}"/><stop offset="35%" stop-color="{sheet_mid}"/><stop offset="100%" stop-color="{sheet_sh}"/></linearGradient>'
-        f'<linearGradient id="chairGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{chair_hi}"/><stop offset="100%" stop-color="{chair_sh}"/></linearGradient>'
-        f'<linearGradient id="seatShadowGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0B1120" stop-opacity="0.34"/><stop offset="100%" stop-color="#0B1120" stop-opacity="0"/></linearGradient>'
-        f'<radialGradient id="skinFace" cx="42%" cy="32%" r="68%"><stop offset="0%" stop-color="{pal["hi"]}"/><stop offset="68%" stop-color="{pal["mid"]}"/><stop offset="100%" stop-color="{pal["sh"]}"/></radialGradient>'
-        f'<linearGradient id="skinNeck" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{pal["sh"]}"/><stop offset="28%" stop-color="{pal["mid"]}"/><stop offset="60%" stop-color="{pal["hi"]}"/><stop offset="100%" stop-color="{pal["sh"]}"/></linearGradient>'
-        f'<linearGradient id="skinThighGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pal["sh"]}"/><stop offset="42%" stop-color="{pal["mid"]}"/><stop offset="76%" stop-color="{pal["hi"]}"/><stop offset="100%" stop-color="{pal["sh"]}"/></linearGradient>'
-        f'<linearGradient id="skinShinDepthGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pal["deep"]}"/><stop offset="22%" stop-color="{pal["sh"]}"/><stop offset="64%" stop-color="{pal["mid"]}"/><stop offset="100%" stop-color="{pal["sh"]}"/></linearGradient>'
-        f'<radialGradient id="irisGrad" cx="44%" cy="38%" r="58%"><stop offset="0%" stop-color="{iris_hi}"/><stop offset="62%" stop-color="{iris_mid}"/><stop offset="100%" stop-color="{iris_rim}"/></radialGradient>'
-        f'<linearGradient id="hairGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{hair_hi}"/><stop offset="55%" stop-color="{hair_mid}"/><stop offset="100%" stop-color="{hair_sh}"/></linearGradient>'
-        f'<linearGradient id="hairBackGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{hair_mid}"/><stop offset="100%" stop-color="{hair_sh}"/></linearGradient>'
-        f'<linearGradient id="gownGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{gown_sh}"/><stop offset="25%" stop-color="{gown_mid}"/><stop offset="55%" stop-color="{gown_hi}"/><stop offset="100%" stop-color="{gown_sh}"/></linearGradient>'
-        f'<linearGradient id="pantsGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{pants_sh}"/><stop offset="50%" stop-color="{pants_hi}"/><stop offset="100%" stop-color="{pants_sh}"/></linearGradient>'
-        f'<linearGradient id="thighTopGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pants_sh}"/><stop offset="38%" stop-color="{pants_hi}"/><stop offset="74%" stop-color="{pants_lit}"/><stop offset="93%" stop-color="{pants_hi}"/><stop offset="100%" stop-color="{pants_sh}"/></linearGradient>'
-        f'<linearGradient id="shinDepthGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pants_deep}"/><stop offset="18%" stop-color="{pants_sh}"/><stop offset="56%" stop-color="{pants_hi}"/><stop offset="100%" stop-color="{pants_sh}"/></linearGradient>'
-        f'<linearGradient id="shoeGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{shoe_hi}"/><stop offset="100%" stop-color="{shoe_sh}"/></linearGradient>'
-        f'<linearGradient id="cuffGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#22303F"/><stop offset="45%" stop-color="#3E546B"/><stop offset="100%" stop-color="#1E2936"/></linearGradient>'
-        f'<radialGradient id="dvtGlow" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#C84646" stop-opacity="0.72"/><stop offset="100%" stop-color="#C84646" stop-opacity="0"/></radialGradient>'
-        f'</defs>'
+    svg_body = (
         f'<rect x="0.75" y="0.75" width="278.5" height="434.5" rx="10" fill="url(#bgGrad)" stroke="{frame_stroke}" stroke-width="1.2"/>'
         f'<g clip-path="url(#stageClip)">'
         + scene_back_svg
@@ -2064,9 +2476,46 @@ def render_patient_svg(
         + head_face_svg
         + "".join(face_overlays)
         + hair_front
+        + "".join(sweat_overlays)
         + "".join(devices)
         + "</g>"
         + sheet_front_svg
         + "</g>"
+    )
+
+    all_defs: tuple[tuple[str, str], ...] = (
+        ("stageClip", '<clipPath id="stageClip"><rect x="1" y="1" width="278" height="434" rx="10"/></clipPath>'),
+        ("eyeClipL", f'<clipPath id="eyeClipL"><ellipse cx="{cx-eye_dx:.1f}" cy="{eye_y:.1f}" rx="4.9" ry="{eye_ry:.1f}"/></clipPath>'),
+        ("eyeClipR", f'<clipPath id="eyeClipR"><ellipse cx="{cx+eye_dx:.1f}" cy="{eye_y:.1f}" rx="4.9" ry="{eye_ry:.1f}"/></clipPath>'),
+        ("aoMicro", '<filter id="aoMicro" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="1.1"/></filter>'),
+        ("aoSoft", '<filter id="aoSoft" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="2.0"/></filter>'),
+        ("aoWide", '<filter id="aoWide" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="3.8"/></filter>'),
+        ("bgGrad", f'<linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{bg_top}"/><stop offset="100%" stop-color="{bg_bot}"/></linearGradient>'),
+        ("mattressGrad", f'<linearGradient id="mattressGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{mattress_hi}"/><stop offset="100%" stop-color="{mattress_lo}"/></linearGradient>'),
+        ("pillowGrad", f'<linearGradient id="pillowGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pillow_hi}"/><stop offset="100%" stop-color="{pillow_sh}"/></linearGradient>'),
+        ("sheetGrad", f'<linearGradient id="sheetGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{sheet_hi}"/><stop offset="35%" stop-color="{sheet_mid}"/><stop offset="100%" stop-color="{sheet_sh}"/></linearGradient>'),
+        ("chairGrad", f'<linearGradient id="chairGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{chair_hi}"/><stop offset="100%" stop-color="{chair_sh}"/></linearGradient>'),
+        ("seatShadowGrad", '<linearGradient id="seatShadowGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0B1120" stop-opacity="0.34"/><stop offset="100%" stop-color="#0B1120" stop-opacity="0"/></linearGradient>'),
+        ("skinFace", f'<radialGradient id="skinFace" cx="42%" cy="32%" r="68%"><stop offset="0%" stop-color="{pal["hi"]}"/><stop offset="68%" stop-color="{pal["mid"]}"/><stop offset="100%" stop-color="{pal["sh"]}"/></radialGradient>'),
+        ("skinNeck", f'<linearGradient id="skinNeck" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{pal["sh"]}"/><stop offset="28%" stop-color="{pal["mid"]}"/><stop offset="60%" stop-color="{pal["hi"]}"/><stop offset="100%" stop-color="{pal["sh"]}"/></linearGradient>'),
+        ("skinThighGrad", f'<linearGradient id="skinThighGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pal["sh"]}"/><stop offset="42%" stop-color="{pal["mid"]}"/><stop offset="76%" stop-color="{pal["hi"]}"/><stop offset="100%" stop-color="{pal["sh"]}"/></linearGradient>'),
+        ("skinShinDepthGrad", f'<linearGradient id="skinShinDepthGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pal["deep"]}"/><stop offset="22%" stop-color="{pal["sh"]}"/><stop offset="64%" stop-color="{pal["mid"]}"/><stop offset="100%" stop-color="{pal["sh"]}"/></linearGradient>'),
+        ("irisGrad", f'<radialGradient id="irisGrad" cx="44%" cy="38%" r="58%"><stop offset="0%" stop-color="{iris_hi}"/><stop offset="62%" stop-color="{iris_mid}"/><stop offset="100%" stop-color="{iris_rim}"/></radialGradient>'),
+        ("hairGrad", f'<linearGradient id="hairGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{hair_hi}"/><stop offset="55%" stop-color="{hair_mid}"/><stop offset="100%" stop-color="{hair_sh}"/></linearGradient>'),
+        ("hairBackGrad", f'<linearGradient id="hairBackGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{hair_mid}"/><stop offset="100%" stop-color="{hair_sh}"/></linearGradient>'),
+        ("gownGrad", f'<linearGradient id="gownGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{gown_sh}"/><stop offset="25%" stop-color="{gown_mid}"/><stop offset="55%" stop-color="{gown_hi}"/><stop offset="100%" stop-color="{gown_sh}"/></linearGradient>'),
+        ("pantsGrad", f'<linearGradient id="pantsGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{pants_sh}"/><stop offset="50%" stop-color="{pants_hi}"/><stop offset="100%" stop-color="{pants_sh}"/></linearGradient>'),
+        ("thighTopGrad", f'<linearGradient id="thighTopGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pants_sh}"/><stop offset="38%" stop-color="{pants_hi}"/><stop offset="74%" stop-color="{pants_lit}"/><stop offset="93%" stop-color="{pants_hi}"/><stop offset="100%" stop-color="{pants_sh}"/></linearGradient>'),
+        ("shinDepthGrad", f'<linearGradient id="shinDepthGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pants_deep}"/><stop offset="18%" stop-color="{pants_sh}"/><stop offset="56%" stop-color="{pants_hi}"/><stop offset="100%" stop-color="{pants_sh}"/></linearGradient>'),
+        ("shoeGrad", f'<linearGradient id="shoeGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{shoe_hi}"/><stop offset="100%" stop-color="{shoe_sh}"/></linearGradient>'),
+        ("cuffGrad", '<linearGradient id="cuffGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#22303F"/><stop offset="45%" stop-color="#3E546B"/><stop offset="100%" stop-color="#1E2936"/></linearGradient>'),
+        ("dvtGlow", '<radialGradient id="dvtGlow" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#C84646" stop-opacity="0.72"/><stop offset="100%" stop-color="#C84646" stop-opacity="0"/></radialGradient>'),
+    )
+    active_defs = "".join(markup for def_id, markup in all_defs if f"url(#{def_id})" in svg_body)
+
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 436" width="560" height="872" preserveAspectRatio="xMidYMid meet">'
+        f'<defs>{active_defs}</defs>'
+        + svg_body
         + "</svg>"
     )

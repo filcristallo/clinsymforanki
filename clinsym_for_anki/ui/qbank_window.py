@@ -52,7 +52,7 @@ from ..core.ssm_generator import (
     generate_ssm_question_from_cards,
 )
 from ..core.storage import load_settings, save_settings, update_settings
-from ..core.visuals import compute_stability_label, get_report_ega_svg
+from ..core.visuals import compute_stability_label, get_report_ega_svg, parse_age_years
 from . import SERVICES, get_services
 from .qbank_template import (
     QBANK_BODY_HTML,
@@ -782,21 +782,27 @@ class ClinSymQBankWindow(QMainWindow):
         paz = q_copy.get("paziente") if isinstance(q_copy.get("paziente"), dict) else {}
         vit = q_copy.get("parametri_vitali") if isinstance(q_copy.get("parametri_vitali"), dict) else {}
         vign = q_copy.get("vignetta_clinica") if isinstance(q_copy.get("vignetta_clinica"), dict) else {}
-        stab_lbl, stab_tone = compute_stability_label(vit, lang=ui_lang)
+        paz_age_years = parse_age_years(paz.get("eta")) if paz.get("eta") is not None else None
+        stab_lbl, stab_tone = compute_stability_label(vit, lang=ui_lang, age_years=paz_age_years)
         q_copy["_stability_label"] = stab_lbl
         q_copy["_stability_tone"] = stab_tone
         try:
             esami_list = q_copy.get("esami_effettuati") if isinstance(q_copy.get("esami_effettuati"), list) else []
             pat_svg = render_patient_svg(paz, vit, vign, is_dark=is_dark, lang=ui_lang, esami_effettuati=esami_list)
             q_copy["_patient_svg_uri"] = _svg_to_data_uri(pat_svg)
-        except Exception:
+        except Exception as exc:
+            log_exception("render_patient_svg failed", exc)
             q_copy["_patient_svg_uri"] = ""
 
         for rep in q_copy.get("esami_effettuati") or []:
             if not isinstance(rep, dict):
                 continue
-            ega_raw = get_report_ega_svg(rep, is_dark=is_dark, lang=q_lang)
-            rep["_ega_svg_uri"] = _svg_to_data_uri(ega_raw) if ega_raw else ""
+            try:
+                ega_raw = get_report_ega_svg(rep, is_dark=is_dark, lang=q_lang)
+                rep["_ega_svg_uri"] = _svg_to_data_uri(ega_raw) if ega_raw else ""
+            except Exception as exc:
+                log_exception("get_report_ega_svg failed", exc)
+                rep["_ega_svg_uri"] = ""
             raw_list = rep.get("open_access_media_list")
             if not isinstance(raw_list, list) or not raw_list:
                 single_m = rep.get("open_access_media")

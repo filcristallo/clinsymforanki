@@ -586,6 +586,7 @@ SSM_QUESTION_RESPONSE_SCHEMA: dict[str, Any] = {
                             "ega_paco2": {"type": "NUMBER"},
                             "ega_pao2": {"type": "NUMBER"},
                             "ega_hco3": {"type": "NUMBER"},
+                            "ega_be": {"type": "NUMBER"},
                             "ega_lattati": {"type": "NUMBER"},
                             "imaging_segni_chiave": {"type": "ARRAY", "items": {"type": "STRING"}},
                         },
