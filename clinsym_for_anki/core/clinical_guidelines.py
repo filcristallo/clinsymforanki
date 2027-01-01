@@ -7,7 +7,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from .i18n import tr
+from .i18n import normalize_lang, tr
+
+
+def resolve_guideline_profile(profile_key: str, lang: str = "it") -> str:
+    """Resolve `guideline_profile` (mapping `"auto"` or unknown values from the active question language)."""
+    key = str(profile_key or "").strip()
+    if key in GUIDELINE_PROFILES:
+        return key
+    return "it_eu" if normalize_lang(lang) == "it" else "intl_who"
 
 
 GUIDELINE_PROFILES: dict[str, dict[str, Any]] = {
@@ -27,6 +35,18 @@ GUIDELINE_PROFILES: dict[str, dict[str, Any]] = {
             "Apply official ITALY / EUROPE clinical standards: SNLG-ISS, AIFA notes, Italian societies, "
             "and European societies (ESC, ERS, EASL, ESMO, ESCMID, KDIGO, EMA)."
         ),
+        "authority_directive_es": (
+            "Aplica los estándares clínicos oficiales de ITALIA / EUROPA: SNLG-ISS, notas AIFA y sociedades europeas "
+            "(ESC, ERS, EASL, ESMO, ESCMID, KDIGO, EMA)."
+        ),
+        "authority_directive_fr": (
+            "Applique les recommandations cliniques officielles ITALIE / EUROPE : SNLG-ISS, notes AIFA et sociétés européennes "
+            "(ESC, ERS, EASL, ESMO, ESCMID, KDIGO, EMA)."
+        ),
+        "authority_directive_de": (
+            "Wende die offiziellen klinischen Leitlinien ITALIEN / EUROPA an: SNLG-ISS, AIFA-Hinweise und europäische Fachgesellschaften "
+            "(ESC, ERS, EASL, ESMO, ESCMID, KDIGO, EMA)."
+        ),
     },
     "us_msd": {
         "key": "us_msd",
@@ -39,6 +59,15 @@ GUIDELINE_PROFILES: dict[str, dict[str, Any]] = {
         "authority_directive_en": (
             "Apply UNITED STATES clinical standards: CDC, FDA, AHA/ACC, ADA, IDSA, and MSD Manual Professional."
         ),
+        "authority_directive_es": (
+            "Aplica los estándares clínicos de ESTADOS UNIDOS: CDC, FDA, AHA/ACC, ADA, IDSA y Manual MSD para profesionales."
+        ),
+        "authority_directive_fr": (
+            "Applique les recommandations cliniques des ÉTATS-UNIS : CDC, FDA, AHA/ACC, ADA, IDSA et Manuel MSD Professionnel."
+        ),
+        "authority_directive_de": (
+            "Wende die klinischen US-Standards an: CDC, FDA, AHA/ACC, ADA, IDSA und MSD Manual für Fachkreise."
+        ),
     },
     "uk_nice": {
         "key": "uk_nice",
@@ -47,6 +76,9 @@ GUIDELINE_PROFILES: dict[str, dict[str, Any]] = {
         "search_focus": "UK official clinical guidelines (NICE Guidance, SIGN, BTS, Royal Colleges) and MSD Manual Professional",
         "authority_directive_it": "Applica i percorsi diagnostico-terapeutici ufficiali del REGNO UNITO: NICE Guidance e SIGN.",
         "authority_directive_en": "Apply official UNITED KINGDOM clinical pathways: NICE Guidance and SIGN.",
+        "authority_directive_es": "Aplica las rutas clínicas oficiales del REINO UNIDO: NICE Guidance y SIGN.",
+        "authority_directive_fr": "Applique les recommandations cliniques officielles du ROYAUME-UNI : NICE Guidance et SIGN.",
+        "authority_directive_de": "Wende die offiziellen klinischen Leitlinien des VEREINIGTEN KÖNIGREICHS an: NICE Guidance und SIGN.",
     },
     "intl_who": {
         "key": "intl_who",
@@ -55,6 +87,9 @@ GUIDELINE_PROFILES: dict[str, dict[str, Any]] = {
         "search_focus": "WHO international clinical guidelines, ESC, NICE, AHA/CDC/IDSA, and MSD Manual Professional",
         "authority_directive_it": "Integra le linee guida globali OMS/WHO con i principali standard internazionali (ESC, NICE, AHA/CDC/IDSA).",
         "authority_directive_en": "Integrate global WHO guidelines with major international standards (ESC, NICE, AHA/CDC/IDSA).",
+        "authority_directive_es": "Integra las guías globales de la OMS/WHO con los principales estándares internacionales (ESC, NICE, AHA/CDC/IDSA).",
+        "authority_directive_fr": "Intègre les recommandations mondiales de l'OMS/WHO avec les principaux standards internationaux (ESC, NICE, AHA/CDC/IDSA).",
+        "authority_directive_de": "Integriere globale WHO-Leitlinien mit führenden internationalen Standards (ESC, NICE, AHA/CDC/IDSA).",
     },
 }
 
@@ -144,47 +179,145 @@ def build_guideline_policy_prompt_block(
     conflict_mode: str,
     lang: str = "it",
     source_mode: str = "hybrid",
+    *,
+    has_rag: bool = False,
+    has_web: bool = False,
 ) -> str:
-    prof = GUIDELINE_PROFILES.get(profile_key, GUIDELINE_PROFILES["it_eu"])
-    is_it = str(lang or "it").lower().startswith("it")
+    norm_l = normalize_lang(lang)
+    resolved_key = resolve_guideline_profile(profile_key, norm_l)
+    prof = GUIDELINE_PROFILES.get(resolved_key, GUIDELINE_PROFILES["it_eu"])
     mode = str(source_mode or "hybrid").strip().lower()
 
     if mode == "cards_rag":
-        return (
-            "I documenti clinici locali (RAG) forniti nel prompt e la flashcard Anki hanno priorità primaria per "
-            "criteri diagnostici, soglie e terapia; usa il profilo regionale selezionato solo come cornice secondaria "
-            "senza sovrascrivere le dispense locali con memoria non verificata."
-            if is_it
-            else "The local RAG clinical documents provided above and the selected Anki flashcard take primary precedence "
-            "for diagnostic criteria, thresholds, and therapy; use the selected regional profile only as secondary framing "
-            "without overriding the provided local documents from unverified memory."
+        return tr(
+            norm_l,
+            it=(
+                "I documenti clinici locali (RAG) forniti nel prompt e la flashcard Anki hanno priorità primaria per "
+                "criteri diagnostici, soglie e terapia; usa il profilo regionale selezionato solo come cornice secondaria "
+                "senza sovrascrivere le dispense locali con memoria non verificata."
+            ),
+            en=(
+                "The local RAG clinical documents provided above and the selected Anki flashcard take primary precedence "
+                "for diagnostic criteria, thresholds, and therapy; use the selected regional profile only as secondary framing "
+                "without overriding the provided local documents from unverified memory."
+            ),
+            es=(
+                "Los documentos clínicos locales (RAG) proporcionados arriba y la tarjeta Anki seleccionada tienen prioridad primaria "
+                "para criterios diagnósticos, umbrales y tratamiento; usa el perfil regional solo como marco secundario "
+                "sin sobrescribir las fuentes locales con memoria no verificada."
+            ),
+            fr=(
+                "Les documents cliniques locaux (RAG) fournis ci-dessus et la flashcard Anki sélectionnée ont la priorité primaire "
+                "pour les critères diagnostiques, seuils et traitements ; utilise le profil régional uniquement comme cadre secondaire "
+                "sans remplacer les documents locaux par des souvenirs non vérifiés."
+            ),
+            de=(
+                "Die oben bereitgestellten lokalen RAG-Dokumente und die ausgewählte Anki-Karte haben oberste Priorität "
+                "für Diagnosekriterien, Grenzwerte und Therapie; nutze das gewählte regionale Profil nur als sekundären Rahmen, "
+                "ohne die lokalen Dokumente aus ungeprüftem Gedächtnis zu überschreiben."
+            ),
         )
 
     if mode == "cards_only":
-        return (
-            "Ancora rigorosamente la vignetta clinica, le soglie e la risposta corretta alla flashcard Anki selezionata "
-            "senza introdurre aggiornamenti di linee guida non verificati da memoria."
-            if is_it
-            else "Anchor the clinical vignette, thresholds, and correct answer strictly to the selected Anki flashcard "
-            "without asserting unverified guideline updates from memory."
+        return tr(
+            norm_l,
+            it=(
+                "Ancora rigorosamente la vignetta clinica, le soglie e la risposta corretta alla flashcard Anki selezionata "
+                "senza introdurre aggiornamenti di linee guida non verificati da memoria."
+            ),
+            en=(
+                "Anchor the clinical vignette, thresholds, and correct answer strictly to the selected Anki flashcard "
+                "without asserting unverified guideline updates from memory."
+            ),
+            es=(
+                "Ancla estrictamente la viñeta clínica, los umbrales y la respuesta correcta a la tarjeta Anki seleccionada "
+                "sin afirmar actualizaciones de guías no verificadas desde la memoria."
+            ),
+            fr=(
+                "Ancre rigoureusement la vignette clinique, les seuils et la bonne réponse sur la flashcard Anki sélectionnée "
+                "sans affirmer de mises à jour de recommandations non vérifiées de mémoire."
+            ),
+            de=(
+                "Verankere die klinische Fallvignette, Grenzwerte und korrekte Antwort strikt an der ausgewählten Anki-Karte, "
+                "ohne ungeprüfte Leitlinien-Updates aus dem Gedächtnis zu behaupten."
+            ),
         )
 
-    directive = prof["authority_directive_it"] if is_it else prof["authority_directive_en"]
+    directive = str(prof.get(f"authority_directive_{norm_l}") or prof["authority_directive_en"])
 
     if conflict_mode == "active_comparison":
-        conflict_rule = (
-            "In caso di divergenze tra linee guida regionali, fonti web e flashcard, applica lo standard del profilo "
-            "selezionato come risposta corretta ed evidenzia esplicitamente il confronto nel commento finale."
-            if is_it
-            else "When differences exist between regional guidelines, web references, and flashcards, use the selected "
-            "regional profile as the correct answer and explicitly explain the comparison in the debrief."
+        conflict_rule = tr(
+            norm_l,
+            it=(
+                "In caso di divergenze tra linee guida regionali, fonti web, documenti locali e flashcard, applica lo standard "
+                "del profilo selezionato come risposta corretta ed evidenzia esplicitamente il confronto nel commento finale."
+            ),
+            en=(
+                "When differences exist between regional guidelines, web references, local documents, and flashcards, use the selected "
+                "regional profile as the correct answer and explicitly explain the comparison in the debrief."
+            ),
+            es=(
+                "Cuando existan diferencias entre guías regionales, fuentes web, documentos locales y tarjetas, utiliza el perfil "
+                "regional seleccionado como respuesta correcta y explica explícitamente la comparación en el comentario final."
+            ),
+            fr=(
+                "En cas de divergence entre recommandations régionales, sources web, documents locaux et flashcards, applique le standard "
+                "du profil sélectionné comme bonne réponse et explique explicitement la comparaison dans la synthèse."
+            ),
+            de=(
+                "Bei Abweichungen zwischen regionalen Leitlinien, Webquellen, lokalen Dokumenten und Karten wende den gewählten "
+                "regionalen Standard als richtige Antwort an und erläutere den Vergleich ausdrücklich in der Auswertung."
+            ),
         )
     else:
-        conflict_rule = (
-            "Le linee guida ufficiali del profilo selezionato prevalgono su riferimenti più datati o di altre giurisdizioni; "
-            "segnala brevemente eventuali discrepanze clinicamente rilevanti."
-            if is_it
-            else "Official guidelines from the selected regional profile take precedence over older or foreign references; "
-            "briefly note any clinically relevant discrepancy."
+        conflict_rule = tr(
+            norm_l,
+            it=(
+                "Le linee guida ufficiali del profilo selezionato prevalgono su riferimenti più datati o di altre giurisdizioni; "
+                "segnala brevemente eventuali discrepanze clinicamente rilevanti."
+            ),
+            en=(
+                "Official guidelines from the selected regional profile take precedence over older or foreign references; "
+                "briefly note any clinically relevant discrepancy."
+            ),
+            es=(
+                "Las guías oficiales del perfil regional seleccionado prevalecen sobre referencias más antiguas o de otras jurisdicciones; "
+                "señala brevemente cualquier discrepancia clínicamente relevante."
+            ),
+            fr=(
+                "Les recommandations officielles du profil régional sélectionné prévalent sur les références plus anciennes ou étrangères ; "
+                "signale brièvement toute divergence cliniquement pertinente."
+            ),
+            de=(
+                "Offizielle Leitlinien des gewählten regionalen Profils haben Vorrang vor älteren oder ausländischen Quellen; "
+                "weise kurz auf klinisch relevante Abweichungen hin."
+            ),
         )
-    return f"{directive}\n{conflict_rule}"
+
+    hierarchy_rule = ""
+    if has_web and has_rag:
+        hierarchy_rule = "\n" + tr(
+            norm_l,
+            it=(
+                "Gerarchia fonti ibride (Web + RAG locale): in caso di conflitto tra ricerca Web verificata (linee guida ufficiali "
+                "aggiornate) e dispense locali (RAG), dai precedenza alle linee guida ufficiali verificate del profilo selezionato "
+                "segnalando in modo esplicito la differenza rispetto al documento locale."
+            ),
+            en=(
+                "Hybrid source hierarchy (Web + Local RAG): when verified Web Search official guidelines conflict with local RAG "
+                "notes, prioritize the verified official guidelines for the selected regional profile and explicitly note how the local document differs."
+            ),
+            es=(
+                "Jerarquía de fuentes híbridas (Web + RAG local): ante conflicto entre guías oficiales verificadas por Web Search y apuntes locales (RAG), "
+                "prioriza las guías oficiales verificadas del perfil seleccionado indicando explícitamente la diferencia con el documento local."
+            ),
+            fr=(
+                "Hiérarchie des sources hybrides (Web + RAG local) : en cas de conflit entre recommandations officielles vérifiées par recherche Web "
+                "et documents locaux (RAG), privilégie les recommandations officielles vérifiées du profil choisi en précisant l'écart avec le document local."
+            ),
+            de=(
+                "Hybride Quellenhierarchie (Web + lokales RAG): Bei Konflikten zwischen per Websuche verifizierten offiziellen Leitlinien und lokalen "
+                "RAG-Unterlagen haben die verifizierten offiziellen Leitlinien des gewählten Profils Vorrang; benenne den Unterschied zum lokalen Dokument ausdrücklich."
+            ),
+        )
+    return f"{directive}\n{conflict_rule}{hierarchy_rule}"

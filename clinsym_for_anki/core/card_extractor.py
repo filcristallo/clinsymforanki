@@ -356,7 +356,8 @@ def extract_cards_from_anki_collection(
             front, back, extra, clozes, full_text = _extract_fields_structured(
                 field_names, field_values, card_ord=int(getattr(card, "ord", 0))
             )
-            if not full_text or len(full_text.strip()) < 6:
+            raw_content_len = len(f"{front} {back} {extra} {' '.join(clozes)}".strip())
+            if not full_text or raw_content_len < 6:
                 continue
 
             tags = [str(t) for t in (getattr(note, "tags", None) or [])]
@@ -421,24 +422,52 @@ _GENERIC_ANKI_TAGS = {
 }
 
 
-def _specific_tag_keys(tags: list[str]) -> set[str]:
+_META_TAG_PREFIXES = (
+    "clinsym::", "#ak_", "anki", "flag", "leech", "marked", "suspended", "buried",
+)
+
+
+def _deck_leaf_keys(deck_name: str) -> set[str]:
+    raw = str(deck_name or "").strip().lower()
+    if not raw:
+        return set()
+    parts = [p.strip() for p in raw.split("::") if p.strip()]
+    out = {raw}
+    if parts:
+        out.add(parts[-1])
+    return out
+
+
+def _is_deck_name_topic_hint(card: ExtractedCard) -> bool:
+    th = str(card.topic_hint or "").strip().lower()
+    if not th or th in ("medicina clinica", "clinical medicine", "default", "predefinito"):
+        return True
+    return th in _deck_leaf_keys(card.deck_name)
+
+
+def _specific_tag_keys(tags: list[str], deck_name: str = "") -> set[str]:
+    deck_keys = _deck_leaf_keys(deck_name)
     out: set[str] = set()
     for raw in tags or []:
         t = str(raw or "").strip().lower()
-        if len(t) < 2 or t in _GENERIC_ANKI_TAGS:
+        if len(t) < 2 or t in _GENERIC_ANKI_TAGS or t.startswith(_META_TAG_PREFIXES):
+            continue
+        if "::" not in t and t in deck_keys:
             continue
         out.add(t)
         leaf = t.split("::")[-1].strip()
-        if len(leaf) >= 3 and leaf not in _GENERIC_ANKI_TAGS:
+        if len(leaf) >= 3 and leaf not in _GENERIC_ANKI_TAGS and leaf not in deck_keys:
             out.add(leaf)
     return out
 
 
 def _cards_share_specific_topic(a: ExtractedCard, b: ExtractedCard) -> bool:
-    a_tags = _specific_tag_keys(a.tags)
-    b_tags = _specific_tag_keys(b.tags)
+    a_tags = _specific_tag_keys(a.tags, a.deck_name)
+    b_tags = _specific_tag_keys(b.tags, b.deck_name)
     if a_tags and b_tags and (a_tags & b_tags):
         return True
+    if _is_deck_name_topic_hint(a) or _is_deck_name_topic_hint(b):
+        return False
     th_a = str(a.topic_hint or "").strip().lower()
     th_b = str(b.topic_hint or "").strip().lower()
     if len(th_a) >= 4 and th_a == th_b:

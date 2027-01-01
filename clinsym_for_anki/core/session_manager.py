@@ -297,6 +297,9 @@ class QBankSession:
 
         eff_lang = normalize_lang(lang or self.ui_language)
         new_idx = len(self.slots)
+        slot_params = dict(self.quiz_params)
+        if cycled:
+            slot_params["cycled"] = True
         slot = SessionQuestionSlot(
             index=new_idx,
             status="pending",
@@ -309,7 +312,7 @@ class QBankSession:
                 de="Klinische Frage wird vorbereitet...",
             ),
             seed_cards=[c.to_dict() for c in chosen],
-            used_params=dict(self.quiz_params),
+            used_params=slot_params,
         )
         self.slots.append(slot)
         self.current_index = new_idx

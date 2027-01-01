@@ -134,17 +134,144 @@ def _sanitize_spoiler_caption(text: str, diagnosis: str = "", lang: str = "it") 
     if not text:
         return ""
     out = " ".join(str(text).split()).strip()
-    if diagnosis and len(diagnosis.strip()) >= 3:
-        repl_finding = tr(lang, it="reperto clinico", en="clinical finding", es="hallazgo clínico", fr="signe clinique", de="klinischer Befund")
-        repl_cond = tr(lang, it="quadro clinico", en="clinical condition", es="cuadro clínico", fr="tableau clinique", de="Krankheitsbild")
-        d_clean = diagnosis.strip()
+    if not diagnosis:
+        return out
+    repl_finding = tr(lang, it="reperto clinico", en="clinical finding", es="hallazgo clínico", fr="signe clinique", de="klinischer Befund")
+    repl_cond = tr(lang, it="quadro clinico", en="clinical condition", es="cuadro clínico", fr="tableau clinique", de="Krankheitsbild")
+    parts = [p.strip() for p in str(diagnosis).split("||") if p and len(p.strip()) >= 3]
+    ci_terms: list[str] = []
+    cs_acronyms: list[str] = []
+    seen_ci: set[str] = set()
+    seen_cs: set[str] = set()
+    for d_clean in parts:
         base_d = d_clean.split("(")[0].strip()
-        for tok in (d_clean, base_d):
-            if len(tok) >= 4:
-                out = re.sub(rf"\b{re.escape(tok)}\b", repl_finding, out, flags=re.IGNORECASE)
-        for acr in re.findall(r"\(([A-Za-z0-9\-/]{3,12})\)", d_clean):
-            out = re.sub(rf"\b{re.escape(acr)}\b", repl_cond, out, flags=re.IGNORECASE)
-    return out
+        core_no_dose = re.split(
+            r"\s+(?:\d+(?:[.,]\d+)?\s*(?:mg|mcg|µg|ug|g|ml|u|ui|iu|meq|mmol|%)|(?:ev|iv|im|sc|os|po)\b)",
+            base_d,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip(" ,;:-")
+        for tok in (d_clean, base_d, core_no_dose):
+            if len(tok) >= 4 and tok.lower() not in seen_ci:
+                seen_ci.add(tok.lower())
+                ci_terms.append(tok)
+        for p_raw in re.findall(r"\(([^()]{2,48})\)", d_clean):
+            p = p_raw.strip()
+            if not p:
+                continue
+            if re.fullmatch(r"[A-Z][A-Z0-9\-/]{1,11}", p):
+                if len(p) == 2:
+                    if p not in seen_cs:
+                        seen_cs.add(p)
+                        cs_acronyms.append(p)
+                elif p.lower() not in seen_ci:
+                    seen_ci.add(p.lower())
+                    ci_terms.append(p)
+            elif len(p) >= 5 and p.lower() not in seen_ci:
+                seen_ci.add(p.lower())
+                ci_terms.append(p)
+    for tok in sorted(ci_terms, key=len, reverse=True):
+        out = re.sub(
+            rf"(?<![A-Za-zÀ-ÖØ-öø-ÿ0-9]){re.escape(tok)}(?![A-Za-zÀ-ÖØ-öø-ÿ0-9])",
+            repl_finding,
+            out,
+            flags=re.IGNORECASE,
+        )
+    for acr in cs_acronyms:
+        out = re.sub(
+            rf"(?<![A-Za-zÀ-ÖØ-öø-ÿ0-9]){re.escape(acr)}(?![A-Za-zÀ-ÖØ-öø-ÿ0-9])",
+            repl_cond,
+            out,
+        )
+    out = re.sub(
+        rf"{re.escape(repl_finding)}\s*\(\s*{re.escape(repl_finding)}\s*\)",
+        repl_finding,
+        out,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
+
+
+_GENERIC_MEDIA_PATHOLOGY_TOKENS: set[str] = {
+    "pulmonary", "cardiac", "hepatic", "renal", "cerebral", "vascular", "arterial",
+    "venous", "thoracic", "abdominal", "hematoma", "haematoma", "hemorrhage", "haemorrhage",
+    "edema", "oedema", "effusion", "infarction", "infarct", "ischemia", "ischaemia",
+    "ischemic", "ischaemic", "syndrome", "disease", "lesion", "lesions", "erythema",
+    "rash", "ulcer", "mass", "tumor", "tumour", "fracture", "stenosis", "insufficiency",
+    "failure", "hypertrophy", "dilation", "dilatation", "inflammation", "infection",
+    "pleural", "pericardial", "ventricular", "myocardial", "coronary", "aortic",
+}
+
+_SYNONYM_STEM_GROUPS: dict[str, list[str]] = {
+    "edema": ["edema", "oedema"],
+    "oedema": ["edema", "oedema"],
+    "hematoma": ["hemato", "haemat", "hemorr", "haemor"],
+    "haematoma": ["hemato", "haemat", "hemorr", "haemor"],
+    "hemorrhage": ["hemorr", "haemor", "hemato", "haemat"],
+    "haemorrhage": ["hemorr", "haemor", "hemato", "haemat"],
+    "embolism": ["emboli", "thromb"],
+    "embolus": ["emboli", "thromb"],
+    "atrial": ["atrial", "afib"],
+    "fibrillation": ["fibril", "afib"],
+    "ischemia": ["ischemi", "ischaem"],
+    "ischaemia": ["ischemi", "ischaem"],
+    "ischemic": ["ischemi", "ischaem"],
+    "infarction": ["infarc", "stemi"],
+    "infarct": ["infarc", "stemi"],
+}
+
+
+def _expand_media_stem(tok: str) -> list[str]:
+    low = str(tok or "").strip().lower()
+    if not low:
+        return []
+    if low in _SYNONYM_STEM_GROUPS:
+        return list(_SYNONYM_STEM_GROUPS[low])
+    return [low[:6]]
+
+
+def _build_required_concept_groups(tokens: list[str]) -> list[list[str]]:
+    """Build AND-groups of required stems so generic tokens alone cannot pass mismatched pathologies."""
+    clean_tokens: list[str] = []
+    seen: set[str] = set()
+    for t in tokens:
+        tl = str(t or "").strip().lower()
+        if tl and tl not in seen:
+            seen.add(tl)
+            clean_tokens.append(tl)
+    if not clean_tokens:
+        return []
+    specific = [t for t in clean_tokens if t not in _GENERIC_MEDIA_PATHOLOGY_TOKENS]
+    generic = [t for t in clean_tokens if t in _GENERIC_MEDIA_PATHOLOGY_TOKENS]
+    if len(specific) >= 2:
+        return [_expand_media_stem(specific[0]), _expand_media_stem(specific[1])]
+    if len(specific) == 1:
+        return [_expand_media_stem(specific[0])]
+    return [_expand_media_stem(t) for t in generic[:2]]
+
+
+def _extract_expected_side_and_territory(query_en: str, report_text: str = "") -> tuple[str, str]:
+    """Extract explicit laterality ('right' | 'left' | '') and ECG territory ('inferior' | 'anterior' | 'lateral' | '')."""
+    blob = f"{query_en or ''} {report_text or ''}".lower()
+    side = ""
+    if not re.search(r"\b(?:bilateral\w*|beidseit\w*|amb[ie])\b", blob):
+        has_r = bool(re.search(r"\b(?:right|destr[oaie]?|derech[oa]|droit[e]?|rechts)\b", blob))
+        has_l = bool(re.search(r"\b(?:left|sinistr[oaie]?|izquierd[oa]|gauche|links)\b", blob))
+        if has_r and not has_l:
+            side = "right"
+        elif has_l and not has_r:
+            side = "left"
+    territory = ""
+    has_inf = bool(re.search(r"\b(?:inferior[ei]?)\b", blob))
+    has_ant = bool(re.search(r"\b(?:anterior[ei]?|anteroseptal\w*)\b", blob))
+    has_lat = bool(re.search(r"\b(?:lateral[ei]?)\b", blob))
+    if has_inf and not has_ant and not has_lat:
+        territory = "inferior"
+    elif has_ant and not has_inf:
+        territory = "anterior"
+    elif has_lat and not has_inf and not has_ant:
+        territory = "lateral"
+    return side, territory
 
 
 def _has_positive_term(text: str, pattern: str) -> bool:
@@ -170,19 +297,19 @@ _PHYSICAL_SIGN_RULES: tuple[tuple[str, str, str, str, tuple[tuple[str, ...], ...
     (r"\bgangren\w*\b|\bpiede\s+diabetico\b|\bdiabetic\s+foot\s+ulcer\b", "clinical_photo", "foot gangrene", "Gangrene", (("gangrene", "necrosis", "diabetic"),), "Lesione ischemico-necrotica acrale", "Acral ischemic-necrotic lesion"),
     (r"\bherpes\s+zoster\b|\bvescicol\w*\s+(?:a\s+grappol|metameric|dermatomeric)", "clinical_photo", "herpes zoster", "Shingles", (("zoster", "herpes", "shingles"),), "Eruzione vescicolosa su base eritematosa", "Clustered vesicular eruption"),
     (r"\brash\s+malare\b|\beritema\s+(?:a\s+farfalla|malare)\b|\bmalar\s+rash\b", "clinical_photo", "malar rash", "Malar rash", (("malar", "butterfly", "lupus"),), "Eritema facciale malare", "Facial malar erythema"),
-    (r"\bporpora\s+palpabil\w*\b|\bpalpable\s+purpura\b|\bpetecchi\w*\b|\bporpora\b", "clinical_photo", "palpable purpura", "Purpura", (("purpura", "petechia"),), "Lesioni purpuriche cutanee", "Cutaneous purpuric lesions"),
+    (r"\bporpora\s+palpabil\w*\b|\bpalpable\s+purpura\b|\bporpora\s+(?:cutanea|vasculitica|agli\s+arti)\b", "clinical_photo", "palpable purpura", "Purpura", (("purpura", "petechia"),), "Lesioni purpuriche cutanee", "Cutaneous purpuric lesions"),
     (r"\bpsorias\w*\b|\bplacch\w*\s+eritemato[\s\-]?desquamat\w*\b", "clinical_photo", "psoriasis plaque", "Psoriasis", (("psoriasis",),), "Placche eritemato-desquamative", "Erythematous scaly plaques"),
     (r"\borticari\w*\b|\bpomf\w*\b|\burticaria\b", "clinical_photo", "urticaria hives", "Hives", (("urticaria", "wheal", "hive"),), "Eruzione pomfoide cutanea", "Cutaneous wheal eruption"),
     (r"\bippocratismo\s+digitale\b|\bdigital\s+clubbing\b|\bnail\s+clubbing\b", "clinical_photo", "nail clubbing", "Nail clubbing", (("clubbing",),), "Reperto digitale alle estremità", "Digital clubbing finding"),
     (r"\bsclere(?:\s+\w+){0,2}\s+itteric\w*\b|\bscleral\s+icterus\b|\bitter[oi]\b", "clinical_photo", "jaundice eye", "Jaundice", (("icterus", "jaundice", "sclera"),), "Colorazione sclerale oculare", "Ocular scleral discoloration"),
     (r"\bkayser[\s\-]?fleischer\b", "clinical_photo", "Kayser-Fleischer ring", "Kayser-Fleischer ring", (("kayser", "fleischer"),), "Anello corneale periferico", "Peripheral corneal ring"),
-    (r"\besoftalm\w*\b|\bexophthalmos\b|\bproptos\w*\b", "clinical_photo", "Graves ophthalmopathy", "Graves' ophthalmopathy", (("exophthalmos", "proptosis", "ophthalmopathy", "graves"),), "Reperto orbitario oculare", "Orbital ocular finding"),
+    (r"\besoftalm\w*\s+bilateral\w*\b|\bbilateral\s+(?:exophthalmos|proptosis)\b|\boftalmopatia\s+(?:di\s+graves|basedowiana|tiroidea)\b|\bgraves['’]?\s+ophthalmopathy\b", "clinical_photo", "Graves ophthalmopathy", "Graves' ophthalmopathy", (("exophthalmos", "proptosis", "ophthalmopathy", "graves"),), "Reperto orbitario oculare", "Orbital ocular finding"),
     (r"\bxantelasm\w*\b|\bxanthelasma\b", "clinical_photo", "xanthelasma", "Xanthelasma", (("xanthelasma", "xanthoma"),), "Depositi lipidici palpebrali", "Palpebral lipid deposits"),
     (r"\bedem\w*\s+(?:con\s+)?fovea\b|\bpitting\s+edema\b", "clinical_photo", "pitting edema", "Pitting edema", (("pitting", "edema", "oedema"),), "Edema improntabile declive", "Lower-extremity pitting edema"),
     (r"\blingua\s+a\s+fragola\b|\bstrawberry\s+tongue\b", "clinical_photo", "strawberry tongue", "Strawberry tongue", (("strawberry",), ("tongue",)), "Reperto linguale del cavo orale", "Oral cavity tongue finding"),
     (r"\bgozz\w*\b|\bgoiter\b", "clinical_photo", "goiter neck", "Goitre", (("goiter", "goitre", "thyroid"),), "Tumefazione cervicale anteriore", "Anterior neck swelling"),
     (r"\bacanthosis\s+nigricans\b|\bacantosi\s+nigricans\b", "clinical_photo", "acanthosis nigricans", "Acanthosis nigricans", (("acanthosis", "nigricans"),), "Iperpigmentazione delle pieghe cutanee", "Flexural hyperpigmentation"),
-    (r"\bvescicol(?:a|e|os\w*|obollos\w*)\b|\bpemfig\w*\b|\bbullous\b", "clinical_photo", "bullous pemphigoid", "Bullous pemphigoid", (("bullous", "vesic", "blister", "pemphig"),), "Lesioni cutanee vescicolo-bollose", "Vesiculobullous lesions"),
+    (r"\bpemfig\w*\b|\bpemphig\w*\b|\bbolle\s+tese\b|\btense\s+bullae\b|\bvescicolobollos\w*\b|\bbullous\s+pemphigoid\b", "clinical_photo", "bullous pemphigoid", "Bullous pemphigoid", (("bullous", "pemphig", "blister"),), "Lesioni cutanee vescicolo-bollose", "Vesiculobullous lesions"),
 )
 
 _ECG_QUERIES: dict[str, tuple[str, str, tuple[tuple[str, ...], ...]]] = {
@@ -288,6 +415,91 @@ _VIEW_LABELS_EN: dict[str, str] = {
     "view_2": "View 2",
 }
 
+_VIEW_LABELS_ES: dict[str, str] = {
+    "frontal": "Proyección frontal (PA/AP)",
+    "lateral": "Proyección lateral",
+    "decubitus": "Proyección en decúbito / oblicua",
+    "axial": "Corte axial",
+    "coronal": "Corte coronal",
+    "sagittal": "Corte sagital",
+    "dwi": "Secuencia DWI",
+    "flair": "Secuencia FLAIR",
+    "t1": "Ponderada en T1",
+    "t2": "Ponderada en T2",
+    "longitudinal": "Corte longitudinal",
+    "transverse": "Corte transversal",
+    "doppler": "Doppler color",
+    "view_1": "Vista 1",
+    "view_2": "Vista 2",
+}
+
+_VIEW_LABELS_FR: dict[str, str] = {
+    "frontal": "Incidence de face (PA/AP)",
+    "lateral": "Incidence de profil",
+    "decubitus": "Incidence en décubitus / oblique",
+    "axial": "Coupe axiale",
+    "coronal": "Coupe coronale",
+    "sagittal": "Coupe sagittale",
+    "dwi": "Séquence DWI",
+    "flair": "Séquence FLAIR",
+    "t1": "Séquence T1",
+    "t2": "Séquence T2",
+    "longitudinal": "Coupe longitudinale",
+    "transverse": "Coupe transversale",
+    "doppler": "Doppler couleur",
+    "view_1": "Vue 1",
+    "view_2": "Vue 2",
+}
+
+_VIEW_LABELS_DE: dict[str, str] = {
+    "frontal": "Frontale Aufnahme (PA/AP)",
+    "lateral": "Seitliche Aufnahme",
+    "decubitus": "Dekubitus- / Schrägaufnahme",
+    "axial": "Axiale Schicht",
+    "coronal": "Koronare Schicht",
+    "sagittal": "Sagittale Schicht",
+    "dwi": "DWI-Sequenz",
+    "flair": "FLAIR-Sequenz",
+    "t1": "T1-gewichtet",
+    "t2": "T2-gewichtet",
+    "longitudinal": "Längsschnitt",
+    "transverse": "Querschnitt",
+    "doppler": "Farbdoppler",
+    "view_1": "Ansicht 1",
+    "view_2": "Ansicht 2",
+}
+
+_VIEW_LABELS_BY_LANG: dict[str, dict[str, str]] = {
+    "it": _VIEW_LABELS_IT,
+    "en": _VIEW_LABELS_EN,
+    "es": _VIEW_LABELS_ES,
+    "fr": _VIEW_LABELS_FR,
+    "de": _VIEW_LABELS_DE,
+}
+
+_PHYSICAL_SIGN_CAPTIONS_I18N: dict[str, dict[str, str]] = {
+    "erythema nodosum": {"es": "Hallazgo cutáneo en extremidades inferiores", "fr": "Signe cutané des membres inférieurs", "de": "Hautbefund an den unteren Extremitäten"},
+    "erythema migrans": {"es": "Lesión cutánea eritematosa anular", "fr": "Lésion cutanée érythémateuse annulaire", "de": "Ringförmige erythematöse Hautläsion"},
+    "erythema multiforme": {"es": "Lesiones cutáneas en diana", "fr": "Lésions cutanées en cocarde", "de": "Kokardenförmige Hautläsionen"},
+    "erysipelas": {"es": "Placa eritematosa delimitada", "fr": "Plaque érythémateuse bien limitée", "de": "Scharf begrenzte erythematöse Plaque"},
+    "foot gangrene": {"es": "Lesión isquémico-necrótica acral", "fr": "Lésion ischémique-nécrotique acrale", "de": "Akrale ischämisch-nekrotische Läsion"},
+    "herpes zoster": {"es": "Erupción vesicular agrupada", "fr": "Éruption vésiculeuse en bouquet", "de": "Gruppierter vesikulärer Ausschlag"},
+    "malar rash": {"es": "Eritema facial malar", "fr": "Érythème facial malaire", "de": "Faziales Malarerythem"},
+    "palpable purpura": {"es": "Lesiones purpúricas cutáneas", "fr": "Lésions purpuriques cutanées", "de": "Kutane Purpuraläsionen"},
+    "psoriasis plaque": {"es": "Placas eritemato-descamativas", "fr": "Plaques érythémato-squameuses", "de": "Erythematosquamöse Plaques"},
+    "urticaria hives": {"es": "Erupción habonosa cutánea", "fr": "Éruption urticarienne cutanée", "de": "Urtikarieller Quaddelausschlag"},
+    "nail clubbing": {"es": "Hallazgo digital en extremidades", "fr": "Signe digital des extrémités", "de": "Digitaler Befund der Extremitäten"},
+    "jaundice eye": {"es": "Coloración escleral ocular", "fr": "Coloration sclérale oculaire", "de": "Okuläre Skleralverfärbung"},
+    "Kayser-Fleischer ring": {"es": "Anillo corneal periférico", "fr": "Anneau cornéen périphérique", "de": "Peripherer Hornhautring"},
+    "Graves ophthalmopathy": {"es": "Hallazgo orbitario ocular", "fr": "Signe orbitaire oculaire", "de": "Orbitaler Augenbefund"},
+    "xanthelasma": {"es": "Depósitos lipídicos palpebrales", "fr": "Dépôts lipidiques palpébraux", "de": "Lid-Lipidablagerungen"},
+    "pitting edema": {"es": "Edema con fóvea en miembros inferiores", "fr": "Œdème déclive prenant le godet", "de": "Eindrückbares Unterschenkelödem"},
+    "strawberry tongue": {"es": "Hallazgo lingual en cavidad oral", "fr": "Signe lingual de la cavité buccale", "de": "Zungenbefund der Mundhöhle"},
+    "goiter neck": {"es": "Aumento de volumen cervical anterior", "fr": "Tuméfaction cervicale antérieure", "de": "Anteriore Halsschwellung"},
+    "acanthosis nigricans": {"es": "Hiperpigmentación en pliegues cutáneos", "fr": "Hyperpigmentation des plis cutanés", "de": "Hyperpigmentierung der Hautfalten"},
+    "bullous pemphigoid": {"es": "Lesiones cutáneas vesiculoampollosas", "fr": "Lésions cutanées vésiculo-bulleuses", "de": "Vesikulobullöse Hautläsionen"},
+}
+
 
 def _detect_view_tag(text: str, modality: str) -> str:
     low = str(text or "").lower()
@@ -382,7 +594,8 @@ def _report_requests_multi_view(report: dict[str, Any], modality: str) -> tuple[
 def _format_view_label(view_tag: str, lang: str = "it") -> str:
     if not view_tag:
         return ""
-    tbl = _VIEW_LABELS_IT if str(lang).lower().startswith("it") else _VIEW_LABELS_EN
+    norm_l = str(lang or "en").strip().lower()[:2]
+    tbl = _VIEW_LABELS_BY_LANG.get(norm_l, _VIEW_LABELS_EN)
     return tbl.get(view_tag, "")
 
 
@@ -522,8 +735,15 @@ def _deterministic_imaging_plan(report: dict[str, Any], modality: str, lang: str
 def _deterministic_eo_plan(text: str, lang: str = "it") -> dict[str, Any] | None:
     if not text or len(text.strip()) < 8:
         return None
+    norm_l = str(lang or "en").strip().lower()[:2]
     for rx_pat, mod, q_en, wiki_hint, req, lbl_it, lbl_en in _PHYSICAL_SIGN_RULES:
         if _has_positive_term(text, rx_pat):
+            if norm_l == "it":
+                neutral_cap = lbl_it
+            elif norm_l in ("es", "fr", "de"):
+                neutral_cap = _PHYSICAL_SIGN_CAPTIONS_I18N.get(q_en, {}).get(norm_l, lbl_en)
+            else:
+                neutral_cap = lbl_en
             return {
                 "should_show_image": True,
                 "modality": mod,
@@ -531,7 +751,7 @@ def _deterministic_eo_plan(text: str, lang: str = "it") -> dict[str, Any] | None
                 "wiki_hint": wiki_hint,
                 "required_concepts": [list(g) for g in req],
                 "forbidden_terms": ["diagram", "schematic", "cartoon", "histology", "biopsy", "micrograph", "x-ray", "ct scan", "mri"],
-                "clinical_subject_neutral": lbl_it if lang == "it" else lbl_en,
+                "clinical_subject_neutral": neutral_cap,
             }
     return None
 
@@ -1063,7 +1283,15 @@ class OpenAccessMediaProvider:
         return results
 
     @staticmethod
-    def score_candidate(cand: dict[str, Any], req_concepts: list[list[str]], forb: list[str], modality: str) -> float:
+    def score_candidate(
+        cand: dict[str, Any],
+        req_concepts: list[list[str]],
+        forb: list[str],
+        modality: str,
+        *,
+        expected_side: str = "",
+        expected_territory: str = "",
+    ) -> float:
         blob = str(cand.get("meta_blob") or "").lower()
         title_low = str(cand.get("title") or "").lower()
         head = f"{title_low} {str(cand.get('description') or '').lower()[:180]}"
@@ -1081,6 +1309,31 @@ class OpenAccessMediaProvider:
             return -1.0
         if modality == "mri" and not any(k in blob for k in ("mri", "magnetic resonance", "flair", "dwi")):
             return -1.0
+        if modality == "ultrasound" and not (
+            any(k in blob for k in ("ultrasound", "sonograph", "echocardiog", "doppler", "ecograf"))
+            or re.search(r"\b(?:us|echo|pocus|tte|tee)\b", blob)
+        ):
+            return -1.0
+        if modality == "microscopy" and not any(
+            k in blob
+            for k in (
+                "microscop", "histolog", "smear", "stain", "biops", "cytolog",
+                "hematoxylin", "h&e", "giemsa", "gram", "sediment", "blood film",
+                "peripheral blood", "patholog",
+            )
+        ):
+            return -1.0
+
+        # Reject explicit contralateral or contradictory ECG territory images
+        if expected_side == "right" and re.search(r"\bleft\b", head) and not re.search(r"\b(?:right|bilateral)\b", head):
+            return -1.0
+        if expected_side == "left" and re.search(r"\bright\b", head) and not re.search(r"\b(?:left|bilateral)\b", head):
+            return -1.0
+        if modality == "ecg" and expected_territory:
+            if expected_territory == "inferior" and re.search(r"\banterior\b", head) and not re.search(r"\binferior\b", head):
+                return -1.0
+            if expected_territory == "anterior" and re.search(r"\binferior\b", head) and not re.search(r"\banterior\b", head):
+                return -1.0
 
         bonus = 0.0
 
@@ -1163,6 +1416,10 @@ class OpenAccessMediaProvider:
         stop_event: Any = None,
         deadline: float | None = None,
         prefetched_bytes: dict[str, bytes] | None = None,
+        report_context: str = "",
+        secret_diagnosis: str = "",
+        expected_side: str = "",
+        expected_territory: str = "",
     ) -> tuple[bool, list[tuple[float, dict[str, Any], str]], set[str]]:
         """
         Multimodal Vision Reranking via Gemini Flash-Lite on up to 4 stratified thumbnails:
@@ -1279,17 +1536,28 @@ class OpenAccessMediaProvider:
             "You are a strict board-exam medical imaging curator evaluating candidate thumbnails for a clinical MCQ. "
             "Inspect EACH candidate image visually:\n"
             "1. REJECT (do not include, or set has_spoiler_or_arrows=true / matches_pathology=false) any image containing "
-            "arrows, circled findings, text diagnosis labels/spoilers, cartoon diagrams/schematics, blurry/unusable crops, "
+            "arrows, circled findings, text diagnosis labels/spoilers (especially any label naming the answer/diagnosis), "
+            "cartoon diagrams/schematics, blurry/unusable crops, contradictory laterality/anatomical territory, "
             "or an unrelated pathology/modality.\n"
             "2. Pick at most 1 clean diagnostic image, OR 2 clean images ONLY if they clearly show genuinely complementary "
             "projections/views of the SAME condition (e.g., frontal PA/AP + lateral X-ray, axial + coronal CT, FLAIR + DWI MRI). "
             "Never pick two redundant identical views.\n"
             "3. Set view_tag to one of: frontal, lateral, decubitus, axial, coronal, sagittal, flair, dwi, t1, t2, longitudinal, transverse, doppler, or empty string."
         )
+        ctx_extra: list[str] = []
+        if report_context and str(report_context).strip():
+            ctx_extra.append(f"Clinical report context: {' '.join(str(report_context).split())[:260]}")
+        if expected_side:
+            ctx_extra.append(f"Expected laterality: {expected_side} (REJECT contradictory contralateral images)")
+        if expected_territory:
+            ctx_extra.append(f"Expected anatomical/ECG territory: {expected_territory} (REJECT contradictory territory)")
+        if secret_diagnosis and str(secret_diagnosis).strip():
+            ctx_extra.append(f"Forbidden spoiler label(s) to reject if printed on image: {str(secret_diagnosis)[:160]}")
+        ctx_block = ("\n" + "\n".join(ctx_extra)) if ctx_extra else ""
         usr_p = (
             f"Target exam: {exam_title} (modality: {modality})\n"
             f"Target pathology/finding: {pathology_hint or exam_title}\n"
-            f"Desired views (max {max_pick}): {views_hint}\n"
+            f"Desired views (max {max_pick}): {views_hint}{ctx_block}\n"
             "Candidates:\n" + "\n".join(cand_meta_lines)
         )
         try:
@@ -1382,17 +1650,29 @@ class OpenAccessMediaProvider:
         deadline: float | None = None,
         prefetched_bytes: dict[str, bytes] | None = None,
         vision_used_out: list[bool] | None = None,
+        report_context: str = "",
+        secret_diagnosis: str = "",
+        expected_side: str = "",
+        expected_territory: str = "",
     ) -> tuple[list[tuple[float, dict[str, Any], str]], set[str]]:
         """
         Select 1 primary image OR 2 complementary projections/views of the same exam:
         1. Prefer Gemini Flash-Lite Multimodal Vision Reranking on up to 4 stratified thumbnails.
-        2. Fallback deterministically to PMC same-case pairing or complementary view tags.
+        2. When Vision was requested (live LLM client with Gemini key) and failed/timed out, fail closed
+           (return empty + mark transient error) so unverified spoiler/arrow images are NEVER emitted or cached for 30 days.
+        3. When Vision is not configured (`llm_client is None`), fall back deterministically to PMC same-case pairing or complementary view tags.
         Returns `(chosen, vision_rejected_urls)`.
         """
         if not scored:
             return [], set()
 
-        if llm_client is not None and llm_model:
+        vision_requested = bool(
+            llm_client is not None
+            and llm_model
+            and hasattr(llm_client, "chat_vision_json")
+            and getattr(llm_client, "has_gemini_key", False)
+        )
+        if vision_requested:
             vision_used, vision_picked, vision_rejected = self._vision_rerank_candidates(
                 llm_client=llm_client,
                 llm_model=llm_model,
@@ -1406,11 +1686,18 @@ class OpenAccessMediaProvider:
                 stop_event=stop_event,
                 deadline=deadline,
                 prefetched_bytes=prefetched_bytes,
+                report_context=report_context,
+                secret_diagnosis=secret_diagnosis,
+                expected_side=expected_side,
+                expected_territory=expected_territory,
             )
             if vision_used:
                 if vision_used_out is not None:
                     vision_used_out.append(True)
                 return vision_picked, vision_rejected
+            # Fail closed: do not emit or cache unverified metadata-only fallback images when Vision verification failed/timed out
+            self._mark_transient_error()
+            return [], set()
 
         if modality not in ("xray", "ct", "mri", "ultrasound") or len(scored) == 1:
             sc0, c0 = scored[0]
@@ -1468,6 +1755,7 @@ class OpenAccessMediaProvider:
         llm_client: Any = None,
         llm_model: str = "",
         exam_title: str = "",
+        report_context: str = "",
         stop_event: Any = None,
         deadline: float | None = None,
     ) -> list[dict[str, Any]]:
@@ -1489,6 +1777,10 @@ class OpenAccessMediaProvider:
         wiki_hint = str(plan.get("wiki_hint") or "").strip()
         req = list(plan.get("required_concepts") or [])
         forb = list(plan.get("forbidden_terms") or [])
+        expected_side = str(plan.get("expected_side") or "").strip().lower()
+        expected_territory = str(plan.get("expected_territory") or "").strip().lower()
+        if not expected_side and not expected_territory:
+            expected_side, expected_territory = _extract_expected_side_and_territory(q_main, report_context)
         base_neutral = _sanitize_spoiler_caption(str(plan.get("clinical_subject_neutral") or "Immagine clinica"), secret_diagnosis, lang=lang)
 
         def _rem(base: float) -> float:
@@ -1496,12 +1788,22 @@ class OpenAccessMediaProvider:
                 return base
             return max(1.0, min(base, deadline - time.monotonic()))
 
+        def _score_c(cand_obj: dict[str, Any]) -> float:
+            return self.score_candidate(
+                cand_obj,
+                req,
+                forb,
+                modality,
+                expected_side=expected_side,
+                expected_territory=expected_territory,
+            )
+
         cands: list[dict[str, Any]] = []
         if wiki_hint and not _timed_out():
             cands.extend(self._search_wikipedia_images(wiki_hint, modality=modality, timeout=_rem(5.0), stop_event=stop_event))
-        if not _timed_out() and (not any(self.score_candidate(c, req, forb, modality) > 0 for c in cands) or wants_multi):
+        if not _timed_out() and (not any(_score_c(c) > 0 for c in cands) or wants_multi):
             cands.extend(self._search_commons(q_main, limit=8, timeout=_rem(5.0), stop_event=stop_event))
-        if not _timed_out() and (not any(self.score_candidate(c, req, forb, modality) > 0 for c in cands) or wants_multi):
+        if not _timed_out() and (not any(_score_c(c) > 0 for c in cands) or wants_multi):
             cands.extend(self._search_openi(q_main, modality=modality, limit=6, timeout=_rem(4.5), stop_event=stop_event))
 
         # Targeted missing-view follow-up search across xray, ct, and mri when multi-view is requested
@@ -1509,7 +1811,7 @@ class OpenAccessMediaProvider:
             present_tags = {
                 _detect_cand_view_tag(c, modality)
                 for c in cands
-                if self.score_candidate(c, req, forb, modality) > 0
+                if _score_c(c) > 0
             }
             for dv in desired_views:
                 if _timed_out():
@@ -1530,7 +1832,7 @@ class OpenAccessMediaProvider:
             if not u or u in seen:
                 continue
             seen.add(u)
-            sc = self.score_candidate(c, req, forb, modality)
+            sc = _score_c(c)
             if sc > 0:
                 scored.append((sc, c))
         if not scored:
@@ -1553,6 +1855,10 @@ class OpenAccessMediaProvider:
             deadline=deadline,
             prefetched_bytes=prefetched_bytes,
             vision_used_out=vision_used_out,
+            report_context=report_context,
+            secret_diagnosis=secret_diagnosis,
+            expected_side=expected_side,
+            expected_territory=expected_territory,
         )
         vision_was_used = bool(vision_used_out)
 
@@ -1702,8 +2008,11 @@ class OpenAccessMediaProvider:
             "of", "in", "on", "to", "pa", "ap", "ll", "us", "rx", "tc", "rm", "rmn", "12",
         }
         tokens = [w for w in re.findall(r"[a-z0-9]{2,}", q_en.lower()) if w not in stop_en and not w.isdigit()]
-        # OR-group of meaningful pathology stems so any matching pathology token passes scoring
-        req_concepts = [[tok[:6] for tok in tokens[:4]]] if tokens else []
+        # Build AND-groups of discriminating pathology stems (never one loose OR-group!)
+        req_concepts = _build_required_concept_groups(tokens)
+        expected_side, expected_territory = _extract_expected_side_and_territory(
+            q_en, str(report.get("referto_descrittivo") or "")
+        )
 
         # Inherit curated wiki_hint & forbidden_terms from deterministic plan when matched
         det_plan = _deterministic_ecg_plan(report, lang=lang) if modality == "ecg" else _deterministic_imaging_plan(report, modality=modality, lang=lang)
@@ -1720,6 +2029,8 @@ class OpenAccessMediaProvider:
             "wiki_hint": wiki_hint,
             "required_concepts": req_concepts,
             "forbidden_terms": forb,
+            "expected_side": expected_side,
+            "expected_territory": expected_territory,
             "clinical_subject_neutral": str(
                 report.get("titolo_esame")
                 or tr(
@@ -1778,6 +2089,7 @@ class OpenAccessMediaProvider:
             return self._personalize_cached_items(cached, base_cap, secret_diagnosis, lang=lang)
 
         self._reset_transient_error()
+        rep_ctx = str(report.get("referto_descrittivo") or "")
         items = self._resolve_plan_multi(
             plan,
             secret_diagnosis=secret_diagnosis,
@@ -1787,11 +2099,12 @@ class OpenAccessMediaProvider:
             llm_client=llm_client,
             llm_model=llm_model,
             exam_title=str(report.get("titolo_esame") or ""),
+            report_context=rep_ctx,
             stop_event=stop_event,
             deadline=deadline,
         )
         # Fallback to deterministic plan if AI query yielded 0 results and we still have time
-        if not items and ai_plan is not None and det_plan is not None and det_plan.get("search_query_en") != ai_plan.get("search_query_en"):
+        if not items and not self._had_transient_error() and ai_plan is not None and det_plan is not None and det_plan.get("search_query_en") != ai_plan.get("search_query_en"):
             if (stop_event is None or not stop_event.is_set()) and (deadline is None or time.monotonic() <= deadline):
                 items = self._resolve_plan_multi(
                     det_plan,
@@ -1802,6 +2115,7 @@ class OpenAccessMediaProvider:
                     llm_client=llm_client,
                     llm_model=llm_model,
                     exam_title=str(report.get("titolo_esame") or ""),
+                    report_context=rep_ctx,
                     stop_event=stop_event,
                     deadline=deadline,
                 )
@@ -1835,13 +2149,16 @@ class OpenAccessMediaProvider:
         if len(clean_ai_q) >= 4:
             stop_pe = {"clinical", "photo", "sign", "skin", "rash", "finding", "right", "left", "bilateral", "acute", "chronic", "patient"}
             tokens = [w for w in re.findall(r"[a-z]{4,}", clean_ai_q.lower()) if w not in stop_pe]
+            pe_side, _ = _extract_expected_side_and_territory(clean_ai_q, finding_text)
             ai_plan = {
                 "should_show_image": True,
                 "modality": "clinical_photo",
                 "search_query_en": clean_ai_q,
                 "wiki_hint": str((det_plan or {}).get("wiki_hint") or ""),
-                "required_concepts": [[t[:6] for t in tokens[:4]]] if tokens else [],
+                "required_concepts": _build_required_concept_groups(tokens),
                 "forbidden_terms": list(_MODALITY_FORBIDDEN_DEFAULTS["clinical_photo"]),
+                "expected_side": pe_side,
+                "expected_territory": "",
                 "clinical_subject_neutral": tr(
                     lang,
                     it="Reperto obiettivo clinico",
@@ -1880,10 +2197,11 @@ class OpenAccessMediaProvider:
             llm_client=llm_client,
             llm_model=llm_model,
             exam_title=base_cap,
+            report_context=finding_text,
             stop_event=stop_event,
             deadline=deadline,
         )
-        if not items and ai_plan is not None and det_plan is not None and det_plan.get("search_query_en") != ai_plan.get("search_query_en"):
+        if not items and not self._had_transient_error() and ai_plan is not None and det_plan is not None and det_plan.get("search_query_en") != ai_plan.get("search_query_en"):
             if (stop_event is None or not stop_event.is_set()) and (deadline is None or time.monotonic() <= deadline):
                 items = self._resolve_plan_multi(
                     det_plan,
@@ -1892,6 +2210,7 @@ class OpenAccessMediaProvider:
                     llm_client=llm_client,
                     llm_model=llm_model,
                     exam_title=base_cap,
+                    report_context=finding_text,
                     stop_event=stop_event,
                     deadline=deadline,
                 )

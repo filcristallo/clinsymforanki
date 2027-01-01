@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any
 
-from .i18n import normalize_lang, normalize_question_lang
+from .i18n import normalize_lang, normalize_question_lang, resolve_question_language
 from .logging_utils import log_exception
 
 
@@ -370,7 +370,8 @@ def _sanitize_settings(raw: dict[str, Any], *, resolve_auto: bool = True) -> dic
     if raw_gl in ("it_eu", "us_msd", "uk_nice", "intl_who"):
         out["guideline_profile"] = raw_gl
     elif resolve_auto:
-        out["guideline_profile"] = _default_guideline_profile_for_lang(resolve_ui_language(out["ui_language"]))
+        eff_gl_lang = resolve_question_language(out["question_language"], resolve_ui_language(out["ui_language"]))
+        out["guideline_profile"] = _default_guideline_profile_for_lang(eff_gl_lang)
     else:
         out["guideline_profile"] = "auto"
     if out["guideline_conflict_mode"] not in ("local_priority", "active_comparison"):

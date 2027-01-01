@@ -25,6 +25,7 @@ from .card_extractor import ExtractedCard
 from .clinical_guidelines import (
     GUIDELINE_PROFILES,
     build_guideline_policy_prompt_block,
+    resolve_guideline_profile,
 )
 from .http_client import HttpConnectionError
 from .i18n import (
@@ -36,7 +37,7 @@ from .i18n import (
 from .llm_client import LLMClient, LLMRequestCancelledError
 from .open_access_media import OpenAccessMediaProvider
 from .rag_engine import DocumentChunk, LocalRAGEngine
-from .visuals import VITAL_PHYSIOLOGICAL_BOUNDS
+from .visuals import VITAL_PHYSIOLOGICAL_BOUNDS, get_vital_thresholds
 
 
 SSM_LETTERS = ("A", "B", "C", "D", "E")
@@ -105,19 +106,22 @@ QUESTION_TYPE_SPECS: dict[str, dict[str, str]] = {
     },
     "workup": {
         "instruction": (
-            "Build a realistic clinical vignette where the learner must identify the most appropriate "
-            "next diagnostic step or gold-standard diagnostic test among 5 plausible options (A–E)."
+            "Build a realistic 2-step clinical vignette where the learner must first infer the underlying condition from "
+            "clinical/preliminary findings (WITHOUT naming the diagnosis) and then identify the most appropriate next "
+            "diagnostic step or gold-standard diagnostic test among 5 plausible options (A–E)."
         ),
     },
     "therapy": {
         "instruction": (
-            "Build a realistic clinical vignette (ED, ward, or clinic) and ask for the first-line treatment "
-            "or most appropriate immediate management according to official clinical guidelines (A–E)."
+            "Build a realistic 2-step clinical vignette (ED, ward, or clinic) where the learner must deduce the diagnosis "
+            "and severity from clinical/lab findings (WITHOUT naming the target drug or diagnosis trivially) and select "
+            "the first-line treatment or most appropriate immediate management according to official clinical guidelines (A–E)."
         ),
     },
     "mechanism": {
         "instruction": (
-            "Build a realistic clinical vignette and test the underlying pathophysiological mechanism, "
+            "Build a realistic 2-step clinical vignette where the learner must identify the clinical condition from the "
+            "presentation (WITHOUT naming the mechanism/lesion) and determine the underlying pathophysiological mechanism, "
             "histopathological finding, drug mechanism/adverse effect, or hallmark complication (A–E)."
         ),
     },
@@ -125,8 +129,12 @@ QUESTION_TYPE_SPECS: dict[str, dict[str, str]] = {
 
 
 _RATIONALE_HINT_RE = re.compile(
-    r"\b(?:perch[ée]|because|confermat|esclus|ruled\s+out|indicated|indicat[oa]|controindicat|gold\s+standard|"
-    r"prima\s+scelta|first[\s\-]?line|non\s+indicat|inappropriate|errat[oa]|corrett[oa]|diagnostica)\b",
+    r"\b(?:perch[ée]|poich[ée]|because|since|confermat[oaie]?\s+da|esclus[oaie]?\s+da|"
+    r"ruled\s+out|non\s+indicat[oaie]?|controindicat[oaie]?\s+(?:in|per|nel|nella|qui|here)|"
+    r"inappropriat[oaie]?|errat[oaie]?|corrett[oaie]?|opzione\s+(?:corretta|errata)|"
+    r"risposta\s+(?:corretta|esatta|errata)|correct\s+(?:answer|option)|incorrect|wrong\s+(?:answer|option)|"
+    r"prima\s+scelta\s+(?:perch|in\s+quanto|secondo)|first[\s\-]?line\s+(?:because|per|in\s+this)|"
+    r"gold\s+standard\s+(?:perch|per\s+confermare|to\s+confirm))\b",
     re.IGNORECASE,
 )
 
@@ -135,7 +143,260 @@ _GENERIC_SPOILER_STEMS = {
     "terapia", "trattamento", "esame", "test", "prima", "linea", "scelta", "gestione",
     "therapy", "treatment", "first", "initial", "immediate", "oral", "intravenous",
     "management", "diagnostic", "mechanism", "meccanismo", "accertamento", "somministrazione",
+    "idratazione", "hydration", "fluidi", "fluids", "ossigeno", "oxygen", "monitoraggio",
+    "monitoring", "osservazione", "observation", "infusione", "infusion", "farmaco",
+    "drug", "intervento", "intervention", "procedura", "procedure", "diagnostico",
+    "diagnostica", "clinica", "clinico", "medicina", "medicine", "clinical", "studio",
+    "valutazione", "evaluation", "assessment", "controllo", "control", "supporto", "support",
 }
+
+_LEADING_ACTION_PREFIX_RE = re.compile(
+    r"^(?:somministrazione\s+(?:immediata\s+|urgente\s+|endovenosa\s+|orale\s+)?(?:di|del|della|dello|dei|degli|delle)\s+|"
+    r"terapia\s+(?:empirica\s+|mirata\s+|iniziale\s+|immediata\s+)?(?:con|a\s+base\s+di)\s+|"
+    r"trattamento\s+(?:empirico\s+|mirato\s+|iniziale\s+|immediato\s+)?con\s+|"
+    r"avvio\s+(?:immediato\s+|urgente\s+)?(?:di|del|della|dello)\s+|"
+    r"infusione\s+(?:ev\s+|endovenosa\s+|continua\s+|rapida\s+)?di\s+|"
+    r"bolo\s+(?:ev\s+|endovenoso\s+|rapido\s+|immediato\s+)?di\s+|"
+    r"esecuzione\s+(?:immediata\s+|urgente\s+)?(?:di|del|della|dello|un[a']?\s+)?|"
+    r"richiesta\s+(?:immediata\s+|urgente\s+)?(?:di|del|della|dello)\s+|"
+    r"dosaggio\s+(?:sierico\s+|plasmatico\s+|urinario\s+)?(?:di|del|della|dello|dei|degli|delle)\s+|"
+    r"administration\s+of\s+|initiation\s+of\s+|starting\s+|start\s+|"
+    r"therapy\s+with\s+|treatment\s+with\s+|infusion\s+of\s+|bolus\s+of\s+|"
+    r"immediate\s+|urgent\s+|emergent\s+|empiric\s+|empirical\s+|oral\s+|intravenous\s+|"
+    r"administraci[oó]n\s+de\s+|inicio\s+de\s+|tratamiento\s+con\s+|"
+    r"administration\s+de\s+|initiation\s+d['e]\s*|traitement\s+par\s+|"
+    r"gabe\s+von\s+|therapie\s+mit\s+|behandlung\s+mit\s+)",
+    re.IGNORECASE,
+)
+
+_TRAILING_MODIFIER_RE = re.compile(
+    r"(?:\s+(?:con\s+mezzo\s+di\s+contrasto\b.*|with\s+(?:iv\s+|intravenous\s+)?contrast\b.*|"
+    r"in\s+fase\s+\w+\b.*|ad\s+alta\s+risoluzione\b.*|urgente\b|immediat[oa]\b|"
+    r"acut[oaie]\b|cronic[oaie]\b|subacut[oaie]\b|submassiv[oa]\b|massiv[oa]\b|"
+    r"sever[oa]\b|grave\b|lieve\b|moderat[oa]\b|iniziale\b|avanzat[oa]\b|"
+    r"complicat[oa]\b|non\s+complicat[oa]\b|primari[oa]\b|secondari[oa]\b|scompensat[oa]\b|"
+    r"acute\b|chronic\b|subacute\b|submassive\b|massive\b|severe\b|mild\b|moderate\b|"
+    r"uncomplicated\b|complicated\b|primary\b|secondary\b|decompensated\b|early\b|advanced\b))+$",
+    re.IGNORECASE,
+)
+
+_NON_SYNONYM_PAREN_RE = re.compile(
+    r"^(?:\d|tipo\b|type\b|stadio\b|stage\b|grado\b|grade\b|classe\b|class\b|"
+    r"stanford\b|child[\s\-]?pugh\b|nyha\b|killip\b|forrest\b|balthazar\b|"
+    r"con\s+|with\b|senza\b|without\b|infusione\b|infusion\b|bolo\b|bolus\b|"
+    r"valutazione\b|evaluation\b|dosaggio\b|dose\b|ev\b|iv\b|os\b|po\b)",
+    re.IGNORECASE,
+)
+
+_OPTION_REF_NOUN_PAT = (
+    r"(?i:opzion[ei]|rispost[ae]|alternativ[ae]|scelt[ae]|letter[ae]|distrattor[ei]|voce|voci|"
+    r"options?|choices?|answers?|alternatives?|letters?|distractors?|"
+    r"opci[oó]n(?:es)?|respuestas?|r[eé]ponses?|propositions?|antworten?|auswahl)"
+)
+
+_OPTION_REF_SEQ_RE = re.compile(
+    rf"\b({_OPTION_REF_NOUN_PAT})"
+    rf"(\s+(?:(?i:la|le|il|l'|del|della|delle|the|die|der)\s+)?)"
+    rf"(\(?[A-E]\)?(?:(?:\s*,\s*|\s+(?i:e|ed|o|oppure|and|or|y|et|ou|und|oder)\s+|\s*[/\-–]\s*)\(?[A-E]\)?)*)"
+    rf"(?![A-Za-zÀ-ÖØ-öø-ÿ0-9])"
+)
+
+
+def _parse_bool_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val == 1
+    if isinstance(val, str):
+        return val.strip().lower() in ("true", "1", "yes", "si", "sì", "corretta", "correct")
+    return False
+
+
+def _option_is_correct(item: dict[str, Any]) -> bool:
+    if not isinstance(item, dict):
+        return False
+    if "corretta" in item and item.get("corretta") is not None:
+        return _parse_bool_flag(item.get("corretta"))
+    return _parse_bool_flag(item.get("is_correct"))
+
+
+def _bounded_term_re(term: str, *, case_sensitive: bool = False) -> re.Pattern[str]:
+    flags = 0 if case_sensitive else re.IGNORECASE
+    return re.compile(
+        rf"(?<![A-Za-zÀ-ÖØ-öø-ÿ0-9]){re.escape(term)}(?![A-Za-zÀ-ÖØ-öø-ÿ0-9])",
+        flags,
+    )
+
+
+def _extract_spoiler_terms(
+    forbidden_answer: str,
+    question_category: str = "diagnosis",
+    extra_terms: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Return `(case_insensitive_terms_longest_first, case_sensitive_2char_acronyms)`."""
+    cat = str(question_category or "diagnosis").strip().lower()
+    seeds: list[str] = []
+    if forbidden_answer and len(str(forbidden_answer).strip()) >= 3:
+        seeds.append(str(forbidden_answer).strip())
+    for et in extra_terms or []:
+        s = str(et or "").strip()
+        if len(s) >= 4 and s.lower() not in _GENERIC_SPOILER_STEMS:
+            seeds.append(s)
+
+    ci_map: dict[str, str] = {}
+    cs_acronyms: list[str] = []
+    cs_seen: set[str] = set()
+
+    def _add_ci(term: str) -> None:
+        clean = " ".join(str(term or "").split()).strip(" ,;:-")
+        if len(clean) < 4:
+            return
+        low = clean.lower()
+        if low in _GENERIC_SPOILER_STEMS:
+            return
+        if low not in ci_map:
+            ci_map[low] = clean
+
+    for seed in seeds:
+        _add_ci(seed)
+        base = seed.split("(")[0].strip(" ,;:-")
+        _add_ci(base)
+
+        # Strip leading action prefix and trailing dosage/route (e.g. "Somministrazione di amiodarone 300 mg EV" -> "amiodarone")
+        stripped_lead = _LEADING_ACTION_PREFIX_RE.sub("", base).strip(" ,;:-")
+        _add_ci(stripped_lead)
+        core_no_dose = re.split(
+            r"\s+(?:\d+(?:[.,]\d+)?\s*(?:mg|mcg|µg|ug|g|ml|u|ui|iu|meq|mmol|%)|(?:ev|iv|im|sc|os|po)\b)",
+            stripped_lead,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip(" ,;:-")
+        _add_ci(core_no_dose)
+
+        # Iteratively strip trailing severity/subtype/contrast modifiers (e.g. "Embolia polmonare acuta submassiva" -> "Embolia polmonare")
+        core_no_mod = stripped_lead
+        for _ in range(4):
+            nxt = _TRAILING_MODIFIER_RE.sub("", core_no_mod).strip(" ,;:-")
+            if nxt == core_no_mod:
+                break
+            core_no_mod = nxt
+        if core_no_mod and (len(core_no_mod) >= 7 or len(core_no_mod.split()) >= 2):
+            _add_ci(core_no_mod)
+
+        # For workup answers beginning with a specific hyphenated modality (e.g. "Angio-TC polmonare..."), also guard the modality compound
+        if "workup" in cat:
+            first_tok = stripped_lead.split()[0].strip(" ,;:-") if stripped_lead.split() else ""
+            if len(first_tok) >= 6 and "-" in first_tok:
+                _add_ci(first_tok)
+
+        # Extract parenthetical acronyms (including 2-char uppercase like FA, PE, MI) and clinical synonyms (e.g. cianocobalamina)
+        for p_raw in re.findall(r"\(([^()]{2,48})\)", seed):
+            p = p_raw.strip(" ,;:-")
+            if not p:
+                continue
+            if re.fullmatch(r"[A-Z][A-Z0-9\-/]{1,11}", p):
+                if len(p) == 2:
+                    if p not in cs_seen:
+                        cs_seen.add(p)
+                        cs_acronyms.append(p)
+                else:
+                    _add_ci(p)
+            elif len(p) >= 5 and not _NON_SYNONYM_PAREN_RE.search(p):
+                # Exclude multi-drug regimen lists containing '+' or dosage numbers
+                if "+" not in p and not re.search(r"\d+\s*(?:mg|mcg|µg|ug|g|ml|u|ui|iu|meq|mmol|%)", p, re.IGNORECASE):
+                    _add_ci(p)
+
+    ci_terms = sorted(ci_map.values(), key=len, reverse=True)
+    return ci_terms, cs_acronyms
+
+
+def _detect_pre_answer_spoilers(
+    raw: dict[str, Any],
+    true_answer: str,
+    q_cat: str,
+    extra_terms: list[str] | None = None,
+) -> list[str]:
+    """Scan all pre-answer fields of a raw MCQ payload and return field names containing a spoiler."""
+    if not isinstance(raw, dict) or not true_answer:
+        return []
+    ci_terms, cs_acronyms = _extract_spoiler_terms(true_answer, q_cat, extra_terms=extra_terms)
+    if not ci_terms and not cs_acronyms:
+        return []
+
+    ci_patterns = [_bounded_term_re(t, case_sensitive=False) for t in ci_terms]
+    cs_patterns = [_bounded_term_re(a, case_sensitive=True) for a in cs_acronyms]
+
+    def _has_hit(val: Any) -> bool:
+        s = str(val or "").strip()
+        if not s:
+            return False
+        return any(rx.search(s) for rx in ci_patterns) or any(rx.search(s) for rx in cs_patterns)
+
+    hits: list[str] = []
+
+    def _check(field_name: str, val: Any) -> None:
+        if field_name not in hits and _has_hit(val):
+            hits.append(field_name)
+
+    for top_k in ("titolo_catalogo", "specialita", "presentazione_e_anamnesi", "esame_obiettivo", "attending_tip", "domanda"):
+        _check(top_k, raw.get(top_k))
+
+    raw_clues = raw.get("key_clues")
+    if isinstance(raw_clues, list) and any(_has_hit(c) for c in raw_clues):
+        hits.append("key_clues")
+
+    paz = raw.get("paziente")
+    if isinstance(paz, dict):
+        for pk in ("reparto", "motivo_ingresso", "aspetto_generale", "postura_decubito", "stato_coscienza", "colorito_cute"):
+            _check(f"paziente.{pk}", paz.get(pk))
+
+    vit = raw.get("parametri_vitali")
+    if isinstance(vit, dict):
+        for vk in ("ritmo_polso", "ossigenoterapia_ingresso"):
+            _check(f"parametri_vitali.{vk}", vit.get(vk))
+
+    reports = raw.get("esami_effettuati")
+    if isinstance(reports, list):
+        for idx, rep in enumerate(reports):
+            if not isinstance(rep, dict):
+                continue
+            _check(f"esami_effettuati[{idx}].titolo_esame", rep.get("titolo_esame"))
+            _check(f"esami_effettuati[{idx}].unita_operativa", rep.get("unita_operativa"))
+            _check(f"esami_effettuati[{idx}].referto_descrittivo", rep.get("referto_descrittivo"))
+            vtbl = rep.get("valori_tabella")
+            if isinstance(vtbl, list):
+                for row in vtbl:
+                    if isinstance(row, dict) and any(
+                        _has_hit(row.get(rk)) for rk in ("parametro", "valore", "unita", "range_rif")
+                    ):
+                        if f"esami_effettuati[{idx}].valori_tabella" not in hits:
+                            hits.append(f"esami_effettuati[{idx}].valori_tabella")
+                        break
+            dg = rep.get("dati_grafico")
+            if isinstance(dg, dict) and isinstance(dg.get("imaging_segni_chiave"), list):
+                if any(_has_hit(seg) for seg in dg["imaging_segni_chiave"]):
+                    hits.append(f"esami_effettuati[{idx}].dati_grafico.imaging_segni_chiave")
+
+    return hits
+
+
+def _remap_option_letter_refs(text: str, letter_map: dict[str, str]) -> str:
+    """Remap explicit option-letter references (e.g. 'Opzione A', 'options B and C') in one pass after shuffling."""
+    if not text or not letter_map:
+        return str(text or "")
+
+    def _replace_match(m: re.Match[str]) -> str:
+        noun = m.group(1)
+        spacer = m.group(2)
+        seq = m.group(3)
+        remapped_seq = re.sub(
+            r"(?<![A-Za-z])[A-E](?![A-Za-z])",
+            lambda lm: letter_map.get(lm.group(0), lm.group(0)),
+            seq,
+        )
+        return f"{noun}{spacer}{remapped_seq}"
+
+    return _OPTION_REF_SEQ_RE.sub(_replace_match, str(text))
 
 
 def _sanitize_spoiler(
@@ -143,10 +404,13 @@ def _sanitize_spoiler(
     forbidden_answer: str,
     lang: str = "it",
     question_category: str = "diagnosis",
+    extra_terms: list[str] | None = None,
 ) -> str:
-    if not text or not forbidden_answer or len(forbidden_answer.strip()) < 3:
+    if not text or (not forbidden_answer and not extra_terms):
         return str(text or "")
-    ans = forbidden_answer.strip()
+    ans = str(forbidden_answer or "").strip()
+    if len(ans) < 3 and not extra_terms:
+        return str(text or "")
     cat = str(question_category or "diagnosis").strip().lower()
     repl_diag = tr(
         lang,
@@ -165,7 +429,7 @@ def _sanitize_spoiler(
             fr="traitement ciblé",
             de="gezielte Therapie",
         )
-    elif "workup" in cat or "diagnos" not in cat and "mech" not in cat:
+    elif "workup" in cat:
         repl_gen = tr(
             lang,
             it="accertamento mirato",
@@ -192,33 +456,27 @@ def _sanitize_spoiler(
             fr="tableau clinique suspecté",
             de="verdächtigtes Krankheitsbild",
         )
+    out = str(text)
+    if len(ans) >= 3:
+        out = re.sub(
+            rf"(?:diagnos[ie]s?(?:\s+(?:definitiv[aeo]?|probabil[ei]|final|likely|confirmed|wahrscheinlich\w*))?\s*[:\-]\s*){re.escape(ans)}(?![A-Za-zÀ-ÖØ-öø-ÿ0-9])",
+            repl_diag,
+            out,
+            flags=re.IGNORECASE,
+        )
+    ci_terms, cs_acronyms = _extract_spoiler_terms(ans, cat, extra_terms=extra_terms)
+    for term in ci_terms:
+        out = _bounded_term_re(term, case_sensitive=False).sub(repl_gen, out)
+    for acr in cs_acronyms:
+        out = _bounded_term_re(acr, case_sensitive=True).sub(repl_gen, out)
+
+    # Collapse duplicated placeholders such as "quadro clinico in studio (quadro clinico in studio)"
     out = re.sub(
-        rf"(?:diagnos[ie]s?(?:\s+(?:definitiv[aeo]?|probabil[ei]|final|likely|confirmed|wahrscheinlich\w*))?\s*[:\-]\s*){re.escape(ans)}",
-        repl_diag,
-        str(text),
+        rf"{re.escape(repl_gen)}\s*\(\s*{re.escape(repl_gen)}\s*\)",
+        repl_gen,
+        out,
         flags=re.IGNORECASE,
     )
-    if len(ans) >= 4:
-        out = re.sub(rf"\b{re.escape(ans)}\b", repl_gen, out, flags=re.IGNORECASE)
-    base = ans.split("(")[0].strip()
-    if len(base) >= 4 and base.lower() != ans.lower():
-        out = re.sub(rf"\b{re.escape(base)}\b", repl_gen, out, flags=re.IGNORECASE)
-    # Strip trailing dosage/route (e.g. "Furosemide 40 mg EV" -> "Furosemide") to guard non-diagnosis tips/reports
-    core_no_dose = re.split(
-        r"\s+(?:\d+(?:[.,]\d+)?\s*(?:mg|mcg|µg|ug|g|ml|u|ui|iu|meq|mmol|%)|(?:ev|iv|im|sc|os|po)\b)",
-        base,
-        maxsplit=1,
-        flags=re.IGNORECASE,
-    )[0].strip(" ,;:-")
-    if (
-        len(core_no_dose) >= 4
-        and core_no_dose.lower() not in _GENERIC_SPOILER_STEMS
-        and core_no_dose.lower() not in (ans.lower(), base.lower())
-    ):
-        out = re.sub(rf"\b{re.escape(core_no_dose)}\b", repl_gen, out, flags=re.IGNORECASE)
-    for acr in re.findall(r"\(([A-Za-z0-9\-/]{3,12})\)", ans):
-        if len(acr) >= 3:
-            out = re.sub(rf"\b{re.escape(acr)}\b", repl_gen, out, flags=re.IGNORECASE)
     return re.sub(r"[ \t]{2,}", " ", out).strip()
 
 
@@ -227,18 +485,18 @@ def _split_inline_rationale(raw_item: str) -> tuple[str, str]:
     m = re.match(r"^([^(]{6,}?)\s*\(([^)]{14,})\)\s*\.?$", txt)
     if m:
         paren_body = m.group(2).strip()
-        # Only strip parenthetical if it's genuinely an inline rationale, NOT a clinical subtype like "(Stanford tipo A)"
-        if len(paren_body) >= 32 or _RATIONALE_HINT_RE.search(paren_body):
+        # Only strip parenthetical if it genuinely contains meta-rationale wording, NEVER clinical regimens/subtypes
+        if _RATIONALE_HINT_RE.search(paren_body):
             return m.group(1).strip(), paren_body
     return txt.strip(), ""
 
 
-def finalize_ssm_options(
+def _finalize_ssm_options_with_map(
     raw_options: list[dict[str, Any]],
     fallback_answer: str,
     seed: int | None = None,
     lang: str = "en",
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
     norm_l = normalize_lang(lang)
     fallbacks = FALLBACK_DISTRACTORS_BY_LANG.get(norm_l, FALLBACK_DISTRACTORS_EN)
     # Pre-check if stripping inline rationale would cause duplicate option titles
@@ -249,7 +507,7 @@ def finalize_ssm_options(
     ]
     normalized: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in raw_options or []:
+    for orig_idx, item in enumerate(raw_options or []):
         if not isinstance(item, dict):
             continue
         raw_t = str(item.get("testo") or item.get("opzione") or item.get("diagnosi") or "").strip()
@@ -263,8 +521,9 @@ def finalize_ssm_options(
         normalized.append(
             {
                 "testo": title,
-                "corretta": bool(item.get("corretta") or item.get("is_correct")),
+                "corretta": _option_is_correct(item),
                 "spiegazione": str(item.get("spiegazione") or item.get("razionale") or inline_rat or "").strip(),
+                "_orig_idx": orig_idx if orig_idx < 5 else None,
             }
         )
 
@@ -292,6 +551,7 @@ def finalize_ssm_options(
                     fr="Confirmée par la présentation clinique, les examens complémentaires et les recommandations officielles.",
                     de="Bestätigt durch die klinische Präsentation, diagnostische Befunde und aktuelle Leitlinien.",
                 ),
+                "_orig_idx": None,
             },
         )
     elif len(correct_indices) > 1:
@@ -316,6 +576,7 @@ def finalize_ssm_options(
                     "testo": fb,
                     "corretta": False,
                     "spiegazione": distractor_expl,
+                    "_orig_idx": None,
                 }
             )
 
@@ -347,15 +608,38 @@ def finalize_ssm_options(
     rng = random.Random(seed) if seed is not None else random.Random()
     rng.shuffle(normalized)
 
-    return [
+    final_slice = normalized[:5]
+    letter_map: dict[str, str] = {}
+    for new_i, opt in enumerate(final_slice):
+        oi = opt.get("_orig_idx")
+        if isinstance(oi, int) and 0 <= oi < len(SSM_LETTERS):
+            letter_map[SSM_LETTERS[oi]] = SSM_LETTERS[new_i]
+
+    finalized = [
         {
             "letter": SSM_LETTERS[i],
             "testo": opt["testo"],
             "corretta": bool(opt["corretta"]),
-            "spiegazione": opt["spiegazione"],
+            "spiegazione": _remap_option_letter_refs(opt["spiegazione"], letter_map) if letter_map else opt["spiegazione"],
         }
-        for i, opt in enumerate(normalized[:5])
+        for i, opt in enumerate(final_slice)
     ]
+    return finalized, letter_map
+
+
+def finalize_ssm_options(
+    raw_options: list[dict[str, Any]],
+    fallback_answer: str,
+    seed: int | None = None,
+    lang: str = "en",
+) -> list[dict[str, Any]]:
+    finalized, _ = _finalize_ssm_options_with_map(
+        raw_options=raw_options,
+        fallback_answer=fallback_answer,
+        seed=seed,
+        lang=lang,
+    )
+    return finalized
 
 
 _UNTRUSTED_CLOSE_RE = re.compile(r"</\s*untrusted_source_data\s*>", re.IGNORECASE)
@@ -500,9 +784,24 @@ def _format_external_sources_for_prompt(
 SSM_QUESTION_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
     "properties": {
+        "question_category": {"type": "STRING", "enum": ["diagnosis", "workup", "therapy", "mechanism"]},
+        "domanda": {"type": "STRING"},
+        "opzioni": {
+            "type": "ARRAY",
+            "minItems": 5,
+            "maxItems": 5,
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "testo": {"type": "STRING"},
+                    "corretta": {"type": "BOOLEAN"},
+                    "spiegazione": {"type": "STRING"},
+                },
+                "required": ["testo", "corretta", "spiegazione"],
+            },
+        },
         "titolo_catalogo": {"type": "STRING"},
         "specialita": {"type": "STRING"},
-        "question_category": {"type": "STRING", "enum": ["diagnosis", "workup", "therapy", "mechanism"]},
         "paziente": {
             "type": "OBJECT",
             "properties": {
@@ -595,28 +894,17 @@ SSM_QUESTION_RESPONSE_SCHEMA: dict[str, Any] = {
                 "required": ["titolo_esame", "categoria", "referto_descrittivo"],
             },
         },
-        "domanda": {"type": "STRING"},
-        "opzioni": {
-            "type": "ARRAY",
-            "items": {
-                "type": "OBJECT",
-                "properties": {
-                    "testo": {"type": "STRING"},
-                    "corretta": {"type": "BOOLEAN"},
-                    "spiegazione": {"type": "STRING"},
-                },
-                "required": ["testo", "corretta", "spiegazione"],
-            },
-        },
         "sintesi_diagnostico_terapeutica": {"type": "STRING"},
         "perla_clinica": {"type": "STRING"},
         "collegamento_flashcard": {"type": "STRING"},
         "spiegazione_fonti_integrata": {"type": "STRING"},
     },
     "required": [
+        "question_category",
+        "domanda",
+        "opzioni",
         "titolo_catalogo",
         "specialita",
-        "question_category",
         "paziente",
         "parametri_vitali",
         "presentazione_e_anamnesi",
@@ -624,13 +912,253 @@ SSM_QUESTION_RESPONSE_SCHEMA: dict[str, Any] = {
         "key_clues",
         "attending_tip",
         "esami_effettuati",
-        "domanda",
-        "opzioni",
         "sintesi_diagnostico_terapeutica",
         "perla_clinica",
         "collegamento_flashcard",
     ],
 }
+
+
+def _build_mcq_response_schema(question_type: str = "mixed") -> dict[str, Any]:
+    """Return MCQ response schema with `question_category` locked when the user explicitly selected a type."""
+    qt = str(question_type or "mixed").strip().lower()
+    if qt not in ("diagnosis", "workup", "therapy", "mechanism"):
+        return SSM_QUESTION_RESPONSE_SCHEMA
+    props = dict(SSM_QUESTION_RESPONSE_SCHEMA["properties"])
+    props["question_category"] = {"type": "STRING", "enum": [qt]}
+    return {
+        **SSM_QUESTION_RESPONSE_SCHEMA,
+        "properties": props,
+    }
+
+
+_BANNED_META_OPTION_RE = re.compile(
+    r"\b(?:tutte\s+le\s+precedenti|nessuna\s+delle\s+precedenti|tutte\s+le\s+risposte|"
+    r"all\s+of\s+the\s+above|none\s+of\s+the\s+above|both\s+[a-e]\s+and\s+[a-e]|"
+    r"todas\s+las\s+anteriores|ninguna\s+de\s+las\s+anteriores|"
+    r"toutes\s+les\s+r[eé]ponses|aucune\s+de\s+ces\s+r[eé]ponses|"
+    r"alle\s+oben\s+genannten|keine\s+der\s+oben\s+genannten)\b",
+    re.IGNORECASE,
+)
+
+_DOSE_ROUTE_STRIP_RE = re.compile(
+    r"\b(?:\d+(?:[.,]\d+)?\s*(?:mg|mcg|µg|ug|g|ml|l|u|ui|iu|meq|mmol|%)|"
+    r"ev|iv|im|sc|os|po|endovenos[oa]|endovena|orale|per\s+os|intravenous|oral|"
+    r"bolo|bolus|infusione|infusion|rapido|lento|continua|somministrazione|terapia|trattamento)\b",
+    re.IGNORECASE,
+)
+
+
+def _check_option_psychometrics(dedup_raw_opts: list[dict[str, Any]]) -> list[str]:
+    """Return soft psychometric warnings (meta-options, near-duplicates, severe correct-answer length bias)."""
+    if len(dedup_raw_opts) < 5:
+        return []
+    issues: list[str] = []
+    titles: list[str] = []
+    corr_len = 0
+    dist_lens: list[int] = []
+    norm_roots: list[str] = []
+    tok_sets: list[set[str]] = []
+
+    for o in dedup_raw_opts[:5]:
+        raw_t = str(o.get("testo") or o.get("opzione") or o.get("diagnosi") or "").strip()
+        clean_t, _ = _split_inline_rationale(raw_t)
+        titles.append(clean_t)
+        if _BANNED_META_OPTION_RE.search(clean_t):
+            issues.append(f"banned meta-option detected ({clean_t!r})")
+        if _option_is_correct(o):
+            corr_len = len(clean_t)
+        else:
+            dist_lens.append(len(clean_t))
+        root = " ".join(_DOSE_ROUTE_STRIP_RE.sub(" ", clean_t.lower()).split()).strip(" ,;:-()")
+        norm_roots.append(root)
+        toks = {w for w in re.findall(r"[a-zà-öø-ÿ0-9]{3,}", root)}
+        tok_sets.append(toks)
+
+    # Near-duplicate detection
+    for i in range(len(titles)):
+        for j in range(i + 1, len(titles)):
+            if len(norm_roots[i]) >= 5 and norm_roots[i] == norm_roots[j]:
+                issues.append(f"near-duplicate options ({titles[i]!r} vs {titles[j]!r})")
+                break
+            if tok_sets[i] and tok_sets[j]:
+                inter = len(tok_sets[i] & tok_sets[j])
+                union = len(tok_sets[i] | tok_sets[j])
+                if union >= 2 and (inter / union) >= 0.85:
+                    issues.append(f"near-duplicate options ({titles[i]!r} vs {titles[j]!r})")
+                    break
+
+    # Severe length bias (correct answer > 2.6x median distractor length and >= 55 chars)
+    if dist_lens and corr_len >= 55:
+        s_lens = sorted(dist_lens)
+        med = s_lens[len(s_lens) // 2]
+        if med > 0 and corr_len > med * 2.6:
+            issues.append(f"severe option length bias (correct={corr_len} chars vs median distractor={med} chars)")
+
+    return issues
+
+
+def _reconcile_lab_row_flag(row: dict[str, Any]) -> dict[str, Any]:
+    """Ensure numeric lab `flag` agrees with `valore` and `range_rif` (preserving CRIT when truly out-of-range)."""
+    rc = dict(row)
+    val_s = str(rc.get("valore") or "").strip()
+    ref_s = str(rc.get("range_rif") or "").strip()
+    fl = str(rc.get("flag") or "N").strip().upper()
+    if not val_s or not ref_s or fl in ("POS", "NEG"):
+        return rc
+    if re.search(r"\b(?:positiv|negativ|assent|present|normal|reattiv|non\s+rilev)\w*", val_s, re.IGNORECASE):
+        return rc
+    m_val = re.search(r"[-+]?\d+(?:[.,]\d+)?", val_s.replace("\u2212", "-"))
+    if not m_val:
+        return rc
+    try:
+        v = float(m_val.group(0).replace(",", "."))
+    except ValueError:
+        return rc
+    if not math.isfinite(v):
+        return rc
+
+    ref_clean = ref_s.replace("\u2212", "-").replace("–", "-").replace("—", "-")
+    m_rng = re.search(r"([-+]?\d+(?:[.,]\d+)?)\s*-\s*([-+]?\d+(?:[.,]\d+)?)", ref_clean)
+    m_up = re.search(r"(?:<=|≤|<)\s*([-+]?\d+(?:[.,]\d+)?)", ref_clean)
+    m_lo = re.search(r"(?:>=|≥|>)\s*([-+]?\d+(?:[.,]\d+)?)", ref_clean)
+
+    try:
+        if m_rng:
+            lo = float(m_rng.group(1).replace(",", "."))
+            hi = float(m_rng.group(2).replace(",", "."))
+            if lo <= hi:
+                if v < lo:
+                    if fl in ("N", "H"):
+                        rc["flag"] = "L"
+                elif v > hi:
+                    if fl in ("N", "L"):
+                        rc["flag"] = "H"
+                else:
+                    if fl in ("H", "L", "CRIT"):
+                        rc["flag"] = "N"
+        elif m_up:
+            hi = float(m_up.group(1).replace(",", "."))
+            strict = "<" in m_up.group(0) and "<=" not in m_up.group(0) and "≤" not in m_up.group(0)
+            above = (v >= hi) if strict else (v > hi)
+            if above and fl in ("N", "L"):
+                rc["flag"] = "H"
+            elif not above and fl in ("H", "L", "CRIT"):
+                rc["flag"] = "N"
+        elif m_lo:
+            lo = float(m_lo.group(1).replace(",", "."))
+            strict = ">" in m_lo.group(0) and ">=" not in m_lo.group(0) and "≥" not in m_lo.group(0)
+            below = (v <= lo) if strict else (v < lo)
+            if below and fl in ("N", "H"):
+                rc["flag"] = "L"
+            elif not below and fl in ("H", "L", "CRIT"):
+                rc["flag"] = "N"
+    except ValueError:
+        return rc
+    return rc
+
+
+def _reconcile_ega_report(rep: dict[str, Any]) -> None:
+    """Reconcile EGA/ABG `dati_grafico` with `valori_tabella` and enforce Henderson-Hasselbalch consistency."""
+    t_graf = str(rep.get("tipo_grafico") or "").lower()
+    cat_tit = f"{rep.get('categoria') or ''} {rep.get('titolo_esame') or ''}".lower()
+    if t_graf != "ega" and not re.search(r"\b(?:ega|abg)\b|emogas|blood\s+gas|gasometr|blutgas", cat_tit):
+        return
+    dg = rep.get("dati_grafico")
+    if not isinstance(dg, dict):
+        dg = {}
+        rep["dati_grafico"] = dg
+    vtbl = rep.get("valori_tabella") if isinstance(rep.get("valori_tabella"), list) else []
+
+    param_map: list[tuple[str, str, str | None]] = [
+        ("ega_ph", r"\bph\b", r"\b(?:urin|gastric|pleur|ascit|liquor|csf)\w*"),
+        ("ega_paco2", r"\b(?:paco2|pco2|paco₂|pco₂)\b", None),
+        ("ega_pao2", r"\b(?:pao2|po2|pao₂|po₂)\b(?!\s*/\s*fio)", r"\b(?:rapporto|ratio|p/f|pf)\b"),
+        ("ega_hco3", r"\b(?:hco3|hco₃|bicarbonat\w*)\b", None),
+        ("ega_be", r"\b(?:be|sbe|base\s*excess|eccesso\s+(?:di\s+)?basi|exceso\s+de\s+bases|exc[èe]s\s+de\s+base|basen[üu]berschuss)\b", None),
+        ("ega_lattati", r"\b(?:lattat\w*|lactat\w*|laktat\w*|lac)\b", r"\b(?:ldh|deidrogenas|dehydrogenas|lupus|anticoag)\w*"),
+    ]
+    tbl_rows_by_key: dict[str, dict[str, Any]] = {}
+    tbl_vals: dict[str, float] = {}
+    for row in vtbl:
+        if not isinstance(row, dict):
+            continue
+        pname = str(row.get("parametro") or "").strip()
+        if not pname:
+            continue
+        m_num = re.search(r"[-+]?\d+(?:[.,]\d+)?", str(row.get("valore") or "").replace("\u2212", "-"))
+        if not m_num:
+            continue
+        try:
+            fval = float(m_num.group(0).replace(",", "."))
+        except ValueError:
+            continue
+        if not math.isfinite(fval):
+            continue
+        for dg_key, inc_pat, exc_pat in param_map:
+            if dg_key in tbl_vals:
+                continue
+            if re.search(inc_pat, pname, re.IGNORECASE) and (not exc_pat or not re.search(exc_pat, pname, re.IGNORECASE)):
+                tbl_vals[dg_key] = fval
+                tbl_rows_by_key[dg_key] = row
+                break
+
+    # 1. Sync dati_grafico to valori_tabella when table explicitly provides the value (prevents SVG vs table contradiction)
+    for dg_key, fval in tbl_vals.items():
+        dg[dg_key] = fval
+
+    # 2. Enforce Henderson-Hasselbalch (pH = 6.1 + log10(HCO3 / (0.03 * PaCO2))) when all 3 are present
+    ph = _parse_number(dg.get("ega_ph"), float("nan"))
+    paco2 = _parse_number(dg.get("ega_paco2"), float("nan"))
+    hco3 = _parse_number(dg.get("ega_hco3"), float("nan"))
+    if math.isfinite(ph) and math.isfinite(paco2) and math.isfinite(hco3) and paco2 > 0.0 and hco3 > 0.0:
+        ph_expected = 6.1 + math.log10(hco3 / (0.03 * paco2))
+        if abs(ph - ph_expected) > 0.08:
+            hco3_calc = max(5.0, min(50.0, round(0.03 * paco2 * (10.0 ** (ph - 6.1)), 1)))
+            dg["ega_hco3"] = hco3_calc
+            if "ega_hco3" in tbl_rows_by_key:
+                tbl_rows_by_key["ega_hco3"]["valore"] = f"{hco3_calc:.1f}"
+                tbl_rows_by_key["ega_hco3"].update(_reconcile_lab_row_flag(tbl_rows_by_key["ega_hco3"]))
+            if "ega_be" in dg or "ega_be" in tbl_rows_by_key:
+                be_calc = round(0.9287 * ((hco3_calc - 24.4) + 14.83 * (ph - 7.40)), 1)
+                dg["ega_be"] = be_calc
+                if "ega_be" in tbl_rows_by_key:
+                    tbl_rows_by_key["ega_be"]["valore"] = f"{be_calc:+.1f}"
+                    tbl_rows_by_key["ega_be"].update(_reconcile_lab_row_flag(tbl_rows_by_key["ega_be"]))
+
+
+def _scrub_exclusive_answer_terms_in_tip(
+    tip: str,
+    opzioni: list[dict[str, Any]],
+    lang: str,
+    q_cat: str,
+) -> str:
+    """Scrub clinical terms in `attending_tip` that appear ONLY in the correct option and in none of the distractors."""
+    if not tip or not opzioni:
+        return str(tip or "")
+    corr = next((o for o in opzioni if o.get("corretta")), None)
+    if not corr:
+        return str(tip)
+    corr_toks = {
+        w.lower()
+        for w in re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ]{6,}", str(corr.get("testo") or ""))
+        if w.lower() not in _GENERIC_SPOILER_STEMS
+    }
+    dist_toks: set[str] = set()
+    for o in opzioni:
+        if not o.get("corretta"):
+            for w in re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ]{6,}", str(o.get("testo") or "")):
+                dist_toks.add(w.lower())
+    exclusive = sorted(corr_toks - dist_toks, key=len, reverse=True)
+    if not exclusive:
+        return str(tip)
+    return _sanitize_spoiler(tip, "", lang=lang, question_category=q_cat, extra_terms=exclusive)
+
+
+_FAST_TOPIC_META_PREFIXES = (
+    "clinsym::", "leech", "marked", "anki", "flag", "suspended", "buried",
+    "highyield", "high_yield", "review", "exam",
+)
 
 
 def _infer_fast_topic_from_cards(cards: list[ExtractedCard], lang: str = "it") -> dict[str, str]:
@@ -640,11 +1168,33 @@ def _infer_fast_topic_from_cards(cards: list[ExtractedCard], lang: str = "it") -
     topic = (c0.topic_hint or (c0.cloze_targets[0] if c0.cloze_targets else "") or def_spec).strip()
     spec = def_spec
     for tg in c0.tags:
-        parts = [p.replace("_", " ").strip() for p in tg.split("::") if p.strip()]
-        if parts:
-            spec = _truncate_sentence_safe(parts[0], 48)
+        tg_low = str(tg or "").strip().lower()
+        if not tg_low or tg_low.startswith(_FAST_TOPIC_META_PREFIXES):
+            continue
+        parts = [p.replace("_", " ").strip() for p in str(tg).split("::") if p.strip()]
+        chosen_part = ""
+        for p in parts:
+            pl = p.lower()
+            if pl.startswith(_FAST_TOPIC_META_PREFIXES) or re.match(r"^(?:#|ak[\s_])", pl):
+                continue
+            if len(p) >= 3:
+                chosen_part = p
+                break
+        if chosen_part:
+            spec = _truncate_sentence_safe(chosen_part, 48)
             break
-    core = _truncate_sentence_safe((c0.front_text or c0.full_text or topic).splitlines()[0].strip(), 180)
+    front_first = (c0.front_text or "").splitlines()[0].strip() if c0.front_text else ""
+    back_first = (c0.back_text or "").splitlines()[0].strip() if c0.back_text else ""
+    core_parts: list[str] = []
+    if front_first:
+        core_parts.append(front_first)
+    if back_first and back_first.lower() not in front_first.lower():
+        core_parts.append(back_first)
+    if len(cards) > 1:
+        c1_hint = (cards[1].topic_hint or (cards[1].front_text.splitlines()[0] if cards[1].front_text else "")).strip()
+        if c1_hint and c1_hint.lower() not in " ".join(core_parts).lower():
+            core_parts.append(c1_hint)
+    core = _truncate_sentence_safe(" — ".join(core_parts) or c0.full_text or topic, 220)
     return {
         "topic_query": topic,
         "english_guideline_query": topic,
@@ -911,6 +1461,7 @@ def generate_ssm_question_from_cards(
     question_index: int = 0,
     previous_stems: list[str] | None = None,
     use_open_media: bool | None = None,
+    cycled: bool = False,
     status_callback: Optional[Callable[[str], None]] = None,
     stop_event: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
@@ -926,7 +1477,7 @@ def generate_ssm_question_from_cards(
         question_language if question_language is not None else settings.get("question_language", "auto"),
         ui_lang,
     )
-    guideline_profile = str(settings.get("guideline_profile", "it_eu"))
+    guideline_profile = resolve_guideline_profile(str(settings.get("guideline_profile", "auto")), q_lang)
     guideline_conflict = str(settings.get("guideline_conflict_mode", "local_priority"))
     active_doc_hashes = list(settings.get("active_doc_hashes") or [])
     fetch_media = bool(settings.get("open_access_media_enabled", True)) if use_open_media is None else bool(use_open_media)
@@ -1001,18 +1552,18 @@ def generate_ssm_question_from_cards(
                 except Exception:
                     pass
 
-    initial_rag_query = " ".join(
-        list(
-            dict.fromkeys(
-                t.strip()
-                for t in (
-                    " ".join(cards[0].cloze_targets[:3]),
-                    topic_info["topic_query"],
-                    topic_info["core_concept"],
-                )
-                if t and t.strip()
-            )
-        )
+    rag_query_parts: list[str] = []
+    for c_item in cards[:2]:
+        if c_item.cloze_targets:
+            rag_query_parts.append(" ".join(c_item.cloze_targets[:3]))
+        if c_item.back_text:
+            rag_query_parts.append(_truncate_sentence_safe(c_item.back_text, 160))
+        if c_item.topic_hint:
+            rag_query_parts.append(c_item.topic_hint)
+    rag_query_parts.extend([topic_info["topic_query"], topic_info["core_concept"]])
+    initial_rag_query = _truncate_sentence_safe(
+        " ".join(dict.fromkeys(t.strip() for t in rag_query_parts if t and t.strip())),
+        420,
     )
 
     if do_web and do_rag:
@@ -1118,25 +1669,51 @@ def generate_ssm_question_from_cards(
         )
     )
     lang_directive = get_prompt_language_instruction(q_lang)
+    has_web_evidence = bool(web_sources or web_brief.strip())
+    has_rag_evidence = bool(rag_chunks)
+    if source_mode == "cards_rag" and not has_rag_evidence:
+        effective_policy_mode = "cards_only"
+    elif source_mode == "hybrid" and not has_web_evidence:
+        effective_policy_mode = "cards_rag" if has_rag_evidence else "cards_only"
+    else:
+        effective_policy_mode = source_mode
     guideline_policy = build_guideline_policy_prompt_block(
-        guideline_profile, guideline_conflict, q_lang, source_mode=source_mode
+        guideline_profile,
+        guideline_conflict,
+        q_lang,
+        source_mode=effective_policy_mode,
+        has_rag=has_rag_evidence,
+        has_web=has_web_evidence,
     )
     qtype_spec = QUESTION_TYPE_SPECS.get(question_type, QUESTION_TYPE_SPECS["mixed"])
+    active_schema = _build_mcq_response_schema(question_type)
+    qcat_prompt_val = question_type if question_type in ("diagnosis", "workup", "therapy", "mechanism") else "diagnosis | workup | therapy | mechanism"
 
     diff_low = str(difficulty or "Intermedio").lower()
     if "principiant" in diff_low or "beginner" in diff_low:
         diff_note = "BEGINNER level: classic textbook presentation with clear clinical and laboratory findings."
     elif "espert" in diff_low or "expert" in diff_low:
-        diff_note = "EXPERT level: complex or atypical presentation with closely competing differential diagnoses."
+        diff_note = (
+            "EXPERT level: complex or atypical multi-step (2nd/3rd-order) clinical reasoning case with closely competing "
+            "differential diagnoses, avoiding simple 1st-order fact recall."
+        )
     else:
-        diff_note = "INTERMEDIATE level: realistic hospital/specialty board examination clinical case."
+        diff_note = (
+            "INTERMEDIATE level: realistic hospital/specialty board examination case requiring 2-step clinical reasoning "
+            "(deduce the clinical picture from findings, then apply it to the question)."
+        )
 
     avoid_note = ""
     if previous_stems:
-        prev_txt = "\n".join(f"- {_truncate_sentence_safe(s, 160)}" for s in previous_stems[-6:])
+        prev_txt = "\n".join(f"- {_truncate_sentence_safe(s, 220)}" for s in previous_stems[-10:])
         avoid_note = (
-            "\nAVOID repeating scenarios, patient initials, ages, or identical demographic/vital profiles "
+            "\nAVOID repeating scenarios, tested clinical angles, patient initials, ages, or identical demographic/vital profiles "
             f"already generated in this session:\n{prev_txt}\n"
+        )
+    if cycled:
+        avoid_note += (
+            "\nRECYCLED FLASHCARD NOTICE: This flashcard was already seen in an earlier cycle of this session — "
+            "you MUST design a genuinely different clinical scenario, patient demographic, and question angle/category than before.\n"
         )
 
     cards_prompt = _format_cards_for_prompt(cards)
@@ -1194,21 +1771,30 @@ def generate_ssm_question_from_cards(
         f"{_ANTI_INJECTION_DIRECTIVE}\n"
         "RULE #1 (ANKI FLASHCARD ANCHOR): Transform the selected Anki flashcard(s) into an authentic clinical vignette "
         "(realistic patient, vital signs, physical exam, and pertinent workup). The question MUST directly test the flashcard's core clinical concept.\n"
-        "RULE #2 (ZERO SPOILERS): In the vignette, physical exam, and diagnostic reports NEVER reveal the exact answer or diagnosis name if that is what the question asks.\n"
-        "RULE #3 (PERTINENT INLINE LABS WITH RANGES): In `esami_effettuati`, include ONLY laboratory parameters and exams genuinely relevant to reasoning on this case, "
+        "RULE #2 (ZERO SPOILERS — STRICT BY CATEGORY): First fix `question_category`, `domanda`, and `opzioni`, then write the clinical case so the correct answer is NEVER disclosed explicitly or implicitly in ANY pre-answer field "
+        "(`titolo_catalogo`, `specialita`, `paziente`, `parametri_vitali`, `presentazione_e_anamnesi`, `esame_obiettivo`, `esami_effettuati` including `titolo_esame`, `unita_operativa`, `valori_tabella`, and `referto_descrittivo`, `key_clues`, `attending_tip`, or `domanda`). "
+        "Category-specific prohibitions:\n"
+        "  - `diagnosis`: NEVER name the target diagnosis, its synonyms, eponyms, abbreviations/acronyms (even 2-letter ones like FA/AF/PE/EP/MI/TB/HF), hyper-specific diagnostic units/wards (e.g. Stroke Unit, UTIC, Diabetologia) that give away the condition, or confirmatory histology/serology conclusions stating the disease.\n"
+        "  - `workup`: NEVER include the target diagnostic test/procedure inside `esami_effettuati` (include ONLY preliminary/initial exams or leave `esami_effettuati` as `[]`), NEVER mention it as already performed or ordered, and NEVER request an image of the target test in `media_query_en`.\n"
+        "  - `therapy`: NEVER mention the target drug, drug class, or intervention as already started or administered in the vignette, ED course, `ossigenoterapia_ingresso`, or reports.\n"
+        "  - `mechanism`: NEVER state the target pathophysiological mechanism, receptor, mutation, enzyme, or histological hallmark in the vignette, physical exam, or reports.\n"
+        "RULE #3 (PERTINENT INLINE LABS WITH RANGES): In `esami_effettuati`, include ONLY laboratory parameters and exams genuinely relevant to reasoning on this case (or `[]` if no workup has been performed yet), "
         "always providing `valore`, `unita`, `range_rif` (normal reference interval), and `flag` (`N`, `H`, `L`, `CRIT`, `POS`, or `NEG`).\n"
-        "RULE #4 (5 HOMOGENEOUS OPTIONS A–E): Generate EXACTLY 5 options (`opzioni`): 1 correct (`corretta: true`) and 4 clinically plausible distractors (`corretta: false`) "
-        "of similar style and length, with NO hints in parentheses inside `testo`. Provide a thorough clinical rationale in `spiegazione` for all 5 options.\n"
+        "RULE #4 (5 HOMOGENEOUS OPTIONS A–E & NO LETTER REFERENCES): Generate EXACTLY 5 distinct options (`opzioni`): 1 correct (`corretta: true`) and 4 clinically plausible distractors (`corretta: false`) "
+        "belonging to the EXACT SAME clinical category (all diagnoses, all tests, all therapies, or all mechanisms), mutually exclusive, and balanced in length, grammar, and specificity (NEVER make the correct answer noticeably longer or more detailed than distractors; NEVER use 'All/None of the above' / 'Tutte/Nessuna delle precedenti', near-duplicate options, or unnecessary negative stems). "
+        "Do NOT add explanatory rationales in parentheses inside `testo` (concise clinical specifications such as dosages, drug regimens, or classifications like `(Stanford tipo A)` are permitted when clinically needed). "
+        "Provide a thorough clinical rationale in `spiegazione` for all 5 options. NEVER refer to options by letter (e.g. 'Option A', 'Opzione B', 'unlike C', 'answer D') in `spiegazione`, `sintesi_diagnostico_terapeutica`, `perla_clinica`, or `attending_tip` because options are randomly shuffled after generation — always refer to clinical entities by name.\n"
         "RULE #5 (CLUES & TIP): Include `key_clues` (3-6 exact short phrases copied verbatim from the vignette or physical exam) "
         "and `attending_tip` (a concise Socratic hint <= 160 chars that guides reasoning WITHOUT revealing the answer).\n"
         "RULE #6 (CLINICAL POSTURE & CONCISE BEDSIDE LABELS): Match `postura_decubito` realistically to the care setting — outpatient clinic / ambulatory patients MUST be seated or standing (NEVER supine unless genuinely bedridden/ED/ICU/acute trauma); dyspneic patients semi-recumbent/Fowler. "
         "Keep `postura_decubito`, `stato_coscienza`, `colorito_cute`, `ritmo_polso`, and `ossigenoterapia_ingresso` short, natural, complete clinical phrases (never add meta-comments such as word counts in parentheses).\n"
         "RULE #7 (TYPOGRAPHY): Prefer clean native Unicode symbols (α₁, β₂, ≥, ≤, ±, µg, °C, PaO₂, SpO₂, HCO₃⁻, Ca²⁺) rather than raw LaTeX. "
         "If `VERIFIED CLINICAL REFERENCES` is absent, set `spiegazione_fonti_integrata` to an empty string `\"\"` and do NOT claim external references were consulted.\n"
-        "RULE #8 (OPEN-ACCESS IMAGING QUERIES): For any ECG, X-ray, CT, MRI, ultrasound, microscopy, or distinctive dermatologic/physical sign, "
+        "RULE #8 (OPEN-ACCESS IMAGING QUERIES): For any ECG, X-ray, CT, MRI, ultrasound, microscopy, or distinctive dermatologic/physical sign ALREADY performed in `esami_effettuati`, "
         "populate `media_modality` (ecg | xray | ct | mri | ultrasound | clinical_photo | microscopy | none), a precise concise ENGLISH search query "
         "in `media_query_en` (e.g. 'right lower lobe pneumonia chest x-ray' or 'inferior STEMI 12 lead ECG'), and `desired_views` "
         "(e.g. ['frontal', 'lateral'] for 2-view chest X-ray, ['axial', 'coronal'] for CT, ['flair', 'dwi'] for MRI, or [] for single view). "
+        "In `workup` questions, NEVER request an image of the target diagnostic test being asked about. "
         "For distinctive visible physical exam signs (e.g., erythema migrans, malar rash, Kayser-Fleischer ring), set `physical_exam_media_query_en` in English; otherwise empty string.\n"
         "RULE #9 (NATURAL DEMOGRAPHIC & VITAL VARIATION): Invent fresh, naturally varied patient parameters for every case "
         "(initials, age, biological sex, weight, height, clinical setting, triage code, and vital signs) that are clinically and "
@@ -1229,11 +1815,19 @@ COMPLEXITY: {difficulty} ({diff_note})
 SELECTED ANKI FLASHCARDS:
 {cards_prompt}
 {ext_block}
-Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be valid JSON numbers, never strings):
+Generate a complete JSON object with EXACTLY these keys in this order (define `question_category`, `domanda`, and all 5 `opzioni` FIRST so the clinical vignette never leaks the answer; numeric fields MUST be valid JSON numbers, never strings):
 {{
+  "question_category": "{qcat_prompt_val}",
+  "domanda": "Clear, rigorous clinical question stem WITHOUT revealing the answer",
+  "opzioni": [
+    {{"testo": "Precise correct option", "corretta": true, "spiegazione": "Detailed clinical rationale naming clinical entities (never letters A-E)"}},
+    {{"testo": "Plausible distractor 1", "corretta": false, "spiegazione": "Why this option is incorrect or excluded (never reference letters A-E)"}},
+    {{"testo": "Plausible distractor 2", "corretta": false, "spiegazione": "Why this option is incorrect or excluded (never reference letters A-E)"}},
+    {{"testo": "Plausible distractor 3", "corretta": false, "spiegazione": "Why this option is incorrect or excluded (never reference letters A-E)"}},
+    {{"testo": "Plausible distractor 4", "corretta": false, "spiegazione": "Why this option is incorrect or excluded (never reference letters A-E)"}}
+  ],
   "titolo_catalogo": "Short non-spoiler syndromic title",
   "specialita": {spec_json},
-  "question_category": "diagnosis | workup | therapy | mechanism",
   "paziente": {{
     "iniziali": "{ex_init}",
     "eta": <number: realistic age in years (or decimal < 1 for infants) appropriate for this case>,
@@ -1263,14 +1857,14 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
   "esame_obiettivo": "Complete pertinent physical examination findings WITHOUT spoilers",
   "physical_exam_media_query_en": "Concise English clinical photo query if there is a distinctive visible sign, else empty string",
   "key_clues": ["exact phrase 1 from vignette", "exact phrase 2", "exact phrase 3"],
-  "attending_tip": "Concise Socratic clinical hint without revealing the answer",
+  "attending_tip": "Concise Socratic clinical hint without revealing the answer or referencing letters A-E",
   "esami_effettuati": [
     {{
-      "titolo_esame": "e.g. Targeted Blood Panel / ABG / 12-lead ECG / Chest X-ray (PA & Lateral)",
-      "unita_operativa": "Clinical Diagnostics Unit",
+      "titolo_esame": "Preliminary/pertinent exam only (array may be [] and MUST exclude the target exam in workup questions)",
+      "unita_operativa": "Clinical Diagnostics Unit (non-spoiler)",
       "categoria": "Laboratorio | Emogasanalisi | ECG | Imaging",
       "valori_tabella": [
-        {{"parametro": "Pertinent lab parameter name", "valore": "Case-appropriate measured value", "unita": "Unit", "range_rif": "Normal reference interval", "flag": "N | H | L | CRIT | POS | NEG"}}
+        {{"parametro": "Pertinent lab parameter name (non-spoiler)", "valore": "Case-appropriate measured value", "unita": "Unit", "range_rif": "Normal reference interval", "flag": "N | H | L | CRIT | POS | NEG"}}
       ],
       "referto_descrittivo": "Objective report description WITHOUT revealing the question answer",
       "tipo_grafico": "none | ecg | ega | imaging_card",
@@ -1287,14 +1881,6 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
         "imaging_segni_chiave": ["Objective finding 1"]
       }}
     }}
-  ],
-  "domanda": "Clear, rigorous clinical question stem",
-  "opzioni": [
-    {{"testo": "Precise correct option", "corretta": true, "spiegazione": "Detailed clinical rationale"}},
-    {{"testo": "Plausible distractor 1", "corretta": false, "spiegazione": "Why this option is incorrect or excluded"}},
-    {{"testo": "Plausible distractor 2", "corretta": false, "spiegazione": "Why this option is incorrect or excluded"}},
-    {{"testo": "Plausible distractor 3", "corretta": false, "spiegazione": "Why this option is incorrect or excluded"}},
-    {{"testo": "Plausible distractor 4", "corretta": false, "spiegazione": "Why this option is incorrect or excluded"}}
   ],
   "sintesi_diagnostico_terapeutica": "High-yield diagnostic and therapeutic summary according to guidelines",
   "perla_clinica": "High-yield clinical pearl (1–2 sentences)",
@@ -1313,7 +1899,7 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
             {"role": "user", "content": user_prompt},
         ],
         "temperature": 0.65,
-        "response_schema": SSM_QUESTION_RESPONSE_SCHEMA,
+        "response_schema": active_schema,
         "timeout": mcq_timeout,
         "max_output_tokens": 8192,
     }
@@ -1321,6 +1907,123 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
         chat_json_kw["stop_event"] = stop_event
     raw = llm.chat_json(**chat_json_kw)
     _check_stop()
+
+    def _inspect_raw_mcq(raw_obj: Any) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], list[str], list[str], list[str]]:
+        if not isinstance(raw_obj, dict):
+            return "", [], [], ["non-dict JSON response"], [], []
+        pres_check = str(raw_obj.get("presentazione_e_anamnesi") or "").strip()
+        r_opts = raw_obj.get("opzioni") if isinstance(raw_obj.get("opzioni"), list) else []
+        dedup_opts: list[dict[str, Any]] = []
+        seen_titles: set[str] = set()
+        for o in r_opts:
+            if not isinstance(o, dict):
+                continue
+            raw_t = str(o.get("testo") or o.get("opzione") or o.get("diagnosi") or "").strip()
+            if not raw_t:
+                continue
+            norm_t = re.sub(r"^[A-Ea-e][\)\.\:\-]\s*", "", raw_t).strip().lower()
+            if not norm_t or norm_t in seen_titles:
+                continue
+            seen_titles.add(norm_t)
+            dedup_opts.append(o)
+        corr_opts = [o for o in dedup_opts if _option_is_correct(o)]
+        struct_errs: list[str] = []
+        if len(pres_check) < 20:
+            struct_errs.append("missing or too-short clinical vignette (presentazione_e_anamnesi)")
+        if len(dedup_opts) < 5:
+            struct_errs.append(f"expected exactly 5 distinct options, got {len(dedup_opts)}")
+        if len(corr_opts) != 1:
+            struct_errs.append(f"expected exactly 1 correct option, got {len(corr_opts)}")
+        spoiler_hits: list[str] = []
+        psych_warns: list[str] = []
+        if not struct_errs and corr_opts:
+            cand_raw_t = str(corr_opts[0].get("testo") or corr_opts[0].get("opzione") or corr_opts[0].get("diagnosi") or "").strip()
+            cand_ans, _ = _split_inline_rationale(cand_raw_t)
+            cand_cat = (
+                question_type
+                if question_type in ("diagnosis", "workup", "therapy", "mechanism")
+                else str(raw_obj.get("question_category") or "diagnosis").strip().lower()
+            )
+            cand_extra = (
+                [t for t in (topic_query, eng_query, *(cards[0].cloze_targets[:3] if cards else [])) if t and len(str(t).strip()) >= 4]
+                if "diagnos" in cand_cat
+                else None
+            )
+            spoiler_hits = _detect_pre_answer_spoilers(raw_obj, cand_ans, cand_cat, extra_terms=cand_extra)
+            psych_warns = _check_option_psychometrics(dedup_opts)
+        return pres_check, dedup_opts, corr_opts, struct_errs, spoiler_hits, psych_warns
+
+    raw_pres_check, dedup_raw_opts, correct_raw_opts, struct_errs, spoiler_hits, psych_warns = _inspect_raw_mcq(raw)
+
+    # Single targeted corrective retry if structural defects, pre-answer spoilers, or psychometric flaws were detected
+    if (struct_errs or spoiler_hits or psych_warns) and (total_budget_deadline - time.monotonic()) >= 18.0:
+        _check_stop()
+        fix_reasons: list[str] = []
+        if struct_errs:
+            fix_reasons.append("STRUCTURAL DEFECTS: " + "; ".join(struct_errs))
+        if spoiler_hits:
+            fix_reasons.append(
+                "PRE-ANSWER SPOILERS DETECTED IN: "
+                + ", ".join(spoiler_hits[:8])
+                + " — rewrite those fields so the correct answer (and for workup questions, the target exam itself) is NEVER named, performed, or given away before answering."
+            )
+        if psych_warns:
+            fix_reasons.append("OPTION PSYCHOMETRIC FLAWS: " + "; ".join(psych_warns[:4]))
+        retry_timeout = min(40, max(8, int((total_budget_deadline - time.monotonic()) - (10.0 if fetch_media else 2.0))))
+        retry_kw: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+                {
+                    "role": "user",
+                    "content": (
+                        "QUALITY GATE REJECTION — Your previous draft failed mandatory validation:\n- "
+                        + "\n- ".join(fix_reasons)
+                        + "\nRegenerate the complete JSON object fixing ALL issues above while keeping EXACTLY 5 distinct homogeneous options (1 corretta: true, 4 corretta: false) and ZERO spoilers in any pre-answer field."
+                    ),
+                },
+            ],
+            "temperature": 0.35,
+            "response_schema": active_schema,
+            "timeout": retry_timeout,
+            "max_output_tokens": 8192,
+        }
+        if stop_event is not None:
+            retry_kw["stop_event"] = stop_event
+        try:
+            retry_raw = llm.chat_json(**retry_kw)
+            _check_stop()
+            r_pres, r_dedup, r_corr, r_struct, r_spoil, r_psych = _inspect_raw_mcq(retry_raw)
+            adopt_retry = False
+            if struct_errs and not r_struct:
+                adopt_retry = True
+            elif not r_struct and (len(r_spoil) + len(r_psych)) <= (len(spoiler_hits) + len(psych_warns)):
+                adopt_retry = True
+            elif struct_errs and r_struct:
+                adopt_retry = True
+            if adopt_retry:
+                raw = retry_raw
+                raw_pres_check, dedup_raw_opts, correct_raw_opts, struct_errs, spoiler_hits, psych_warns = (
+                    r_pres, r_dedup, r_corr, r_struct, r_spoil, r_psych
+                )
+        except (GenerationCancelledError, LLMRequestCancelledError):
+            raise
+        except Exception:
+            if struct_errs:
+                raise
+
+    if len(raw_pres_check) < 20 or len(dedup_raw_opts) < 5 or len(correct_raw_opts) != 1:
+        raise ValueError(
+            tr(
+                ui_lang,
+                it="Risposta del modello incompleta o incoerente (vignetta mancante, meno di 5 opzioni valide o numero errato di risposte corrette). Clicca «Riprova».",
+                en="Incomplete or inconsistent model response (missing vignette, fewer than 5 valid options, or invalid number of correct answers). Click «Retry».",
+                es="Respuesta incompleta o incoherente del modelo (falta viñeta, menos de 5 opciones válidas o número incorrecto de respuestas correctas). Pulsa «Reintentar».",
+                fr="Réponse incomplète ou incohérente du modèle (vignette manquante, moins de 5 options valides ou nombre invalide de bonnes réponses). Cliquez sur « Réessayer ».",
+                de="Unvollständige oder inkonsistente Modellantwort (Fallvignette fehlt, weniger als 5 gültige Optionen oder ungültige Anzahl richtiger Antworten). Klicke auf «Erneut versuchen».",
+            )
+        )
 
     paz = raw.get("paziente") if isinstance(raw.get("paziente"), dict) else {}
     def_iniziali = tr(q_lang, it="Paziente", en="Patient", es="Paciente", fr="Patient", de="Patient")
@@ -1337,7 +2040,17 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
     def_reparto = tr(q_lang, it="Area Clinica", en="Clinical Care", es="Área Clínica", fr="Service Clinique", de="Klinische Abteilung")
     paz["reparto"] = _clean_short_chip(paz.get("reparto"), max_len=56, fallback=def_reparto)
     if not str(paz.get("codice_triage") or "").strip():
-        paz["codice_triage"] = "Giallo"
+        is_outpatient = bool(
+            re.search(
+                r"\b(?:ambulatori\w*|ambulan(?:z\b|t\w*)|\w*praxis|outpatient|cl[ií]nic\w*|cabinet|studio\s+medic\w*|consult\w*|office)\b",
+                paz["reparto"].lower(),
+            )
+        )
+        paz["codice_triage"] = (
+            tr(q_lang, it="Verde", en="Green", es="Verde", fr="Vert", de="Grün")
+            if is_outpatient
+            else tr(q_lang, it="Giallo", en="Yellow", es="Amarillo", fr="Jaune", de="Gelb")
+        )
     paz["motivo_ingresso"] = _truncate_sentence_safe(
         str(paz.get("motivo_ingresso") or "").strip(),
         180,
@@ -1345,10 +2058,23 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
     paz["aspetto_generale"] = _truncate_sentence_safe(str(paz.get("aspetto_generale") or "").strip(), 240)
 
     vit = raw.get("parametri_vitali") if isinstance(raw.get("parametri_vitali"), dict) else {}
-    for k, dv in [
-        ("pa_sistolica", 128), ("pa_diastolica", 78), ("fc", 86),
-        ("fr", 17), ("spo2", 96), ("tc", 36.8), ("gcs", 15),
-    ]:
+    if eta_num < 12.0:
+        ped_vt = get_vital_thresholds(eta_num)
+        vital_defaults = [
+            ("pa_sistolica", round((ped_vt["pa_sistolica"]["warn_low"] + ped_vt["pa_sistolica"]["warn_high"]) * 0.5)),
+            ("pa_diastolica", round((ped_vt["pa_diastolica"]["warn_low"] + ped_vt["pa_diastolica"]["warn_high"]) * 0.5)),
+            ("fc", round((ped_vt["fc"]["warn_low"] + ped_vt["fc"]["warn_high"]) * 0.5)),
+            ("fr", round((ped_vt["fr"]["warn_low"] + ped_vt["fr"]["warn_high"]) * 0.5)),
+            ("spo2", 98),
+            ("tc", 36.8),
+            ("gcs", 15),
+        ]
+    else:
+        vital_defaults = [
+            ("pa_sistolica", 128), ("pa_diastolica", 78), ("fc", 86),
+            ("fr", 17), ("spo2", 96), ("tc", 36.8), ("gcs", 15),
+        ]
+    for k, dv in vital_defaults:
         num_v = _parse_number(vit.get(k), float(dv))
         lo, hi = VITAL_PHYSIOLOGICAL_BOUNDS[k]
         num_v = max(lo, min(hi, num_v))
@@ -1385,47 +2111,57 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
     )
 
     raw_opts = raw.get("opzioni") if isinstance(raw.get("opzioni"), list) else []
-    dedup_raw_opts: list[dict[str, Any]] = []
-    seen_raw_titles: set[str] = set()
-    for o in raw_opts:
-        if not isinstance(o, dict):
-            continue
-        raw_t = str(o.get("testo") or o.get("opzione") or o.get("diagnosi") or "").strip()
-        if not raw_t:
-            continue
-        norm_t = re.sub(r"^[A-Ea-e][\)\.\:\-]\s*", "", raw_t).strip().lower()
-        if not norm_t or norm_t in seen_raw_titles:
-            continue
-        seen_raw_titles.add(norm_t)
-        dedup_raw_opts.append(o)
-    correct_raw_opts = [o for o in dedup_raw_opts if bool(o.get("corretta") or o.get("is_correct"))]
-    raw_pres_check = str(raw.get("presentazione_e_anamnesi") or "").strip()
-    if len(raw_pres_check) < 20 or len(dedup_raw_opts) < 4 or len(correct_raw_opts) != 1:
-        raise ValueError(
-            tr(
-                ui_lang,
-                it="Risposta del modello incompleta o incoerente (vignetta mancante, meno di 4 opzioni valide o numero errato di risposte corrette). Clicca «Riprova».",
-                en="Incomplete or inconsistent model response (missing vignette, fewer than 4 valid options, or invalid number of correct answers). Click «Retry».",
-                es="Respuesta incompleta o incoherente del modelo (falta viñeta, menos de 4 opciones válidas o número incorrecto de respuestas correctas). Pulsa «Reintentar».",
-                fr="Réponse incomplète ou incohérente du modèle (vignette manquante, moins de 4 options valides ou nombre invalide de bonnes réponses). Cliquez sur « Réessayer ».",
-                de="Unvollständige oder inkonsistente Modellantwort (Fallvignette fehlt, weniger als 4 gültige Optionen oder ungültige Anzahl richtiger Antworten). Klicke auf «Erneut versuchen».",
-            )
-        )
-
-    opzioni = finalize_ssm_options(
+    opzioni, letter_map = _finalize_ssm_options_with_map(
         raw_options=raw_opts,
         fallback_answer=topic_query or core_concept,
         lang=q_lang,
     )
     true_opt = next((o for o in opzioni if o["corretta"]), opzioni[0])
     true_answer = true_opt["testo"]
-    q_cat = str(raw.get("question_category") or question_type or "diagnosis").strip().lower()
+    q_cat = (
+        question_type
+        if question_type in ("diagnosis", "workup", "therapy", "mechanism")
+        else str(raw.get("question_category") or "diagnosis").strip().lower()
+    )
     spoiler_guard = true_answer
+    extra_spoiler_terms = (
+        [t for t in (topic_query, eng_query, *(cards[0].cloze_targets[:3] if cards else [])) if t and len(str(t).strip()) >= 4]
+        if "diagnos" in q_cat
+        else None
+    )
 
-    paz["motivo_ingresso"] = _sanitize_spoiler(str(paz["motivo_ingresso"]), spoiler_guard, lang=q_lang, question_category=q_cat)
-    paz["aspetto_generale"] = _sanitize_spoiler(str(paz["aspetto_generale"]), spoiler_guard, lang=q_lang, question_category=q_cat)
-    pres_txt = _sanitize_spoiler(raw_pres_check, spoiler_guard, lang=q_lang, question_category=q_cat)
-    eo_txt = _sanitize_spoiler(str(raw.get("esame_obiettivo") or ""), spoiler_guard, lang=q_lang, question_category=q_cat)
+    def _sc(val: str) -> str:
+        return _sanitize_spoiler(val, spoiler_guard, lang=q_lang, question_category=q_cat, extra_terms=extra_spoiler_terms)
+
+    def _sc_chip_with_fallback(val: str, fallback: str) -> str:
+        orig = str(val or "").strip()
+        san = _sc(orig)
+        if san != orig:
+            return fallback
+        return san
+
+    def_diag_uo = tr(
+        q_lang,
+        it="Servizio di Diagnostica",
+        en="Diagnostics Unit",
+        es="Servicio de Diagnóstico",
+        fr="Service de Diagnostic",
+        de="Diagnostikabteilung",
+    )
+    def_pulse_alt = tr(q_lang, it="Irregolare", en="Irregular", es="Irregular", fr="Irrégulier", de="Unregelmäßig")
+    def_o2_alt = tr(q_lang, it="O₂ supplementare", en="supplemental O₂", es="O₂ suplementario", fr="O₂ supplémentaire", de="O₂-Gabe")
+    def_spec = tr(q_lang, it="Medicina Clinica", en="Clinical Medicine", es="Medicina Clínica", fr="Médecine Clinique", de="Klinische Medizin")
+
+    paz["reparto"] = _sc_chip_with_fallback(paz["reparto"], def_reparto)
+    paz["motivo_ingresso"] = _sc(str(paz["motivo_ingresso"]))
+    paz["aspetto_generale"] = _sc(str(paz["aspetto_generale"]))
+    paz["postura_decubito"] = _sc(str(paz["postura_decubito"]))
+    paz["stato_coscienza"] = _sc(str(paz["stato_coscienza"]))
+    paz["colorito_cute"] = _sc(str(paz["colorito_cute"]))
+    vit["ritmo_polso"] = _sc_chip_with_fallback(vit["ritmo_polso"], def_pulse_alt)
+    vit["ossigenoterapia_ingresso"] = _sc_chip_with_fallback(vit["ossigenoterapia_ingresso"], def_o2_alt)
+    pres_txt = _sc(raw_pres_check)
+    eo_txt = _sc(str(raw.get("esame_obiettivo") or ""))
 
     cleaned_reports: list[dict[str, Any]] = []
     raw_reports = raw.get("esami_effettuati") if isinstance(raw.get("esami_effettuati"), list) else []
@@ -1436,10 +2172,19 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
         dg_clean = dict(dg_raw)
         if isinstance(dg_clean.get("imaging_segni_chiave"), list):
             dg_clean["imaging_segni_chiave"] = [
-                _sanitize_spoiler(str(x), spoiler_guard, lang=q_lang, question_category=q_cat)
+                _sc(str(x))
                 for x in dg_clean["imaging_segni_chiave"]
             ]
         raw_vtbl = rep.get("valori_tabella") if isinstance(rep.get("valori_tabella"), list) else []
+        cleaned_vtbl: list[dict[str, Any]] = []
+        for r in raw_vtbl:
+            if not isinstance(r, dict):
+                continue
+            rc = dict(r)
+            for rk in ("parametro", "valore", "unita", "range_rif"):
+                if rk in rc and rc[rk] is not None:
+                    rc[rk] = _sc(str(rc[rk]))
+            cleaned_vtbl.append(_reconcile_lab_row_flag(rc))
         raw_dviews = rep.get("desired_views")
         if isinstance(raw_dviews, str) and raw_dviews.strip():
             dviews_list = [raw_dviews.strip().lower()]
@@ -1447,52 +2192,45 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
             dviews_list = [str(v).strip().lower() for v in raw_dviews if isinstance(v, str) and v.strip()][:2]
         else:
             dviews_list = []
-        cleaned_reports.append(
-            {
-                "titolo_esame": _sanitize_spoiler(
-                    str(
-                        rep.get("titolo_esame")
-                        or tr(
-                            q_lang,
-                            it="Accertamento Diagnostico",
-                            en="Diagnostic Study",
-                            es="Estudio Diagnóstico",
-                            fr="Examen Diagnostique",
-                            de="Diagnostische Untersuchung",
-                        )
-                    ),
-                    spoiler_guard,
-                    lang=q_lang,
-                    question_category=q_cat,
-                ),
-                "unita_operativa": str(
-                    rep.get("unita_operativa")
+        cleaned_rep = {
+            "titolo_esame": _sc(
+                str(
+                    rep.get("titolo_esame")
                     or tr(
                         q_lang,
-                        it="Servizio di Diagnostica",
-                        en="Diagnostics Unit",
-                        es="Servicio de Diagnóstico",
-                        fr="Service de Diagnostic",
-                        de="Diagnostikabteilung",
+                        it="Accertamento Diagnostico",
+                        en="Diagnostic Study",
+                        es="Estudio Diagnóstico",
+                        fr="Examen Diagnostique",
+                        de="Diagnostische Untersuchung",
                     )
-                ),
-                "categoria": str(rep.get("categoria") or "Laboratorio"),
-                "valori_tabella": [r for r in raw_vtbl if isinstance(r, dict)],
-                "referto_descrittivo": _sanitize_spoiler(
-                    str(rep.get("referto_descrittivo") or ""),
-                    spoiler_guard,
-                    lang=q_lang,
-                    question_category=q_cat,
-                ),
-                "tipo_grafico": str(rep.get("tipo_grafico") or "none"),
-                "media_modality": str(rep.get("media_modality") or "").strip().lower(),
-                "media_query_en": str(rep.get("media_query_en") or "").strip(),
-                "desired_views": dviews_list,
-                "dati_grafico": dg_clean,
-                "open_access_media": None,
-                "open_access_media_list": [],
-            }
+                )
+            ),
+            "unita_operativa": _sc_chip_with_fallback(
+                str(rep.get("unita_operativa") or def_diag_uo),
+                def_diag_uo,
+            ),
+            "categoria": str(rep.get("categoria") or "Laboratorio"),
+            "valori_tabella": cleaned_vtbl,
+            "referto_descrittivo": _sc(str(rep.get("referto_descrittivo") or "")),
+            "tipo_grafico": str(rep.get("tipo_grafico") or "none"),
+            "media_modality": str(rep.get("media_modality") or "").strip().lower(),
+            "media_query_en": str(rep.get("media_query_en") or "").strip(),
+            "desired_views": dviews_list,
+            "dati_grafico": dg_clean,
+            "open_access_media": None,
+            "open_access_media_list": [],
+        }
+        _reconcile_ega_report(cleaned_rep)
+        cleaned_reports.append(cleaned_rep)
+
+    media_secret_terms = " || ".join(
+        dict.fromkeys(
+            t.strip()
+            for t in (spoiler_guard, topic_query, eng_query)
+            if t and str(t).strip()
         )
+    )
 
     eo_media: list[dict[str, Any]] = []
     if fetch_media and media_provider is not None:
@@ -1515,7 +2253,7 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
                 if hasattr(media_provider, "fetch_all_for_report"):
                     imgs = media_provider.fetch_all_for_report(
                         rep,
-                        secret_diagnosis=spoiler_guard or topic_query,
+                        secret_diagnosis=media_secret_terms,
                         lang=q_lang,
                         llm_client=llm,
                         llm_model=model,
@@ -1524,7 +2262,7 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
                     )
                 else:
                     single = media_provider.fetch_for_report(
-                        rep, secret_diagnosis=spoiler_guard or topic_query, lang=q_lang
+                        rep, secret_diagnosis=media_secret_terms, lang=q_lang
                     )
                     imgs = [single] if single else []
                 rep["open_access_media_list"] = list(imgs or [])
@@ -1541,7 +2279,7 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
                 if pe_q_en or eo_txt:
                     eo_media = media_provider.fetch_for_physical_exam(
                         eo_txt,
-                        secret_diagnosis=spoiler_guard or topic_query,
+                        secret_diagnosis=media_secret_terms,
                         lang=q_lang,
                         ai_query_en=pe_q_en,
                         llm_client=llm,
@@ -1610,15 +2348,39 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
         )
 
     raw_clues = raw.get("key_clues") if isinstance(raw.get("key_clues"), list) else []
-    key_clues = [
-        _sanitize_spoiler(str(c).strip(), spoiler_guard, lang=q_lang, question_category=q_cat)
-        for c in raw_clues
-        if isinstance(c, str) and len(c.strip()) >= 4
-    ][:6]
+    searchable_case_plain = re.sub(
+        r"\*{1,2}([^*]+?)\*{1,2}",
+        r"\1",
+        "\n".join(
+            [
+                pres_txt,
+                eo_txt,
+                str(paz.get("motivo_ingresso") or ""),
+                str(paz.get("aspetto_generale") or ""),
+                *(str(r.get("referto_descrittivo") or "") for r in cleaned_reports),
+            ]
+        ),
+    ).lower()
+    key_clues: list[str] = []
+    seen_clues: set[str] = set()
+    for c in raw_clues:
+        if not isinstance(c, str):
+            continue
+        clean_c = re.sub(r"\*{1,2}([^*]+?)\*{1,2}", r"\1", _sc(c.strip())).strip()
+        if len(clean_c) < 4:
+            continue
+        low_c = clean_c.lower()
+        if low_c in seen_clues or low_c not in searchable_case_plain:
+            continue
+        seen_clues.add(low_c)
+        key_clues.append(clean_c)
+        if len(key_clues) >= 6:
+            break
 
+    raw_tip = _remap_option_letter_refs(_sc(str(raw.get("attending_tip") or "").strip()), letter_map)
     attending_tip = _truncate_sentence_safe(
-        _sanitize_spoiler(str(raw.get("attending_tip") or "").strip(), spoiler_guard, lang=q_lang, question_category=q_cat),
-        280,
+        _scrub_exclusive_answer_terms_in_tip(raw_tip, opzioni, q_lang, q_cat),
+        160,
     )
     default_stem = tr(
         q_lang,
@@ -1628,17 +2390,22 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
         fr="Laquelle des propositions suivantes est la plus appropriée ?",
         de="Welche der folgenden Antworten ist am zutreffendsten?",
     )
-    domanda_txt = str(raw.get("domanda") or raw.get("domanda_ssm") or default_stem).strip()
-    perla_txt = str(raw.get("perla_clinica") or raw.get("perla_ssm") or "").strip()
-    def_spec = tr(q_lang, it="Medicina Clinica", en="Clinical Medicine", es="Medicina Clínica", fr="Médecine Clinique", de="Klinische Medizin")
+    domanda_txt = _sc(str(raw.get("domanda") or raw.get("domanda_ssm") or default_stem).strip()) or default_stem
+    perla_txt = _remap_option_letter_refs(str(raw.get("perla_clinica") or raw.get("perla_ssm") or "").strip(), letter_map)
+    sintesi_txt = _remap_option_letter_refs(str(raw.get("sintesi_diagnostico_terapeutica") or "").strip(), letter_map)
+    collegamento_txt = _remap_option_letter_refs(str(raw.get("collegamento_flashcard") or "").strip(), letter_map)
+    spec_out = _sc_chip_with_fallback(str(raw.get("specialita") or topic_info["specialty"] or def_spec), def_spec)
     src_synth_out = str(raw.get("spiegazione_fonti_integrata") or "").strip() if (sources_meta or web_brief.strip()) else ""
     web_grounding_status = "disabled" if not do_web else ("verified" if web_sources else "unavailable")
+    rag_grounding_status = "disabled" if (source_mode == "cards_only" or not do_rag) else ("verified" if rag_chunks else "unavailable")
 
     return {
         "question_index": int(question_index),
         "question_language": q_lang,
+        "source_mode": str(source_mode or "hybrid"),
         "web_grounding_status": web_grounding_status,
-        "titolo_catalogo": _sanitize_spoiler(
+        "rag_grounding_status": rag_grounding_status,
+        "titolo_catalogo": _sc(
             str(
                 raw.get("titolo_catalogo")
                 or tr(
@@ -1649,12 +2416,9 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
                     fr=f"Cas Clinique #{question_index + 1}",
                     de=f"Klinischer Fall #{question_index + 1}",
                 )
-            ),
-            spoiler_guard,
-            lang=q_lang,
-            question_category=q_cat,
+            )
         ),
-        "specialita": str(raw.get("specialita") or topic_info["specialty"] or def_spec),
+        "specialita": spec_out,
         "difficolta": str(difficulty or "Intermedio"),
         "question_category": q_cat,
         "paziente": paz,
@@ -1671,9 +2435,9 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
         "opzioni": opzioni,
         "correct_letter": true_opt["letter"],
         "correct_text": true_answer,
-        "sintesi_diagnostico_terapeutica": str(raw.get("sintesi_diagnostico_terapeutica") or "").strip(),
+        "sintesi_diagnostico_terapeutica": sintesi_txt,
         "perla_clinica": perla_txt,
-        "collegamento_flashcard": str(raw.get("collegamento_flashcard") or "").strip(),
+        "collegamento_flashcard": collegamento_txt,
         "spiegazione_fonti_integrata": src_synth_out,
         "sintesi_evidenze_web": _truncate_sentence_safe(web_brief, 2800) if web_brief.strip() else "",
         "sources": sources_meta,
@@ -1684,6 +2448,8 @@ Generate a complete JSON object with EXACTLY these keys (numeric fields MUST be 
                 "deck_name": c.deck_name,
                 "tags": c.tags[:8],
                 "front_preview": _truncate_sentence_safe((c.front_text or c.full_text), 260),
+                "back_preview": _truncate_sentence_safe((c.back_text or ""), 320),
+                "extra_preview": _truncate_sentence_safe((c.extra_text or ""), 200),
                 "cloze_targets": c.cloze_targets[:5],
             }
             for c in cards
@@ -1703,18 +2469,34 @@ def answer_ssm_tutor_chat_with_sources(
     guideline_profile: str = "it_eu",
     guideline_conflict_mode: str = "local_priority",
     stop_event: Optional[threading.Event] = None,
+    source_mode: str | None = None,
 ) -> tuple[str, list[str]]:
     """Interactive post-answer AI Tutor discussion returning (markdown_text, verified_https_urls)."""
     lang_dir = get_prompt_language_instruction(lang)
-    gl_policy = build_guideline_policy_prompt_block(guideline_profile, guideline_conflict_mode, lang)
+    eff_source_mode = str(source_mode or question.get("source_mode") or "hybrid").strip().lower()
+    resolved_gl = resolve_guideline_profile(guideline_profile, lang)
+    gl_policy = build_guideline_policy_prompt_block(
+        resolved_gl,
+        guideline_conflict_mode,
+        lang,
+        source_mode=eff_source_mode,
+    )
     opt_summary = "\n".join(
         f"- {o['letter']}) {o['testo']} [{'CORRETTA' if o.get('corretta') else 'errata'}]: {o.get('spiegazione', '')}"
         for o in (question.get("opzioni") or [])
     )
+    paz = question.get("paziente") if isinstance(question.get("paziente"), dict) else {}
+    patient_summary = (
+        f"{paz.get('iniziali', 'Patient')}, age {paz.get('eta', '?')}y, sex {paz.get('sesso', '?')}, "
+        f"weight {paz.get('peso_kg', '?')} kg, height {paz.get('altezza_cm', '?')} cm, "
+        f"setting: {paz.get('reparto', '?')}, chief complaint: {paz.get('motivo_ingresso', '')}, "
+        f"general: {paz.get('aspetto_generale', '')}, posture: {paz.get('postura_decubito', '')}, "
+        f"consciousness: {paz.get('stato_coscienza', '')}, skin: {paz.get('colorito_cute', '')}"
+    ) if paz else ""
     vit = question.get("parametri_vitali") if isinstance(question.get("parametri_vitali"), dict) else {}
     vitals_summary = (
         f"BP {vit.get('pa_sistolica', '?')}/{vit.get('pa_diastolica', '?')} mmHg, "
-        f"HR {vit.get('fc', '?')} bpm, RR {vit.get('fr', '?')}/min, "
+        f"HR {vit.get('fc', '?')} bpm ({vit.get('ritmo_polso', '')}), RR {vit.get('fr', '?')}/min, "
         f"SpO2 {vit.get('spo2', '?')}% ({vit.get('ossigenoterapia_ingresso', '')}), "
         f"T {vit.get('tc', '?')}°C, GCS {vit.get('gcs', '?')}/15"
     ) if vit else ""
@@ -1736,10 +2518,17 @@ def answer_ssm_tutor_chat_with_sources(
         for s in (question.get("sources") or [])[:5]
     )
     src_summary = _wrap_untrusted_data("case_references", src_summary_raw) if src_summary_raw else ""
-    card_summary_raw = "\n".join(
-        f"- [{c.get('deck_name')}] {c.get('front_preview', '')}"
-        for c in (question.get("source_cards") or [])[:2]
-    )
+    card_lines: list[str] = []
+    for c in (question.get("source_cards") or [])[:2]:
+        if not isinstance(c, dict):
+            continue
+        parts_c = [f"[{c.get('deck_name', '')}] Front: {c.get('front_preview', '')}"]
+        if c.get("back_preview"):
+            parts_c.append(f"Back: {c.get('back_preview')}")
+        if c.get("extra_preview"):
+            parts_c.append(f"Extra: {c.get('extra_preview')}")
+        card_lines.append("- " + " | ".join(parts_c))
+    card_summary_raw = "\n".join(card_lines)
     card_summary = _wrap_untrusted_data("source_flashcards", card_summary_raw) if card_summary_raw else ""
     vign = question.get("vignetta_clinica") or {}
     domanda = question.get("domanda") or question.get("domanda_ssm") or ""
@@ -1764,6 +2553,7 @@ def answer_ssm_tutor_chat_with_sources(
         {
             "role": "user",
             "content": (
+                f"PATIENT: {patient_summary}\n"
                 f"CLINICAL CASE:\n{vign.get('presentazione_e_anamnesi', '')}\n"
                 f"VITALS: {vitals_summary}\n"
                 f"PE: {vign.get('esame_obiettivo', '')}\n"
@@ -1778,7 +2568,17 @@ def answer_ssm_tutor_chat_with_sources(
                 f"REFERENCES:\n{src_summary}"
             ),
         },
-        {"role": "assistant", "content": "Perfetto, chiedimi pure qualsiasi approfondimento clinico o sulle linee guida." if normalize_lang(lang) == "it" else "Sure, ask me anything about this clinical case or the guidelines."},
+        {
+            "role": "assistant",
+            "content": tr(
+                lang,
+                it="Perfetto, chiedimi pure qualsiasi approfondimento clinico o sulle linee guida.",
+                en="Sure, ask me anything about this clinical case or the guidelines.",
+                es="Perfecto, pregúntame cualquier duda clínica o sobre las guías.",
+                fr="Parfait, pose-moi toute question clinique ou sur les recommandations.",
+                de="Gerne, frag mich alles zu diesem klinischen Fall oder den Leitlinien.",
+            ),
+        },
     ]
     for turn in (chat_history or [])[-8:]:
         if turn.get("q"):
@@ -1854,6 +2654,7 @@ def answer_ssm_tutor_chat(
     guideline_profile: str = "it_eu",
     guideline_conflict_mode: str = "local_priority",
     stop_event: Optional[threading.Event] = None,
+    source_mode: str | None = None,
 ) -> str:
     """Interactive post-answer AI Tutor discussion powered by Gemini (+ optional native Web Search)."""
     ans, _verified_urls = answer_ssm_tutor_chat_with_sources(
@@ -1868,5 +2669,6 @@ def answer_ssm_tutor_chat(
         guideline_profile=guideline_profile,
         guideline_conflict_mode=guideline_conflict_mode,
         stop_event=stop_event,
+        source_mode=source_mode,
     )
     return ans

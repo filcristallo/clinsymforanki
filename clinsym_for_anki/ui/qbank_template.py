@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ..core.visuals import VITAL_THRESHOLDS
+from ..core.visuals import PEDIATRIC_VITAL_THRESHOLDS, VITAL_THRESHOLDS
 
 
 def encode_safe_js_json(obj: Any) -> str:
@@ -1321,6 +1321,28 @@ QBANK_SCRIPT_JS = r"""
   var CLINSYM_GITHUB_URL = "https://github.com/filcristallo/clinsymforanki";
   var CLINSYM_COFFEE_URL = "https://buymeacoffee.com/filippocristallo";
   var VITAL_THRESHOLDS = __VITAL_THRESHOLDS_JSON__;
+  var PEDIATRIC_VITAL_THRESHOLDS = __PEDIATRIC_VITAL_THRESHOLDS_JSON__;
+
+  function getVitalThresholdsForAge(ageYears) {
+    if (!Number.isFinite(ageYears) || ageYears >= 12 || !Array.isArray(PEDIATRIC_VITAL_THRESHOLDS)) {
+      return VITAL_THRESHOLDS;
+    }
+    for (var i = 0; i < PEDIATRIC_VITAL_THRESHOLDS.length; i++) {
+      var band = PEDIATRIC_VITAL_THRESHOLDS[i];
+      if (band && ageYears < band.max_age && band.thresholds) {
+        var merged = {};
+        var k;
+        for (k in VITAL_THRESHOLDS) {
+          if (Object.prototype.hasOwnProperty.call(VITAL_THRESHOLDS, k)) merged[k] = VITAL_THRESHOLDS[k];
+        }
+        for (k in band.thresholds) {
+          if (Object.prototype.hasOwnProperty.call(band.thresholds, k)) merged[k] = band.thresholds[k];
+        }
+        return merged;
+      }
+    }
+    return VITAL_THRESHOLDS;
+  }
 
   function cleanChipLabel(val) {
     return String(val || "")
@@ -1892,11 +1914,49 @@ QBANK_SCRIPT_JS = r"""
     return fallback;
   }
 
+  function splitInlineStyleAtoms(baseAtoms) {
+    var outAtoms = [];
+    var rx = /\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*/g;
+    for (var i = 0; i < baseAtoms.length; i++) {
+      var a = baseAtoms[i];
+      if (a.type !== "text") {
+        outAtoms.push(a);
+        continue;
+      }
+      var s = a.text;
+      rx.lastIndex = 0;
+      var last = 0;
+      var m;
+      while ((m = rx.exec(s)) !== null) {
+        if (m.index > last) {
+          outAtoms.push({ type: "text", text: s.slice(last, m.index), style: "" });
+        }
+        if (m[1] !== undefined) {
+          outAtoms.push({ type: "text", text: m[1], style: "strong" });
+        } else if (m[2] !== undefined) {
+          outAtoms.push({ type: "text", text: m[2], style: "em" });
+        }
+        last = rx.lastIndex;
+      }
+      if (last < s.length) {
+        outAtoms.push({ type: "text", text: s.slice(last), style: "" });
+      }
+    }
+    return outAtoms;
+  }
+
+  function wrapStyledChunk(rawChunk, style) {
+    var c = esc(rawChunk);
+    if (style === "strong") return "<strong>" + c + "</strong>";
+    if (style === "em") return "<em>" + c + "</em>";
+    return c;
+  }
+
   /* Atom-based LaTeX-aware highlighter: zero coordinate drift with DOM preRange.toString().length */
   function applyCluesAndHighlights(rawText, clues, showClues, userHighlights, fieldName) {
     var text = String(rawText || "").replace(/\r\n?/g, "\n");
     if (!text) return "";
-    var atoms = tokenizeMathSegments(text);
+    var atoms = splitInlineStyleAtoms(tokenizeMathSegments(text));
     var renderedPlain = atoms.map(function(a) { return a.type === "text" ? a.text : a.plain; }).join("");
     var spans = [];
 
@@ -1907,7 +1967,7 @@ QBANK_SCRIPT_JS = r"""
     function collectMatches(terms, clsName, minLen) {
       if (!Array.isArray(terms)) return;
       terms.forEach(function(term) {
-        var normPlain = tokenizeMathSegments(String(term || "").trim())
+        var normPlain = splitInlineStyleAtoms(tokenizeMathSegments(String(term || "").trim()))
           .map(function(a) { return a.type === "text" ? a.text : a.plain; }).join("").trim();
         if (normPlain.length < minLen) return;
         try {
@@ -1941,7 +2001,7 @@ QBANK_SCRIPT_JS = r"""
     }
 
     if (!spans.length) {
-      return atoms.map(function(a) { return a.type === "text" ? esc(a.text) : a.html; }).join("");
+      return atoms.map(function(a) { return a.type === "text" ? wrapStyledChunk(a.text, a.style) : a.html; }).join("");
     }
 
     function spanStateAt(a, b) {
@@ -1977,18 +2037,19 @@ QBANK_SCRIPT_JS = r"""
         var s0 = cuts[ci], s1 = cuts[ci + 1];
         if (s0 >= s1) continue;
         var cls = spanStateAt(s0, s1);
-        var chunk = esc(atom.text.slice(s0 - aStart, s1 - aStart));
+        var chunk = wrapStyledChunk(atom.text.slice(s0 - aStart, s1 - aStart), atom.style);
         out += cls ? ('<mark class="' + cls + '">' + chunk + '</mark>') : chunk;
       }
     }
     return out;
   }
 
-  function vitalSeverity(kind, val, extraVal) {
+  function vitalSeverity(kind, val, extraVal, thresholdsObj) {
     if (!Number.isFinite(val)) return ["warn", T("vit_nd", "N/D")];
+    var vt = thresholdsObj || VITAL_THRESHOLDS;
     if (kind === "pas") {
-      var tp = VITAL_THRESHOLDS.pa_sistolica;
-      var td = VITAL_THRESHOLDS.pa_diastolica;
+      var tp = vt.pa_sistolica;
+      var td = vt.pa_diastolica;
       var hasPad = Number.isFinite(extraVal);
       if (val >= tp.crit_high || val < tp.crit_low || (hasPad && (extraVal >= td.crit_high || extraVal < td.crit_low))) {
         return ["crit", T("vit_crit", "CRITICO")];
@@ -1999,19 +2060,19 @@ QBANK_SCRIPT_JS = r"""
       return ["ok", T("vit_norm", "NORMALE")];
     }
     if (kind === "fc") {
-      var tf = VITAL_THRESHOLDS.fc;
+      var tf = vt.fc;
       return (val > tf.crit_high || val < tf.crit_low) ? ["crit", T("vit_crit", "CRITICO")] : ((val > tf.warn_high || val < tf.warn_low) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
     }
     if (kind === "fr") {
-      var trr = VITAL_THRESHOLDS.fr;
+      var trr = vt.fr;
       return (val > trr.crit_high || val < trr.crit_low) ? ["crit", T("vit_crit", "CRITICO")] : ((val > trr.warn_high || val < trr.warn_low) ? ["warn", T("vit_alt", "ALTERATO")] : ["ok", T("vit_norm", "NORMALE")]);
     }
     if (kind === "spo2") {
-      var ts = VITAL_THRESHOLDS.spo2;
+      var ts = vt.spo2;
       return (val <= ts.crit_low) ? ["crit", T("vit_hypox", "IPOSSIEMIA")] : ((val <= ts.warn_low) ? ["warn", T("vit_low_o2", "RIDOTTA")] : ["ok", T("vit_norm", "NORMALE")]);
     }
     if (kind === "tc") {
-      var tt = VITAL_THRESHOLDS.tc;
+      var tt = vt.tc;
       if (val >= tt.crit_high || val < tt.crit_low) {
         return ["crit", val < tt.crit_low ? T("vit_hypo", "IPOTERMIA") : T("vit_feb", "FEBBRILE")];
       }
@@ -2021,7 +2082,7 @@ QBANK_SCRIPT_JS = r"""
       return ["ok", T("vit_afeb", "APIRETICO")];
     }
     if (kind === "gcs") {
-      var tg = VITAL_THRESHOLDS.gcs;
+      var tg = vt.gcs;
       return (val <= tg.crit_low) ? ["crit", T("vit_alt", "ALTERATO")] : ((val < tg.warn_low) ? ["warn", T("vit_drowsy", "SOPORE")] : ["ok", T("vit_intact", "INTEGRO")]);
     }
     return ["ok", "OK"];
@@ -2191,8 +2252,9 @@ QBANK_SCRIPT_JS = r"""
       + '</div></div>';
   }
 
-  function renderVitals(vit) {
+  function renderVitals(vit, ageYears) {
     vit = (vit && typeof vit === "object") ? vit : {};
+    var vt = getVitalThresholdsForAge(ageYears);
     var pas = Math.round(parseFiniteNum(vit.pa_sistolica, 125));
     var pad = Math.round(parseFiniteNum(vit.pa_diastolica, 78));
     var pamVal = Math.round((pas + 2 * pad) / 3);
@@ -2207,12 +2269,12 @@ QBANK_SCRIPT_JS = r"""
     var lblRr = T("vit_rr", "FR");
     var lblTemp = T("vit_temp", "TC");
     var tiles = [
-      [lblBp, pas + "/" + pad, "mmHg", lblMap + " " + pamVal + " mmHg", vitalSeverity("pas", pas, pad)],
-      [lblHr, String(fc), "bpm", String(vit.ritmo_polso || T("vit_reg", "Regolare")), vitalSeverity("fc", fc)],
-      ["SpO₂", spo2 + "%", "", String(vit.ossigenoterapia_ingresso || T("vit_ra", "in aria ambiente")), vitalSeverity("spo2", spo2)],
-      [lblRr, String(fr), T("vit_rr_unit", "atti/min"), lblRr, vitalSeverity("fr", fr)],
-      [lblTemp, fmtDec(tc, 1), "°C", lblTemp, vitalSeverity("tc", tc)],
-      ["GCS", gcs + "/15", "", "GCS", vitalSeverity("gcs", gcs)]
+      [lblBp, pas + "/" + pad, "mmHg", lblMap + " " + pamVal + " mmHg", vitalSeverity("pas", pas, pad, vt)],
+      [lblHr, String(fc), "bpm", String(vit.ritmo_polso || T("vit_reg", "Regolare")), vitalSeverity("fc", fc, undefined, vt)],
+      ["SpO₂", spo2 + "%", "", String(vit.ossigenoterapia_ingresso || T("vit_ra", "in aria ambiente")), vitalSeverity("spo2", spo2, undefined, vt)],
+      [lblRr, String(fr), T("vit_rr_unit", "atti/min"), lblRr, vitalSeverity("fr", fr, undefined, vt)],
+      [lblTemp, fmtDec(tc, 1), "°C", lblTemp, vitalSeverity("tc", tc, undefined, vt)],
+      ["GCS", gcs + "/15", "", "GCS", vitalSeverity("gcs", gcs, undefined, vt)]
     ];
     return '<div class="vitals-grid">' + tiles.map(function(t) {
       var cls = t[4][0] === "ok" ? "" : (" " + t[4][0]);
@@ -2224,7 +2286,7 @@ QBANK_SCRIPT_JS = r"""
     }).join("") + '</div>';
   }
 
-  function renderReports(reports, revealed) {
+  function renderReports(reports, revealed, clues, showClues) {
     if (!Array.isArray(reports)) return "";
     var validReps = reports.filter(function(r) { return r && typeof r === "object"; });
     if (!validReps.length) return "";
@@ -2300,7 +2362,7 @@ QBANK_SCRIPT_JS = r"""
             var capFull = (mItem.view_label && !hasViewAlready ? (mItem.view_label + " — ") : "")
               + capTitle + " — " + (mItem.source_name || "Open Access")
               + " (" + (mItem.license_name || "CC") + (revealed && mItem.author ? (", " + mItem.author) : "") + ")";
-            var srcUrl = /^https:\/\//i.test(String(mItem.source_page_url || "")) ? String(mItem.source_page_url) : "";
+            var srcUrl = (revealed && /^https:\/\//i.test(String(mItem.source_page_url || ""))) ? String(mItem.source_page_url) : "";
             var srcLinkHtml = srcUrl
               ? (' · <a class="media-src-link" href="javascript:void(0)" data-url="' + esc(srcUrl) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(T("media_source_link", "Fonte originale")) + '</a>')
               : '';
@@ -2312,7 +2374,10 @@ QBANK_SCRIPT_JS = r"""
           }).join("")
           + '</div>';
       }
-      var descHtml = rep.referto_descrittivo ? ('<div class="report-desc"><strong>' + esc(T("report_lbl", "Referto:")) + '</strong> ' + renderInlineMarkdown(rep.referto_descrittivo, { allowLinks: false }) + '</div>') : "";
+      var descInner = (showClues && Array.isArray(clues) && clues.length)
+        ? applyCluesAndHighlights(rep.referto_descrittivo || "", clues, true, [], "")
+        : renderInlineMarkdown(rep.referto_descrittivo, { allowLinks: false });
+      var descHtml = rep.referto_descrittivo ? ('<div class="report-desc"><strong>' + esc(T("report_lbl", "Referto:")) + '</strong> ' + descInner + '</div>') : "";
       return '<div class="report-box">'
         + '<div class="report-head"><div><div class="report-uo">' + esc(rep.unita_operativa || T("diag_uo_fallback", "Diagnostica")) + ' • REF. #' + String(idx + 1).padStart(3, "0") + '</div>'
         + '<div class="report-name">' + esc(rep.titolo_esame || T("exam_fallback", "Esame")) + '</div></div>'
@@ -2462,11 +2527,13 @@ QBANK_SCRIPT_JS = r"""
 
     var webBrief = String(q.sintesi_evidenze_web || "").trim();
     var webGroundingUnavail = String(q.web_grounding_status || "").toLowerCase() === "unavailable";
+    var ragGroundingUnavail = String(q.rag_grounding_status || "").toLowerCase() === "unavailable";
     var srcHtml = "";
-    if (srcs.length || q.spiegazione_fonti_integrata || webBrief || webGroundingUnavail) {
+    if (srcs.length || q.spiegazione_fonti_integrata || webBrief || webGroundingUnavail || ragGroundingUnavail) {
       var normHost = function(v) { return String(v || "").toLowerCase().replace(/^www\./, "").replace(/\/+$/, "").trim(); };
       srcHtml = '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_sources", "Fonti cliniche di riferimento")) + '</div></div>'
         + (webGroundingUnavail ? '<div class="source-item" style="font-size:0.80rem;color:var(--warn);">' + ico("alert") + ' ' + esc(T("web_grounding_unavailable", "Verifica Web non disponibile per questo quesito (generato da flashcard/fonti locali).")) + '</div>' : '')
+        + (ragGroundingUnavail ? '<div class="source-item" style="font-size:0.80rem;color:var(--warn);">' + ico("alert") + ' ' + esc(T("rag_grounding_unavailable", "Nessun estratto pertinente trovato nei documenti locali (RAG) per questo quesito (generato dalla sola flashcard).")) + '</div>' : '')
         + (q.spiegazione_fonti_integrata ? '<div style="font-size:0.84rem;margin-bottom:8px;color:var(--text);">' + renderMarkdown(q.spiegazione_fonti_integrata, debriefLinkOpts) + '</div>' : '')
         + (webBrief ? '<details data-detail-key="web_brief" style="margin-bottom:10px;"><summary>' + esc(T("show_web_brief", "Mostra sintesi delle evidenze")) + '</summary><div class="excerpt-md">' + renderMarkdown(webBrief, debriefLinkOpts) + '</div></details>' : '')
         + srcs.map(function(s, sIdx) {
@@ -2757,15 +2824,33 @@ QBANK_SCRIPT_JS = r"""
     var qExplLinks = { allowedUrls: qVerifiedUrls };
 
     var etaNum = parseFiniteNum(paz.eta, 55);
-    var etaText = etaNum < 1
-      ? (Math.max(1, Math.round(etaNum * 12)) + " " + T("age_months", "mesi"))
-      : (Math.round(etaNum) + " " + T("age_years", "anni"));
+    var etaText;
+    if (etaNum < 1) {
+      var monthsExact = etaNum * 12;
+      if (monthsExact < 1) {
+        var daysCount = Math.max(1, Math.round(etaNum * 365));
+        if (daysCount < 14) {
+          etaText = daysCount + " " + (daysCount === 1 ? T("age_day", "giorno") : T("age_days", "giorni"));
+        } else {
+          var weeksCount = Math.max(2, Math.round(daysCount / 7));
+          etaText = weeksCount + " " + (weeksCount === 1 ? T("age_week", "settimana") : T("age_weeks", "settimane"));
+        }
+      } else {
+        var monthsCount = Math.max(1, Math.round(monthsExact));
+        etaText = monthsCount + " " + (monthsCount === 1 ? T("age_month", "mese") : T("age_months", "mesi"));
+      }
+    } else {
+      etaText = Math.round(etaNum) + " " + T("age_years", "anni");
+    }
     var bmiPart = (paz.peso_kg && paz.altezza_cm) ? (" • " + paz.peso_kg + " kg, " + paz.altezza_cm + " cm") : "";
+    var chiefHtml = (slot.show_key_clues && Array.isArray(q.key_clues) && q.key_clues.length)
+      ? applyCluesAndHighlights(paz.motivo_ingresso || "", q.key_clues, true, [], "")
+      : renderInlineMarkdown(paz.motivo_ingresso || "", qNoLinks);
     var bannerHtml = '<div class="patient-banner">'
       + '<div style="flex:1;min-width:240px;">'
       + '<div class="pb-dept">' + esc(paz.reparto || T("dept_fallback", "Area Clinica")) + ' • ' + esc(T("q_upper", "CASO")) + ' #' + (curIdx + 1) + '</div>'
       + '<div class="pb-name">' + esc(paz.iniziali || T("patient_fallback", "Paziente")) + ' — ' + esc(etaText) + ' (' + esc(paz.sesso || "M") + ')' + esc(bmiPart) + '</div>'
-      + '<div class="pb-meta"><strong>' + esc(T("chief_complaint", "Motivo dell'accesso:")) + '</strong> ' + renderInlineMarkdown(paz.motivo_ingresso || "", qNoLinks) + '</div>'
+      + '<div class="pb-meta"><strong>' + esc(T("chief_complaint", "Motivo dell'accesso:")) + '</strong> ' + chiefHtml + '</div>'
       + '</div>'
       + '<div class="pb-badges">'
       + '<span class="badge badge-teal">' + esc(q.specialita || T("spec_fallback", "Medicina Clinica")) + '</span>'
@@ -2782,7 +2867,7 @@ QBANK_SCRIPT_JS = r"""
       eoMediaHtml = q.physical_exam_media.filter(function(m) { return m && typeof m === "object" && safeDataUri(m._data_uri); }).map(function(m) {
         var uri = safeDataUri(m._data_uri);
         var cap = (m.caption_neutral || T("pe_finding_fallback", "Reperto obiettivo")) + " — " + (m.source_name || "Open Access") + " (" + (m.license_name || "CC") + (revealed && m.author ? (", " + m.author) : "") + ")";
-        var srcUrl = /^https:\/\//i.test(String(m.source_page_url || "")) ? String(m.source_page_url) : "";
+        var srcUrl = (revealed && /^https:\/\//i.test(String(m.source_page_url || ""))) ? String(m.source_page_url) : "";
         var srcLinkHtml = srcUrl
           ? (' · <a class="media-src-link" href="javascript:void(0)" data-url="' + esc(srcUrl) + '" onclick="ClinSymApp.openUrl(this.getAttribute(\'data-url\'))">' + esc(T("media_source_link", "Fonte originale")) + '</a>')
           : '';
@@ -2923,7 +3008,7 @@ QBANK_SCRIPT_JS = r"""
       + nextFooterBtn
       + '</div></div>';
 
-    var rawQLang = String(state.question_language_resolved || p.question_language || "auto").toLowerCase().slice(0, 2);
+    var rawQLang = String(q.question_language || state.question_language_resolved || p.question_language || "auto").toLowerCase().slice(0, 2);
     var qLangCode = (["it", "en", "es", "fr", "de"].indexOf(rawQLang) !== -1) ? rawQLang : uiLangCode;
     var caseLangAttr = (qLangCode && qLangCode !== uiLangCode) ? (' lang="' + esc(qLangCode) + '"') : '';
 
@@ -2931,9 +3016,9 @@ QBANK_SCRIPT_JS = r"""
       + paramsBlock
       + '<article class="case-article"' + caseLangAttr + '>'
       + bannerHtml
-      + renderVitals(vit)
+      + renderVitals(vit, etaNum)
       + vignetteBlock
-      + renderReports(q.esami_effettuati, revealed)
+      + renderReports(q.esami_effettuati, revealed, q.key_clues, slot.show_key_clues)
       + mcqCard
       + (revealed ? renderDebriefSection(slot, q) : '')
       + '</article>'
@@ -3410,6 +3495,11 @@ QBANK_SCRIPT_JS = r"""
 QBANK_SCRIPT_JS = QBANK_SCRIPT_JS.replace(
     "__VITAL_THRESHOLDS_JSON__",
     encode_safe_js_json(VITAL_THRESHOLDS),
+).replace(
+    "__PEDIATRIC_VITAL_THRESHOLDS_JSON__",
+    encode_safe_js_json(
+        [{"max_age": max_age, "thresholds": band} for max_age, band in PEDIATRIC_VITAL_THRESHOLDS]
+    ),
 )
 
 

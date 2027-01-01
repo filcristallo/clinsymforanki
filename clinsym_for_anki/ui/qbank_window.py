@@ -94,11 +94,21 @@ def _format_previous_stems(slots: list[Any], exclude_idx: int) -> list[str]:
         p_sex = str(paz_prev.get("sesso") or "").strip()
         demo_parts = [part for part in (p_init, p_eta_str, p_sex) if part]
         if stem_title and demo_parts:
-            stems.append(f"{stem_title} [patient: {', '.join(demo_parts)}]")
+            base = f"{stem_title} [patient: {', '.join(demo_parts)}]"
         elif stem_title:
-            stems.append(stem_title)
+            base = stem_title
         elif demo_parts:
-            stems.append(f"[patient: {', '.join(demo_parts)}]")
+            base = f"[patient: {', '.join(demo_parts)}]"
+        else:
+            continue
+        q_cat = str(s.question.get("question_category") or "").strip().lower()
+        corr_txt = str(s.question.get("correct_text") or "").strip()
+        extra_bits: list[str] = []
+        if q_cat:
+            extra_bits.append(f"cat={q_cat}")
+        if corr_txt:
+            extra_bits.append(f"answer={corr_txt[:70]}")
+        stems.append(f"{base} | {' | '.join(extra_bits)}" if extra_bits else base)
     return stems
 
 
@@ -323,6 +333,7 @@ class _SingleQuestionWorker(QThread):
                 question_index=self.slot_index,
                 previous_stems=self.previous_stems,
                 use_open_media=bool(self.quiz_params.get("open_access_media_enabled", True)),
+                cycled=bool(self.quiz_params.get("cycled", False)),
                 status_callback=self._emit_status,
                 stop_event=self._stop_event,
             )
@@ -537,6 +548,7 @@ class _TutorChatWorker(QThread):
                         guideline_profile=str(self.settings.get("guideline_profile", "it_eu")),
                         guideline_conflict_mode=str(self.settings.get("guideline_conflict_mode", "local_priority")),
                         stop_event=self._stop_event,
+                        source_mode=str(self.question.get("source_mode") or self.quiz_params.get("source_mode", "hybrid")),
                     )
         except LLMRequestCancelledError:
             return
