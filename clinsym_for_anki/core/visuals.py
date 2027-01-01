@@ -303,6 +303,26 @@ def _ega_in_bounds(val: float | None, key: str) -> float | None:
     return val if lo <= val <= hi else None
 
 
+def _find_table_row_info(
+    valori_tabella: list[dict[str, Any]],
+    patterns: tuple[str, ...],
+    *,
+    exclude_patterns: tuple[str, ...] = (),
+) -> tuple[float | None, str]:
+    """Return `(raw_numeric_value, lowercased_unit_hint)` for the first matching table row."""
+    for row in valori_tabella or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("parametro") or "").lower()
+        if exclude_patterns and any(re.search(ep, name, re.IGNORECASE) for ep in exclude_patterns):
+            continue
+        if any(re.search(pat, name, re.IGNORECASE) for pat in patterns):
+            raw_val = _parse_optional_num(row.get("valore"))
+            unit_l = f"{row.get('unita') or ''} {row.get('valore') or ''} {name}".lower()
+            return raw_val, unit_l
+    return None, ""
+
+
 def _extract_ega_values(
     dg: dict[str, Any],
     tbl: list[dict[str, Any]],
@@ -316,20 +336,48 @@ def _extract_ega_values(
             "ph",
         )
 
-    paco2 = _ega_in_bounds(_parse_optional_gas_mmhg(dg.get("ega_paco2"), dg_unit_hint), "paco2")
+    paco2_pats = (r"\b(?:paco2|pco2|paco₂|pco₂)\b",)
+    paco2_tbl_raw, paco2_tbl_unit = _find_table_row_info(tbl, paco2_pats)
+    paco2_dg_raw = _parse_optional_num(dg.get("ega_paco2"))
+    paco2_dg_hint = dg_unit_hint
+    if (
+        paco2_dg_raw is not None
+        and "kpa" not in paco2_dg_hint.lower()
+        and "kpa" not in str(dg.get("ega_paco2") or "").lower()
+        and "kpa" in paco2_tbl_unit
+        and paco2_tbl_raw is not None
+        and abs(paco2_dg_raw - paco2_tbl_raw) < 0.5
+    ):
+        # Numeric dg value still holds the unconverted kPa reading from the table row
+        paco2_dg_hint = f"{paco2_dg_hint} kpa"
+    paco2 = _ega_in_bounds(_parse_optional_gas_mmhg(dg.get("ega_paco2"), paco2_dg_hint), "paco2")
     if paco2 is None:
         paco2 = _ega_in_bounds(
-            _extract_float_from_table(tbl, (r"\b(?:paco2|pco2|paco₂|pco₂)\b",), convert_kpa_to_mmhg=True),
+            _extract_float_from_table(tbl, paco2_pats, convert_kpa_to_mmhg=True),
             "paco2",
         )
 
-    pao2 = _ega_in_bounds(_parse_optional_gas_mmhg(dg.get("ega_pao2"), dg_unit_hint), "pao2")
+    pao2_pats = (r"\b(?:pao2|po2|pao₂|po₂)\b(?!\s*/\s*fio)",)
+    pao2_excl = (r"\b(?:rapporto|ratio|p/f|pf)\b", r"pao[2₂]\s*/\s*fio")
+    pao2_tbl_raw, pao2_tbl_unit = _find_table_row_info(tbl, pao2_pats, exclude_patterns=pao2_excl)
+    pao2_dg_raw = _parse_optional_num(dg.get("ega_pao2"))
+    pao2_dg_hint = dg_unit_hint
+    if (
+        pao2_dg_raw is not None
+        and "kpa" not in pao2_dg_hint.lower()
+        and "kpa" not in str(dg.get("ega_pao2") or "").lower()
+        and "kpa" in pao2_tbl_unit
+        and pao2_tbl_raw is not None
+        and abs(pao2_dg_raw - pao2_tbl_raw) < 0.5
+    ):
+        pao2_dg_hint = f"{pao2_dg_hint} kpa"
+    pao2 = _ega_in_bounds(_parse_optional_gas_mmhg(dg.get("ega_pao2"), pao2_dg_hint), "pao2")
     if pao2 is None:
         pao2 = _ega_in_bounds(
             _extract_float_from_table(
                 tbl,
-                (r"\b(?:pao2|po2|pao₂|po₂)\b(?!\s*/\s*fio)",),
-                exclude_patterns=(r"\b(?:rapporto|ratio|p/f|pf)\b", r"pao[2₂]\s*/\s*fio"),
+                pao2_pats,
+                exclude_patterns=pao2_excl,
                 convert_kpa_to_mmhg=True,
             ),
             "pao2",
@@ -355,16 +403,24 @@ def _extract_ega_values(
         # Standard Base Excess (Siggaard-Andersen Van Slyke equation for ECF, Hb=5 g/dL)
         be = _ega_in_bounds(round(0.9287 * ((hco3 - 24.4) + 14.83 * (ph - 7.40)), 1), "be")
 
-    lac = _ega_in_bounds(_parse_optional_num(dg.get("ega_lattati")), "lac")
-    if lac is None:
-        lac = _ega_in_bounds(
-            _extract_float_from_table(
-                tbl,
-                (r"\b(?:lattat\w*|lactat\w*|laktat\w*|lac)\b",),
-                exclude_patterns=_LAC_EXCLUDE,
-            ),
-            "lac",
+    lac_pats = (r"\b(?:lattat\w*|lactat\w*|laktat\w*|lac)\b",)
+    lac_tbl_raw, lac_tbl_unit = _find_table_row_info(tbl, lac_pats, exclude_patterns=_LAC_EXCLUDE)
+    lac_dg_raw = _parse_optional_num(dg.get("ega_lattati"))
+    if lac_dg_raw is not None:
+        lac_dg_str = f"{dg.get('ega_lattati') if isinstance(dg.get('ega_lattati'), str) else ''} {dg_unit_hint}".lower()
+        needs_mg_conv = ("mg/dl" in lac_dg_str or "mg/100" in lac_dg_str) or (
+            ("mg/dl" in lac_tbl_unit or "mg/100" in lac_tbl_unit)
+            and lac_tbl_raw is not None
+            and abs(lac_dg_raw - lac_tbl_raw) < 0.5
         )
+        if needs_mg_conv:
+            lac_dg_raw = round(lac_dg_raw / 9.008, 1)
+    lac = _ega_in_bounds(lac_dg_raw, "lac")
+    if lac is None:
+        lac_from_tbl = _extract_float_from_table(tbl, lac_pats, exclude_patterns=_LAC_EXCLUDE)
+        if lac_from_tbl is not None and ("mg/dl" in lac_tbl_unit or "mg/100" in lac_tbl_unit):
+            lac_from_tbl = round(lac_from_tbl / 9.008, 1)
+        lac = _ega_in_bounds(lac_from_tbl, "lac")
 
     return ph, paco2, pao2, hco3, be, lac
 
@@ -414,6 +470,7 @@ def render_ega_svg(
     norm_border = "#33AEBF"
     ok_col = "#68D98A" if is_dark else "#1B7A38"
     warn_col = "#FFD699" if is_dark else "#9A5B00"
+    low_col = "#82B4E8" if is_dark else "#1B5E9E"
     crit_col = "#FF8080" if is_dark else "#B91C1C"
 
     row_h = 34
@@ -437,9 +494,12 @@ def render_ega_svg(
         elif val >= c_high:
             col = crit_col
             flag = "↑‼"
-        elif val < n_low or val > n_high:
+        elif val < n_low:
+            col = low_col
+            flag = "↓"
+        elif val > n_high:
             col = warn_col
-            flag = "↓" if val < n_low else "↑"
+            flag = "↑"
         else:
             col = ok_col
             flag = ""
@@ -491,12 +551,18 @@ def get_report_ega_svg(report: dict[str, Any], is_dark: bool = False, lang: str 
         f"{tit} {cat}",
     ) and not re.search(r"\barteri\w*\b", f"{tit} {cat}"):
         return None
-    is_ega = (
-        tg == "ega"
-        or "emogas" in tit
+    has_explicit_ega_name = (
+        "emogas" in tit
         or "emogas" in cat
         or bool(re.search(r"\b(?:ega|abg|bga|blood\s+gas|gasometr[íi]a|gaz\s+du\s+sang|blutgas\w*)\b", f"{tit} {cat}"))
     )
+    # Never render an EGA chart on non-EGA categories (e.g. Imaging/ECG/Microscopy/Functional) even if tipo_grafico == "ega"
+    if (
+        re.search(r"\b(?:imaging|radiolog\w*|ecg|ekg|microscop\w*|istolog\w*|patolog\w*|funzional\w*|functional)\b", cat)
+        and not has_explicit_ega_name
+    ):
+        return None
+    is_ega = tg == "ega" or has_explicit_ega_name
     if not is_ega:
         return None
     dg = report.get("dati_grafico") if isinstance(report.get("dati_grafico"), dict) else {}

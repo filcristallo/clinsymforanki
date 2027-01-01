@@ -27,6 +27,7 @@ from aqt.utils import openLink, showInfo, showWarning  # type: ignore
 from aqt.webview import AnkiWebView  # type: ignore
 
 from ..core.card_extractor import ExtractedCard
+from ..core.exam_reports import normalize_exam_reports
 from ..core.i18n import (
     SUPPORTED_LANGUAGES,
     get_qbank_ui_strings,
@@ -819,8 +820,10 @@ class ClinSymQBankWindow(QMainWindow):
         stab_lbl, stab_tone = compute_stability_label(vit, lang=ui_lang, age_years=paz_age_years)
         q_copy["_stability_label"] = stab_lbl
         q_copy["_stability_tone"] = stab_tone
+        raw_esami = q_copy.get("esami_effettuati") if isinstance(q_copy.get("esami_effettuati"), list) else []
+        q_copy["esami_effettuati"] = normalize_exam_reports(raw_esami, lang=q_lang)
         try:
-            esami_list = q_copy.get("esami_effettuati") if isinstance(q_copy.get("esami_effettuati"), list) else []
+            esami_list = q_copy["esami_effettuati"]
             pat_svg = render_patient_svg(paz, vit, vign, is_dark=is_dark, lang=ui_lang, esami_effettuati=esami_list)
             q_copy["_patient_svg_uri"] = _svg_to_data_uri(pat_svg)
         except Exception as exc:
@@ -1430,8 +1433,16 @@ class ClinSymQBankWindow(QMainWindow):
             self._push_state_to_web()
 
         elif action == "toggle_key_clues":
-            self.session.toggle_key_clues(_safe_int(data.get("index"), 0))
-            self._push_state_to_web()
+            idx = _safe_int(data.get("index"), 0)
+            self.session.toggle_key_clues(idx)
+            slot = self.session.get_slot(idx)
+            if slot is not None:
+                self._eval_web_patch(
+                    f"if (window.ClinSymApp) window.ClinSymApp.patchKeyClues({idx}, "
+                    f"{encode_safe_js_json(bool(slot.show_key_clues))});"
+                )
+            else:
+                self._push_state_to_web()
 
         elif action == "reveal_tip":
             self.session.reveal_attending_tip(_safe_int(data.get("index"), 0))

@@ -710,15 +710,36 @@ mark.user-hl {
   padding: 0 2px;
   border-radius: 3px;
 }
+mark.key-clue.user-hl {
+  background: var(--clue-bg);
+  color: inherit;
+  border-bottom: 2px solid var(--clue-border);
+  box-shadow: inset 0 -4px 0 var(--user-hl-bg), 0 0 0 1px var(--user-hl-border);
+  padding: 0 2px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+.clue-count-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  opacity: 0.82;
+}
 
 /* Lab & Imaging Reports */
 .report-box {
   border: 1px solid var(--border);
+  border-left: 3.5px solid var(--border);
   background: var(--surface-alt);
   border-radius: 11px;
   padding: 12px 14px;
   margin-bottom: 10px;
 }
+.report-box.report-cat-lab { border-left-color: #1B6F7B; }
+.report-box.report-cat-ega { border-left-color: #0284C7; }
+.report-box.report-cat-ecg { border-left-color: #B91C1C; }
+.report-box.report-cat-imaging { border-left-color: #4F46E5; }
+.report-box.report-cat-microscopy { border-left-color: #9333EA; }
+.report-box.report-cat-functional { border-left-color: #0F766E; }
 .report-head {
   display: flex;
   justify-content: space-between;
@@ -737,6 +758,107 @@ mark.user-hl {
   letter-spacing: 0.05em;
 }
 .report-name { font-size: 0.90rem; font-weight: 800; }
+.report-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.67rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.report-cat-pill-lab { border-color: rgba(27, 111, 123, 0.42); color: #1B6F7B; background: rgba(27, 111, 123, 0.09); }
+.report-cat-pill-ega { border-color: rgba(2, 132, 199, 0.42); color: #0369A1; background: rgba(2, 132, 199, 0.10); }
+.report-cat-pill-ecg { border-color: rgba(185, 28, 28, 0.40); color: #B91C1C; background: rgba(185, 28, 28, 0.09); }
+.report-cat-pill-imaging { border-color: rgba(79, 70, 229, 0.40); color: #4338CA; background: rgba(79, 70, 229, 0.09); }
+.report-cat-pill-microscopy { border-color: rgba(147, 51, 234, 0.40); color: #7E22CE; background: rgba(147, 51, 234, 0.09); }
+.report-cat-pill-functional { border-color: rgba(15, 118, 110, 0.40); color: #0F766E; background: rgba(15, 118, 110, 0.09); }
+html.dark .report-cat-pill-lab, body.dark .report-cat-pill-lab { color: #5FD3E2; background: rgba(51, 174, 191, 0.15); }
+html.dark .report-cat-pill-ega, body.dark .report-cat-pill-ega { color: #7DD3FC; background: rgba(56, 189, 248, 0.15); }
+html.dark .report-cat-pill-ecg, body.dark .report-cat-pill-ecg { color: #FCA5A5; background: rgba(239, 68, 68, 0.16); }
+html.dark .report-cat-pill-imaging, body.dark .report-cat-pill-imaging { color: #A5B4FC; background: rgba(99, 102, 241, 0.18); }
+html.dark .report-cat-pill-microscopy, body.dark .report-cat-pill-microscopy { color: #D8B4FE; background: rgba(168, 85, 247, 0.16); }
+html.dark .report-cat-pill-functional, body.dark .report-cat-pill-functional { color: #5EEAD4; background: rgba(20, 184, 166, 0.16); }
+.ega-extra-lbl {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 10px 0 5px 0;
+}
+.metric-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 7px;
+  margin: 6px 0 9px 0;
+}
+.metric-chip {
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.metric-chip.is-crit { background: var(--crit-bg); border-color: var(--crit-border); }
+.metric-chip.is-high { background: var(--warn-bg); border-color: var(--warn-border); }
+.metric-chip.is-low { background: var(--low-bg); border-color: var(--low-border); }
+.metric-chip-lbl {
+  font-size: 0.67rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  overflow-wrap: break-word;
+}
+.metric-chip-val {
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+.metric-chip-val.is-text {
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+.metric-chip-unit { font-weight: 600; font-size: 0.74rem; color: var(--text-muted); margin-left: 3px; }
+.metric-chip-ref { font-size: 0.67rem; color: var(--text-muted); font-family: var(--font-mono); }
+.imaging-signs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 7px 0 8px 0;
+}
+.imaging-signs-lbl {
+  font-size: 0.70rem;
+  font-weight: 800;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-right: 2px;
+}
+.imaging-sign-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
 .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .lab-table {
   width: 100%;
@@ -756,9 +878,17 @@ mark.user-hl {
   white-space: nowrap;
 }
 .lab-table th.num, .lab-table td.lab-val { text-align: right; white-space: nowrap; }
-.lab-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-soft); }
+.lab-table td.lab-val.lab-val-text {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.lab-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
 .lab-table tr:last-child td { border-bottom: none; }
 .lab-table td.nowrap { white-space: nowrap; }
+.lab-table td.lab-ref-wrap { white-space: normal; overflow-wrap: break-word; }
 .lab-row-crit { background: var(--crit-bg); }
 .lab-row-high { background: var(--warn-bg); }
 .lab-row-low { background: var(--low-bg); }
@@ -769,6 +899,9 @@ mark.user-hl {
   border-radius: 8px;
   padding: 9px 11px;
   font-size: 0.85rem;
+  white-space: pre-wrap;
+  line-height: 1.55;
+  overflow-wrap: break-word;
 }
 .ega-wrap { margin: 8px 0; }
 .ega-wrap img { width: 100%; max-width: 760px; height: auto; display: block; margin: 0 auto; border-radius: 8px; cursor: zoom-in; }
@@ -1916,7 +2049,7 @@ QBANK_SCRIPT_JS = r"""
 
   function splitInlineStyleAtoms(baseAtoms) {
     var outAtoms = [];
-    var rx = /\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*/g;
+    var rx = /\*\*\*([^*\n]+?)\*\*\*|\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*/g;
     for (var i = 0; i < baseAtoms.length; i++) {
       var a = baseAtoms[i];
       if (a.type !== "text") {
@@ -1932,9 +2065,11 @@ QBANK_SCRIPT_JS = r"""
           outAtoms.push({ type: "text", text: s.slice(last, m.index), style: "" });
         }
         if (m[1] !== undefined) {
-          outAtoms.push({ type: "text", text: m[1], style: "strong" });
+          outAtoms.push({ type: "text", text: m[1], style: "strong_em" });
         } else if (m[2] !== undefined) {
-          outAtoms.push({ type: "text", text: m[2], style: "em" });
+          outAtoms.push({ type: "text", text: m[2], style: "strong" });
+        } else if (m[3] !== undefined) {
+          outAtoms.push({ type: "text", text: m[3], style: "em" });
         }
         last = rx.lastIndex;
       }
@@ -1947,9 +2082,135 @@ QBANK_SCRIPT_JS = r"""
 
   function wrapStyledChunk(rawChunk, style) {
     var c = esc(rawChunk);
+    if (style === "strong_em") return "<strong><em>" + c + "</em></strong>";
     if (style === "strong") return "<strong>" + c + "</strong>";
     if (style === "em") return "<em>" + c + "</em>";
     return c;
+  }
+
+  function isClueWordChar(ch) {
+    return !!ch && /[A-Za-zÀ-ÖØ-öø-ÿ0-9]/.test(ch);
+  }
+
+  function buildNormalizedCharMap(raw) {
+    var normChars = [];
+    var origStarts = [];
+    var origEnds = [];
+    var s = String(raw || "");
+    var i = 0;
+    while (i < s.length) {
+      var ch = s[i];
+      if (/\s/.test(ch)) {
+        var wsStart = i;
+        while (i < s.length && /\s/.test(s[i])) i++;
+        if (normChars.length > 0 && i < s.length) {
+          normChars.push(" ");
+          origStarts.push(wsStart);
+          origEnds.push(i);
+        }
+        continue;
+      }
+      var mapped = ch;
+      if (ch === "\u2018" || ch === "\u2019" || ch === "\u02BC") mapped = "'";
+      else if (ch === "\u2013" || ch === "\u2014" || ch === "\u2212") mapped = "-";
+      else mapped = ch.toLowerCase();
+      normChars.push(mapped);
+      origStarts.push(i);
+      origEnds.push(i + 1);
+      i++;
+    }
+    return { normStr: normChars.join(""), origStarts: origStarts, origEnds: origEnds };
+  }
+
+  function normalizeCluePlain(rawTerm) {
+    var plain = splitInlineStyleAtoms(tokenizeMathSegments(String(rawTerm || "").trim()))
+      .map(function(a) { return a.type === "text" ? a.text : a.plain; }).join("");
+    return buildNormalizedCharMap(plain).normStr.trim();
+  }
+
+  function findBoundedClueMatches(normText, normTerm, origStarts, origEnds) {
+    var matches = [];
+    if (!normText || !normTerm) return matches;
+    var needLeft = isClueWordChar(normTerm[0]);
+    var needRight = isClueWordChar(normTerm[normTerm.length - 1]);
+    var fromIdx = 0;
+    var guard = 0;
+    while (guard < 40) {
+      var pos = normText.indexOf(normTerm, fromIdx);
+      if (pos === -1) break;
+      var endPos = pos + normTerm.length;
+      var okLeft = !needLeft || pos === 0 || !isClueWordChar(normText[pos - 1]);
+      var okRight = !needRight || endPos >= normText.length || !isClueWordChar(normText[endPos]);
+      if (okLeft && okRight) {
+        if (origStarts && origEnds) {
+          matches.push({ start: origStarts[pos], end: origEnds[endPos - 1] });
+        } else {
+          matches.push({ start: pos, end: endPos });
+        }
+        fromIdx = endPos;
+      } else {
+        fromIdx = pos + 1;
+      }
+      guard++;
+    }
+    return matches;
+  }
+
+  function prepareVisibleReports(reports) {
+    if (!Array.isArray(reports)) return [];
+    var prepared = [];
+    for (var i = 0; i < reports.length; i++) {
+      var rep = reports[i];
+      if (!rep || typeof rep !== "object") continue;
+      var rows = Array.isArray(rep.valori_tabella)
+        ? rep.valori_tabella.filter(function(r) {
+            return r && typeof r === "object" && r.parametro && r.valore !== undefined && r.valore !== null && String(r.valore).trim() !== "";
+          })
+        : [];
+      var egaUri = safeDataUri(rep._ega_svg_uri);
+      var gallery = extractReportGallery(rep);
+      var descTrim = String(rep.referto_descrittivo || "").trim();
+      var signs = extractImagingSigns(rep);
+      if (!rows.length && !egaUri && !gallery.length && !descTrim && !signs.length) {
+        continue;
+      }
+      prepared.push({ rep: rep, rows: rows, egaUri: egaUri, gallery: gallery, descTrim: descTrim, signs: signs });
+    }
+    return prepared;
+  }
+
+  function countMatchedKeyClues(q) {
+    if (!q || typeof q !== "object" || !Array.isArray(q.key_clues) || !q.key_clues.length) return 0;
+    var paz = (q.paziente && typeof q.paziente === "object") ? q.paziente : {};
+    var vign = (q.vignetta_clinica && typeof q.vignetta_clinica === "object") ? q.vignetta_clinica : {};
+    var chunks = [
+      paz.motivo_ingresso || "",
+      paz.aspetto_generale || "",
+      vign.presentazione_e_anamnesi || "",
+      vign.esame_obiettivo || ""
+    ];
+    var prepared = prepareVisibleReports(q.esami_effettuati);
+    for (var pi = 0; pi < prepared.length; pi++) {
+      var entry = prepared[pi];
+      if (entry.descTrim) chunks.push(entry.descTrim);
+      if (resolveReportCat(entry.rep) === "imaging" && entry.signs.length) {
+        for (var si = 0; si < entry.signs.length; si++) chunks.push(entry.signs[si]);
+      }
+    }
+    var corpusPlain = chunks.map(function(c) {
+      return splitInlineStyleAtoms(tokenizeMathSegments(String(c || "").replace(/\r\n?/g, "\n")))
+        .map(function(a) { return a.type === "text" ? a.text : a.plain; }).join("");
+    }).join("\n");
+    var corpusNorm = buildNormalizedCharMap(corpusPlain).normStr;
+    var count = 0;
+    var seen = {};
+    for (var ci = 0; ci < q.key_clues.length; ci++) {
+      var nt = normalizeCluePlain(q.key_clues[ci]);
+      if (nt.length < 4 || seen[nt]) continue;
+      seen[nt] = true;
+      if (findBoundedClueMatches(corpusNorm, nt, null, null).length > 0) count++;
+    }
+    return count;
   }
 
   /* Atom-based LaTeX-aware highlighter: zero coordinate drift with DOM preRange.toString().length */
@@ -1958,27 +2219,18 @@ QBANK_SCRIPT_JS = r"""
     if (!text) return "";
     var atoms = splitInlineStyleAtoms(tokenizeMathSegments(text));
     var renderedPlain = atoms.map(function(a) { return a.type === "text" ? a.text : a.plain; }).join("");
+    var normMap = buildNormalizedCharMap(renderedPlain);
     var spans = [];
-
-    function escapeRegex(str) {
-      return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    }
 
     function collectMatches(terms, clsName, minLen) {
       if (!Array.isArray(terms)) return;
       terms.forEach(function(term) {
-        var normPlain = splitInlineStyleAtoms(tokenizeMathSegments(String(term || "").trim()))
-          .map(function(a) { return a.type === "text" ? a.text : a.plain; }).join("").trim();
-        if (normPlain.length < minLen) return;
-        try {
-          var rx = new RegExp(escapeRegex(normPlain), "gi");
-          var m, guard = 0;
-          while ((m = rx.exec(renderedPlain)) !== null && guard < 40) {
-            if (m[0].length > 0) spans.push({ start: m.index, end: m.index + m[0].length, cls: clsName });
-            else break;
-            guard++;
-          }
-        } catch (e) {}
+        var normTerm = normalizeCluePlain(term);
+        if (normTerm.length < minLen) return;
+        var hits = findBoundedClueMatches(normMap.normStr, normTerm, normMap.origStarts, normMap.origEnds);
+        for (var hi = 0; hi < hits.length; hi++) {
+          spans.push({ start: hits[hi].start, end: hits[hi].end, cls: clsName });
+        }
       });
     }
 
@@ -2012,6 +2264,7 @@ QBANK_SCRIPT_JS = r"""
           if (spans[k].cls === "user-hl") hasUser = true;
         }
       }
+      if (hasClue && hasUser) return "key-clue user-hl";
       return hasUser ? "user-hl" : (hasClue ? "key-clue" : "");
     }
 
@@ -2286,69 +2539,208 @@ QBANK_SCRIPT_JS = r"""
     }).join("") + '</div>';
   }
 
+  function cleanReportPlaceholder(val) {
+    var s = String(val === undefined || val === null ? "" : val).trim();
+    if (!s) return "";
+    var low = s.toLowerCase();
+    if (
+      low === "none" || low === "n/a" || low === "na" || low === "n/d" || low === "nd" ||
+      low === "null" || low === "nessuna" || low === "nessuno" || low === "aucune" ||
+      low === "keine" || low === "ninguna" || low === "-" || low === "—" || low === "–" || low === "nil"
+    ) {
+      return "";
+    }
+    return s;
+  }
+
+  function normalizeReportFlag(rawFlag) {
+    var s = String(rawFlag || "N").toUpperCase().replace(/\s+/g, " ").trim();
+    if (!s) return "N";
+    if (s === "CRIT" || s === "CRITICO" || s === "CRITICAL" || s === "CRÍTICO" || s === "CRITIQUE" || s === "KRITISCH" || s.indexOf("‼") !== -1) {
+      return "CRIT";
+    }
+    if (s === "POS" || s === "POSITIVO" || s === "POSITIVE" || s === "POSITIF" || s === "POSITIV" || s === "+" || s.indexOf("+ POS") === 0) {
+      return "POS";
+    }
+    if (s === "NEG" || s === "NEGATIVO" || s === "NEGATIVE" || s === "NÉGATIF" || s === "NEGATIF" || s === "NEGATIV") {
+      return "NEG";
+    }
+    if (s === "H" || s === "ALTO" || s === "HIGH" || s === "ÉLEVÉ" || s === "ELEVE" || s === "HOCH" || s.indexOf("↑") === 0) {
+      return "H";
+    }
+    if (s === "L" || s === "BASSO" || s === "LOW" || s === "BAJO" || s === "BAS" || s === "NIEDRIG" || s.indexOf("↓") === 0) {
+      return "L";
+    }
+    if (s.indexOf("CRIT") === 0 || s.indexOf("CRÍT") === 0 || s.indexOf("KRIT") === 0) return "CRIT";
+    if (s.indexOf("POS") === 0) return "POS";
+    if (s.indexOf("NEG") === 0 || s.indexOf("NÉG") === 0) return "NEG";
+    if (s.indexOf("HIGH") === 0 || s.indexOf("ALTO") === 0 || s.indexOf("ÉLEV") === 0 || s.indexOf("ELEV") === 0 || s.indexOf("HOCH") === 0) return "H";
+    if (s.indexOf("LOW") === 0 || s.indexOf("BASSO") === 0 || s.indexOf("BAJO") === 0 || s.indexOf("BAS") === 0 || s.indexOf("NIEDRIG") === 0) return "L";
+    return "N";
+  }
+
+  function resolveReportCat(rep) {
+    var cat = String(rep.categoria || "").toLowerCase().trim();
+    var tit = String(rep.titolo_esame || "").toLowerCase().trim();
+    var tg = String(rep.tipo_grafico || "").toLowerCase().trim();
+    var mm = String(rep.media_modality || "").toLowerCase().trim();
+    if (cat.indexOf("emogas") !== -1 || cat.indexOf("ega") !== -1 || cat.indexOf("abg") !== -1 || cat.indexOf("blood gas") !== -1 || cat.indexOf("gasometr") !== -1 || cat.indexOf("gaz du sang") !== -1 || cat.indexOf("blutgas") !== -1) return "ega";
+    if (cat === "ecg" || cat === "ekg" || cat.indexOf("elettrocardio") !== -1 || cat.indexOf("electrocardio") !== -1 || cat.indexOf("elektrokardio") !== -1) return "ecg";
+    if (cat.indexOf("microscop") !== -1 || cat.indexOf("istolog") !== -1 || cat.indexOf("histolog") !== -1 || cat.indexOf("patolog") !== -1 || cat.indexOf("patholog") !== -1 || cat.indexOf("citolog") !== -1) return "microscopy";
+    if (cat.indexOf("funzional") !== -1 || cat.indexOf("functional") !== -1 || cat.indexOf("fonctionn") !== -1 || cat.indexOf("funktion") !== -1 || cat.indexOf("spirom") !== -1) return "functional";
+    if (cat.indexOf("imaging") !== -1 || cat.indexOf("radiolog") !== -1 || cat.indexOf("bildgeb") !== -1 || cat.indexOf("imagerie") !== -1) return "imaging";
+    if (cat.indexOf("lab") !== -1 || cat.indexOf("ematochim") !== -1 || cat.indexOf("biochim") !== -1) return "lab";
+    if (/\b(?:ega|abg|vbg|cbg|bga)\b|emogas|blood\s+gas|gasometr|gaz\s+du\s+sang|blutgas/.test(tit) || tg === "ega") return "ega";
+    if (/\b(?:ecg|ekg)\b|elettrocardio|[eé]lectrocardio|elektrokardio/.test(tit) || tg === "ecg") return "ecg";
+    if (/\b(?:striscio|smear|biops|istolog|histolog|citolog|cytolog|sedimento)\b/.test(tit) || mm === "microscopy") return "microscopy";
+    if (/\b(?:spirometr|emg|eeg|dlco|polisonnograf|ergometr|manometr)\b/.test(tit)) return "functional";
+    if (/\b(?:rx|cxr|x-ray|radiograf|radiograph|r[öo]ntgen|tc|tac|ct|tdm|rm|rmn|mri|irm|mrt|risonanza|ecograf|ecocardio|echocardio|ultrasound|sonograf|doppler|pocus|tte|tee)\b/.test(tit) || tg === "imaging_card" || mm === "xray" || mm === "ct" || mm === "mri" || mm === "ultrasound") return "imaging";
+    return "lab";
+  }
+
+  function isCoreEgaRow(row) {
+    var name = String((row && row.parametro) || "").toLowerCase();
+    if (!name) return false;
+    if (/\bph\b/.test(name) && !/\b(?:urin|harn|gastric|fecal|stool|pleur|ascit|liquor|csf|synovial|vaginal)/.test(name)) return true;
+    if (/\b(?:paco2|pco2|paco₂|pco₂)\b/.test(name)) return true;
+    if (/\b(?:pao2|po2|pao₂|po₂)\b(?!\s*\/\s*fio)/.test(name) && !/\b(?:rapporto|ratio|p\/f|pf)\b/.test(name)) return true;
+    if (/\b(?:hco3|hco₃|bicarbonat)/.test(name)) return true;
+    if (/\b(?:be|sbe|base\s*excess|eccesso\s+(?:di\s+)?basi|exceso\s+de\s+bases|exc[èe]s\s+de\s+base|basen[üu]berschuss)\b/.test(name)) return true;
+    if (/\b(?:lattat|lactat|laktat|lac)\b/.test(name) && !/\b(?:ldh|deidrogenas|dehydrogenas|lupus|anticoag|antifosfolipid|antiphospholipid)/.test(name)) return true;
+    return false;
+  }
+
+  function extractReportGallery(rep) {
+    if (Array.isArray(rep._media_gallery) && rep._media_gallery.length) {
+      return rep._media_gallery.filter(function(item) {
+        return item && typeof item === "object" && safeDataUri(item.uri);
+      });
+    }
+    var singleUri = safeDataUri(rep._media_data_uri);
+    if (singleUri) {
+      var sm = (rep.open_access_media && typeof rep.open_access_media === "object") ? rep.open_access_media : {};
+      return [{
+        uri: singleUri,
+        caption_neutral: sm.caption_neutral || rep.titolo_esame || T("img_fallback", "Immagine clinica"),
+        view_label: sm.view_label || "",
+        source_name: sm.source_name || "Open Access",
+        source_page_url: sm.source_page_url || "",
+        license_name: sm.license_name || "CC",
+        author: sm.author || ""
+      }];
+    }
+    return [];
+  }
+
+  function extractImagingSigns(rep) {
+    var dg = (rep && rep.dati_grafico && typeof rep.dati_grafico === "object") ? rep.dati_grafico : {};
+    var raw = Array.isArray(dg.imaging_segni_chiave) ? dg.imaging_segni_chiave : [];
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < raw.length; i++) {
+      var s = cleanReportPlaceholder(raw[i]);
+      if (!s) continue;
+      var k = s.toLowerCase();
+      if (seen[k]) continue;
+      seen[k] = true;
+      out.push(s);
+    }
+    return out;
+  }
+
   function renderReports(reports, revealed, clues, showClues) {
-    if (!Array.isArray(reports)) return "";
-    var validReps = reports.filter(function(r) { return r && typeof r === "object"; });
-    if (!validReps.length) return "";
-    var inner = validReps.map(function(rep, idx) {
-      var rows = Array.isArray(rep.valori_tabella)
-        ? rep.valori_tabella.filter(function(r) {
-            return r && typeof r === "object" && r.parametro && r.valore !== undefined && r.valore !== null && String(r.valore).trim() !== "";
-          })
-        : [];
-      var tableHtml = "";
-      if (rows.length) {
-        tableHtml = '<div class="table-scroll"><table class="lab-table"><thead><tr>'
-          + '<th>' + esc(T("th_param", "Parametro")) + '</th>'
-          + '<th class="num">' + esc(T("th_value", "Valore")) + '</th>'
-          + '<th>' + esc(T("th_unit", "Unità")) + '</th>'
-          + '<th>' + esc(T("th_ref", "Riferimento")) + '</th>'
-          + '<th>' + esc(T("th_flag", "Esito")) + '</th>'
-          + '</tr></thead><tbody>'
-          + rows.map(function(r) {
-            var fl = String(r.flag || "N").toUpperCase().trim();
-            var rCls = "", bHtml = '<span class="badge badge-light">' + esc(T("flag_norm", "Normale")) + '</span>';
-            if (fl === "CRIT" || fl === "CRITICO" || fl === "CRITICAL" || fl === "‼") {
-              rCls = "lab-row-crit"; bHtml = '<span class="badge badge-crit-solid">' + esc(T("flag_crit", "‼ CRITICO")) + '</span>';
-            } else if (fl === "POS" || fl === "POSITIVO" || fl === "POSITIVE") {
-              rCls = "lab-row-high"; bHtml = '<span class="badge badge-warn-solid">' + esc(T("flag_pos", "+ POSITIVO")) + '</span>';
-            } else if (fl === "NEG" || fl === "NEGATIVO" || fl === "NEGATIVE") {
-              bHtml = '<span class="badge badge-light">' + esc(T("flag_neg", "Negativo")) + '</span>';
-            } else if (fl === "H" || fl === "ALTO" || fl === "↑" || fl === "HIGH") {
-              rCls = "lab-row-high"; bHtml = '<span class="badge badge-warn-solid">' + esc(T("flag_high", "↑ ALTO")) + '</span>';
-            } else if (fl === "L" || fl === "BASSO" || fl === "↓" || fl === "LOW") {
-              rCls = "lab-row-low"; bHtml = '<span class="badge badge-low-solid">' + esc(T("flag_low", "↓ BASSO")) + '</span>';
-            }
-            return '<tr class="' + rCls + '"><td>' + renderInlineMarkdown(r.parametro, { allowLinks: false }) + '</td><td class="lab-val">' + renderInlineMarkdown(r.valore, { allowLinks: false }) + '</td><td class="nowrap">' + renderInlineMarkdown(r.unita || "", { allowLinks: false }) + '</td><td class="nowrap" style="font-family:var(--font-mono);color:var(--text-muted);">' + renderInlineMarkdown(r.range_rif || "—", { allowLinks: false }) + '</td><td class="nowrap">' + bHtml + '</td></tr>';
-          }).join("") + '</tbody></table></div>';
+    var prepared = prepareVisibleReports(reports);
+    if (!prepared.length) return "";
+
+    var catMetaMap = {
+      lab: { pill: T("cat_lab", "Laboratorio"), descLbl: T("report_lbl_lab", "Note di laboratorio:") },
+      ega: { pill: T("cat_ega", "Emogasanalisi"), descLbl: T("report_lbl_ega", "Interpretazione:") },
+      ecg: { pill: T("cat_ecg", "ECG"), descLbl: T("report_lbl_ecg", "Interpretazione tracciato:") },
+      imaging: { pill: T("cat_imaging", "Imaging"), descLbl: T("report_lbl_imaging", "Referto radiologico:") },
+      microscopy: { pill: T("cat_microscopy", "Microscopia"), descLbl: T("report_lbl_microscopy", "Referto anatomo-patologico:") },
+      functional: { pill: T("cat_functional", "Funzionale"), descLbl: T("report_lbl_functional", "Referto funzionale:") }
+    };
+
+    var inner = prepared.map(function(entry, idx) {
+      var rep = entry.rep;
+      var rows = entry.rows;
+      var egaUri = entry.egaUri;
+      var gallery = entry.gallery;
+      var descTrim = entry.descTrim;
+      var signs = entry.signs;
+      var catKey = resolveReportCat(rep);
+      var catMeta = catMetaMap[catKey] || catMetaMap.lab;
+
+      // Avoid duplicating the 6 core ABG parameters below the quantitative EGA SVG chart
+      var displayRows = egaUri ? rows.filter(function(r) { return !isCoreEgaRow(r); }) : rows;
+
+      var dataHtml = "";
+      if (displayRows.length) {
+        if (catKey === "ecg" || catKey === "imaging" || catKey === "functional") {
+          dataHtml = '<div class="metric-strip">' + displayRows.map(function(r) {
+            var nf = normalizeReportFlag(r.flag);
+            var chipCls = nf === "CRIT" ? " is-crit" : ((nf === "H" || nf === "POS") ? " is-high" : (nf === "L" ? " is-low" : ""));
+            var valStr = String(r.valore || "").trim();
+            var unitStr = cleanReportPlaceholder(r.unita);
+            var refStr = cleanReportPlaceholder(r.range_rif);
+            var isTextVal = !/^[<>≤≥+\-−]?\s*\d/.test(valStr) || valStr.length > 14;
+            return '<div class="metric-chip' + chipCls + '">'
+              + '<div class="metric-chip-lbl">' + renderInlineMarkdown(r.parametro, { allowLinks: false }) + '</div>'
+              + '<div class="metric-chip-val' + (isTextVal ? ' is-text' : '') + '">'
+              + renderInlineMarkdown(valStr, { allowLinks: false })
+              + (unitStr ? '<span class="metric-chip-unit">' + renderInlineMarkdown(unitStr, { allowLinks: false }) + '</span>' : '')
+              + '</div>'
+              + (refStr ? '<div class="metric-chip-ref">' + renderInlineMarkdown(refStr, { allowLinks: false }) + '</div>' : '')
+              + '</div>';
+          }).join("") + '</div>';
+        } else {
+          var hasUnit = displayRows.some(function(r) { return !!cleanReportPlaceholder(r.unita); });
+          var hasRef = displayRows.some(function(r) { return !!cleanReportPlaceholder(r.range_rif); });
+          var extraLbl = egaUri
+            ? ('<div class="ega-extra-lbl">' + esc(T("ega_extra_params_lbl", "Parametri aggiuntivi (Point-of-Care)")) + '</div>')
+            : "";
+          dataHtml = extraLbl + '<div class="table-scroll"><table class="lab-table"><thead><tr>'
+            + '<th>' + esc(T("th_param", "Parametro")) + '</th>'
+            + '<th class="num">' + esc(T("th_value", "Valore")) + '</th>'
+            + (hasUnit ? '<th>' + esc(T("th_unit", "Unità")) + '</th>' : '')
+            + (hasRef ? '<th>' + esc(T("th_ref", "Riferimento")) + '</th>' : '')
+            + '<th>' + esc(T("th_flag", "Esito")) + '</th>'
+            + '</tr></thead><tbody>'
+            + displayRows.map(function(r) {
+              var nf = normalizeReportFlag(r.flag);
+              var rCls = "", bHtml = '<span class="badge badge-light">' + esc(T("flag_norm", "Normale")) + '</span>';
+              if (nf === "CRIT") {
+                rCls = "lab-row-crit"; bHtml = '<span class="badge badge-crit-solid">' + esc(T("flag_crit", "‼ CRITICO")) + '</span>';
+              } else if (nf === "POS") {
+                rCls = "lab-row-high"; bHtml = '<span class="badge badge-warn-solid">' + esc(T("flag_pos", "+ POSITIVO")) + '</span>';
+              } else if (nf === "NEG") {
+                bHtml = '<span class="badge badge-light">' + esc(T("flag_neg", "Negativo")) + '</span>';
+              } else if (nf === "H") {
+                rCls = "lab-row-high"; bHtml = '<span class="badge badge-warn-solid">' + esc(T("flag_high", "↑ ALTO")) + '</span>';
+              } else if (nf === "L") {
+                rCls = "lab-row-low"; bHtml = '<span class="badge badge-low-solid">' + esc(T("flag_low", "↓ BASSO")) + '</span>';
+              }
+              var valStr = String(r.valore || "").trim();
+              var isTextVal = !/^[<>≤≥+\-−]?\s*\d/.test(valStr) || valStr.length > 14;
+              var unitStr = cleanReportPlaceholder(r.unita);
+              var refStr = cleanReportPlaceholder(r.range_rif);
+              var refWrapCls = refStr.length > 18 ? "lab-ref-wrap" : "nowrap";
+              return '<tr class="' + rCls + '">'
+                + '<td>' + renderInlineMarkdown(r.parametro, { allowLinks: false }) + '</td>'
+                + '<td class="lab-val' + (isTextVal ? ' lab-val-text' : '') + '">' + renderInlineMarkdown(valStr, { allowLinks: false }) + '</td>'
+                + (hasUnit ? '<td class="nowrap">' + (unitStr ? renderInlineMarkdown(unitStr, { allowLinks: false }) : '') + '</td>' : '')
+                + (hasRef ? '<td class="' + refWrapCls + '" style="font-family:var(--font-mono);color:var(--text-muted);">' + (refStr ? renderInlineMarkdown(refStr, { allowLinks: false }) : '—') + '</td>' : '')
+                + '<td class="nowrap">' + bHtml + '</td></tr>';
+            }).join("") + '</tbody></table></div>';
+        }
       }
-      var egaUri = safeDataUri(rep._ega_svg_uri);
+
       var egaAlt = rep.titolo_esame || "EGA";
       var egaBtnLabel = egaAlt + " — " + T("click_zoom", "clicca per ingrandire");
       var egaHtml = egaUri
         ? ('<div class="ega-wrap"><button type="button" class="img-zoom-btn" aria-label="' + esc(egaBtnLabel) + '" onclick="var im=this.querySelector(\'img\'); if(im) ClinSymApp.openLightbox(im.src, im.alt, \'wide\')"><img src="' + esc(egaUri) + '" alt="' + esc(egaAlt) + '" /></button></div>')
         : "";
       var imgHtml = "";
-      var gallery = [];
-      if (Array.isArray(rep._media_gallery) && rep._media_gallery.length) {
-        gallery = rep._media_gallery.filter(function(item) {
-          return item && typeof item === "object" && safeDataUri(item.uri);
-        });
-      } else {
-        var singleUri = safeDataUri(rep._media_data_uri);
-        if (singleUri) {
-          var sm = (rep.open_access_media && typeof rep.open_access_media === "object") ? rep.open_access_media : {};
-          gallery = [{
-            uri: singleUri,
-            caption_neutral: sm.caption_neutral || rep.titolo_esame || T("img_fallback", "Immagine clinica"),
-            view_label: sm.view_label || "",
-            source_name: sm.source_name || "Open Access",
-            source_page_url: sm.source_page_url || "",
-            license_name: sm.license_name || "CC",
-            author: sm.author || ""
-          }];
-        }
-      }
       if (gallery.length) {
         var multiNote = gallery.length > 1
           ? '<div class="media-gallery-note">' + gallery.length + ' ' + esc(T("multi_view_note", "proiezioni dello stesso esame")) + '</div>'
@@ -2374,18 +2766,35 @@ QBANK_SCRIPT_JS = r"""
           }).join("")
           + '</div>';
       }
-      var descInner = (showClues && Array.isArray(clues) && clues.length)
-        ? applyCluesAndHighlights(rep.referto_descrittivo || "", clues, true, [], "")
-        : renderInlineMarkdown(rep.referto_descrittivo, { allowLinks: false });
-      var descHtml = rep.referto_descrittivo ? ('<div class="report-desc"><strong>' + esc(T("report_lbl", "Referto:")) + '</strong> ' + descInner + '</div>') : "";
-      return '<div class="report-box">'
-        + '<div class="report-head"><div><div class="report-uo">' + esc(rep.unita_operativa || T("diag_uo_fallback", "Diagnostica")) + ' • REF. #' + String(idx + 1).padStart(3, "0") + '</div>'
+
+      var signsHtml = "";
+      if (signs.length && catKey === "imaging") {
+        signsHtml = '<div class="imaging-signs-bar"><span class="imaging-signs-lbl">' + esc(T("imaging_findings_lbl", "Segni chiave")) + ':</span>'
+          + signs.map(function(sg, sidx) {
+            var sgInner = (showClues && Array.isArray(clues) && clues.length)
+              ? applyCluesAndHighlights(sg, clues, true, [], "")
+              : renderInlineMarkdown(sg, { allowLinks: false });
+            return '<span class="imaging-sign-pill" data-clue-field="imaging-sign-' + idx + '-' + sidx + '">' + sgInner + '</span>';
+          }).join("")
+          + '</div>';
+      }
+
+      var descHtml = "";
+      if (descTrim) {
+        var descInner = (showClues && Array.isArray(clues) && clues.length)
+          ? applyCluesAndHighlights(descTrim, clues, true, [], "")
+          : renderInlineMarkdown(descTrim, { allowLinks: false });
+        descHtml = '<div class="report-desc"><strong>' + esc(catMeta.descLbl) + '</strong> <span data-clue-field="report-desc-' + idx + '">' + descInner + '</span></div>';
+      }
+
+      return '<div class="report-box report-cat-' + catKey + '" data-cat="' + catKey + '">'
+        + '<div class="report-head"><div><div class="report-uo">' + esc(rep.unita_operativa || T("diag_uo_fallback", "Diagnostica")) + ' • #' + String(idx + 1).padStart(2, "0") + '</div>'
         + '<div class="report-name">' + esc(rep.titolo_esame || T("exam_fallback", "Esame")) + '</div></div>'
-        + '<span class="badge badge-ok-solid">' + esc(T("validated_badge", "VALIDATO")) + '</span></div>'
-        + imgHtml + egaHtml + tableHtml + descHtml
+        + '<span class="report-cat-pill report-cat-pill-' + catKey + '">' + esc(catMeta.pill) + '</span></div>'
+        + imgHtml + egaHtml + dataHtml + signsHtml + descHtml
         + '</div>';
     }).join("");
-    return '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_reports", "Accertamenti eseguiti")) + ' (' + validReps.length + ')</div></div>' + inner + '</div>';
+    return '<div class="card"><div class="card-header"><div class="card-title">' + esc(T("card_reports", "Accertamenti eseguiti")) + ' (' + prepared.length + ')</div></div>' + inner + '</div>';
   }
 
   function renderLegalFooter() {
@@ -2843,14 +3252,16 @@ QBANK_SCRIPT_JS = r"""
       etaText = Math.round(etaNum) + " " + T("age_years", "anni");
     }
     var bmiPart = (paz.peso_kg && paz.altezza_cm) ? (" • " + paz.peso_kg + " kg, " + paz.altezza_cm + " cm") : "";
-    var chiefHtml = (slot.show_key_clues && Array.isArray(q.key_clues) && q.key_clues.length)
+    var matchedClueCount = countMatchedKeyClues(q);
+    var cluesActive = Boolean(slot.show_key_clues && matchedClueCount > 0);
+    var chiefHtml = cluesActive
       ? applyCluesAndHighlights(paz.motivo_ingresso || "", q.key_clues, true, [], "")
       : renderInlineMarkdown(paz.motivo_ingresso || "", qNoLinks);
     var bannerHtml = '<div class="patient-banner">'
       + '<div style="flex:1;min-width:240px;">'
-      + '<div class="pb-dept">' + esc(paz.reparto || T("dept_fallback", "Area Clinica")) + ' • ' + esc(T("q_upper", "CASO")) + ' #' + (curIdx + 1) + '</div>'
+      + '<div class="pb-dept">' + esc(paz.reparto || T("dept_fallback", "Area Clinica")) + '</div>'
       + '<div class="pb-name">' + esc(paz.iniziali || T("patient_fallback", "Paziente")) + ' — ' + esc(etaText) + ' (' + esc(paz.sesso || "M") + ')' + esc(bmiPart) + '</div>'
-      + '<div class="pb-meta"><strong>' + esc(T("chief_complaint", "Motivo dell'accesso:")) + '</strong> ' + chiefHtml + '</div>'
+      + '<div class="pb-meta"><strong>' + esc(T("chief_complaint", "Motivo dell'accesso:")) + '</strong> <span data-clue-field="motivo">' + chiefHtml + '</span></div>'
       + '</div>'
       + '<div class="pb-badges">'
       + '<span class="badge badge-teal">' + esc(q.specialita || T("spec_fallback", "Medicina Clinica")) + '</span>'
@@ -2858,8 +3269,13 @@ QBANK_SCRIPT_JS = r"""
       + '<span class="badge ' + stabCls + '">' + esc(q._stability_label || T("vit_norm", "STABILE")) + '</span>'
       + '</div></div>';
 
-    var presHtml = applyCluesAndHighlights(vign.presentazione_e_anamnesi || "", q.key_clues, slot.show_key_clues, slot.user_highlights, "pres");
-    var eoHtml = applyCluesAndHighlights(vign.esame_obiettivo || "", q.key_clues, slot.show_key_clues, slot.user_highlights, "eo");
+    var presHtml = applyCluesAndHighlights(vign.presentazione_e_anamnesi || "", q.key_clues, cluesActive, slot.user_highlights, "pres");
+    var eoHtml = applyCluesAndHighlights(vign.esame_obiettivo || "", q.key_clues, cluesActive, slot.user_highlights, "eo");
+    var aspettoHtml = paz.aspetto_generale
+      ? (cluesActive
+          ? applyCluesAndHighlights(paz.aspetto_generale, q.key_clues, true, [], "")
+          : renderInlineMarkdown(paz.aspetto_generale, qNoLinks))
+      : "";
     var hasUserHl = Array.isArray(slot.user_highlights) && slot.user_highlights.length > 0;
 
     var eoMediaHtml = "";
@@ -2897,21 +3313,25 @@ QBANK_SCRIPT_JS = r"""
         + '</div></div>'
       : '';
 
+    var clueBtnHtml = matchedClueCount === 0
+      ? '<button type="button" class="pill-btn" data-focus-id="btn-key-clues" aria-pressed="false" aria-disabled="true" disabled title="' + esc(T("key_clues_empty", "Nessun indizio chiave disponibile per questo caso")) + '">' + ico("sparkles") + ' ' + esc(T("btn_key_clues", "Indizi chiave")) + '</button>'
+      : '<button type="button" class="pill-btn ' + (cluesActive ? 'active' : '') + '" data-focus-id="btn-key-clues" aria-pressed="' + (cluesActive ? 'true' : 'false') + '" onclick="ClinSymApp.toggleKeyClues()">' + ico("sparkles") + ' ' + esc(T("btn_key_clues", "Indizi chiave")) + ' <span class="clue-count-badge">(' + matchedClueCount + ')</span></button>';
+
     var clinicalRightHtml = '<div><div class="card">'
       + '<div class="card-header"><div class="card-title">' + esc(T("card_vignette", "Anamnesi e presentazione")) + '</div>'
       + '<div style="display:flex;gap:8px;flex-wrap:wrap;">'
-      + '<button type="button" class="pill-btn ' + (slot.show_key_clues ? 'active' : '') + '" data-focus-id="btn-key-clues" aria-pressed="' + (slot.show_key_clues ? 'true' : 'false') + '" onclick="ClinSymApp.toggleKeyClues()">' + ico("sparkles") + ' ' + esc(T("btn_key_clues", "Indizi chiave")) + '</button>'
+      + clueBtnHtml
       + '<button type="button" class="pill-btn" data-focus-id="btn-highlight" onclick="ClinSymApp.highlightSelection()">' + ico("highlight") + ' ' + esc(T("btn_highlight", "Evidenzia")) + '</button>'
       + (hasUserHl ? '<button type="button" class="pill-btn" data-focus-id="btn-clear-hl" onclick="ClinSymApp.clearHighlights()">' + ico("x") + ' ' + esc(T("btn_clear_hl", "Pulisci")) + '</button>' : '')
       + '</div></div>'
       + (highlightHint ? ('<div class="hl-notice" role="status" aria-live="polite">' + esc(highlightHint) + '</div>') : '')
-      + (paz.aspetto_generale ? ('<div style="margin-bottom:7px;font-size:0.84rem;color:var(--text-muted);"><strong>' + esc(T("general_inspect", "Ispezione generale:")) + '</strong> ' + renderInlineMarkdown(paz.aspetto_generale, qNoLinks) + '</div>') : '')
-      + '<div class="vignette-text" data-hl-field="pres">' + presHtml + '</div>'
+      + (paz.aspetto_generale ? ('<div style="margin-bottom:7px;font-size:0.84rem;color:var(--text-muted);"><strong>' + esc(T("general_inspect", "Ispezione generale:")) + '</strong> <span data-clue-field="aspetto">' + aspettoHtml + '</span></div>') : '')
+      + '<div class="vignette-text" data-hl-field="pres" data-clue-field="pres">' + presHtml + '</div>'
       + '</div>'
       + '<div class="card">'
       + '<div class="card-header"><div class="card-title">' + esc(T("card_eo", "Esame obiettivo")) + '</div></div>'
       + eoChips
-      + '<div class="vignette-text" data-hl-field="eo">' + eoHtml + '</div>'
+      + '<div class="vignette-text" data-hl-field="eo" data-clue-field="eo">' + eoHtml + '</div>'
       + eoMediaHtml
       + '</div></div>';
 
@@ -3224,8 +3644,64 @@ QBANK_SCRIPT_JS = r"""
       revealKeyArm = { idx: -1, until: 0 };
       sendCmd("reveal_solution", { index: state.current_index });
     },
+    patchKeyClues: function(idx, showKeyClues) {
+      if (!state || !Array.isArray(state.slots) || !state.slots[idx]) return;
+      var slot = state.slots[idx];
+      var q = slot.question;
+      var wantShow = Boolean(showKeyClues);
+      slot.show_key_clues = wantShow;
+      if (viewSummary || Number(state.current_index) !== Number(idx) || !q) return;
+      var matchedCount = countMatchedKeyClues(q);
+      var active = Boolean(wantShow && matchedCount > 0);
+      var btn = document.querySelector('[data-focus-id="btn-key-clues"]');
+      if (btn) {
+        if (active) btn.classList.add("active");
+        else btn.classList.remove("active");
+        if (typeof btn.setAttribute === "function") btn.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+      var paz = (q.paziente && typeof q.paziente === "object") ? q.paziente : {};
+      var vign = (q.vignetta_clinica && typeof q.vignetta_clinica === "object") ? q.vignetta_clinica : {};
+      var clues = Array.isArray(q.key_clues) ? q.key_clues : [];
+      var qNoLinks = { allowLinks: false };
+      var patchOne = function(sel, rawTxt, userHl, fld) {
+        var el = document.querySelector(sel);
+        if (!el) return false;
+        el.innerHTML = applyCluesAndHighlights(rawTxt || "", clues, active, userHl || [], fld || "");
+        return true;
+      };
+      var okPres = patchOne('[data-clue-field="pres"]', vign.presentazione_e_anamnesi || "", slot.user_highlights, "pres");
+      var okEo = patchOne('[data-clue-field="eo"]', vign.esame_obiettivo || "", slot.user_highlights, "eo");
+      if (!okPres || !okEo) {
+        renderApp();
+        return;
+      }
+      if (paz.motivo_ingresso) {
+        var motEl = document.querySelector('[data-clue-field="motivo"]');
+        if (motEl) motEl.innerHTML = active ? applyCluesAndHighlights(paz.motivo_ingresso, clues, true, [], "") : renderInlineMarkdown(paz.motivo_ingresso, qNoLinks);
+      }
+      if (paz.aspetto_generale) {
+        var aspEl = document.querySelector('[data-clue-field="aspetto"]');
+        if (aspEl) aspEl.innerHTML = active ? applyCluesAndHighlights(paz.aspetto_generale, clues, true, [], "") : renderInlineMarkdown(paz.aspetto_generale, qNoLinks);
+      }
+      var prepared = prepareVisibleReports(q.esami_effettuati);
+      for (var pi = 0; pi < prepared.length; pi++) {
+        var entry = prepared[pi];
+        if (entry.descTrim) {
+          var dEl = document.querySelector('[data-clue-field="report-desc-' + pi + '"]');
+          if (dEl) dEl.innerHTML = active ? applyCluesAndHighlights(entry.descTrim, clues, true, [], "") : renderInlineMarkdown(entry.descTrim, qNoLinks);
+        }
+        if (resolveReportCat(entry.rep) === "imaging" && entry.signs.length) {
+          for (var si = 0; si < entry.signs.length; si++) {
+            var sEl = document.querySelector('[data-clue-field="imaging-sign-' + pi + '-' + si + '"]');
+            if (sEl) sEl.innerHTML = active ? applyCluesAndHighlights(entry.signs[si], clues, true, [], "") : renderInlineMarkdown(entry.signs[si], qNoLinks);
+          }
+        }
+      }
+    },
     toggleKeyClues: function() {
       if (!state) return;
+      var slot = (state.slots || [])[state.current_index];
+      if (!slot || !slot.question || countMatchedKeyClues(slot.question) === 0) return;
       sendCmd("toggle_key_clues", { index: state.current_index });
     },
     revealTip: function() {

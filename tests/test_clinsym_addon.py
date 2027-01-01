@@ -2420,7 +2420,7 @@ class TestClinSymForAnki(unittest.TestCase):
 
         self.assertEqual(fake_llm.chat_json.call_count, 1)
         kw = fake_llm.chat_json.call_args.kwargs
-        self.assertEqual(kw["temperature"], 0.65)
+        self.assertEqual(kw["temperature"], 0.45)
         msgs = kw["messages"]
         sys_p = next(m["content"] for m in msgs if m["role"] == "system")
         usr_p = next(m["content"] for m in msgs if m["role"] == "user")

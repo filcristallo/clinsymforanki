@@ -164,7 +164,7 @@ class TestQuestionQualityCriticalFixes(unittest.TestCase):
         self.assertEqual(fake_llm.chat_json.call_count, 2, "C1: leaky draft must trigger 1 corrective retry")
         first_kw = fake_llm.chat_json.call_args_list[0].kwargs
         retry_kw = fake_llm.chat_json.call_args_list[1].kwargs
-        self.assertEqual(first_kw["temperature"], 0.65)
+        self.assertEqual(first_kw["temperature"], 0.45)
         self.assertEqual(retry_kw["temperature"], 0.35)
         sys_p = next(m["content"] for m in first_kw["messages"] if m["role"] == "system")
         self.assertIn("`workup`: NEVER include the target diagnostic test", sys_p)

@@ -74,6 +74,7 @@ OPENI_API_URL = "https://openi.nlm.nih.gov/api/search"
 OPENI_BASE_URL = "https://openi.nlm.nih.gov"
 MEDIA_ALLOWED_HOSTS: tuple[str, ...] = (
     "upload.wikimedia.org",
+    "thumb.wikimedia.org",
     "commons.wikimedia.org",
     "en.wikipedia.org",
     "openi.nlm.nih.gov",
@@ -81,6 +82,11 @@ MEDIA_ALLOWED_HOSTS: tuple[str, ...] = (
     "pmc.ncbi.nlm.nih.gov",
     "www.ncbi.nlm.nih.gov",
 )
+_CROSS_MODALITY_FORB_TOKENS: set[str] = {
+    "ct", "ct scan", "computed tomography", "mri",
+    "x-ray", "xray", "radiograph", "chest radiograph",
+    "ultrasound", "ecg", "ekg",
+}
 _MODALITY_FORBIDDEN_DEFAULTS: dict[str, tuple[str, ...]] = {
     "xray": ("ct", "mri", "ultrasound", "ecg", "ekg", "histology", "microscopy", "diagram", "schematic"),
     "ct": ("x-ray", "xray", "radiograph", "mri", "ultrasound", "ecg", "ekg", "histology", "diagram"),
@@ -106,7 +112,7 @@ _REJECT_VISUAL_RE = re.compile(
     r"flowchart|algorithm|pathway|kaplan[\s\-]?meier|forest\s+plot|box\s*plot|bar\s+chart|"
     r"scatter\s+plot|histogram|chart|graph|western\s+blot|gel\s+electrophoresis|phylogenetic|"
     r"heatmap|volcano\s+plot|roc\s+curve|portrait|painting|engraving|stamp|statue|"
-    r"hospital\s+building|book\s+cover|anatomy\s+of|anatomical\s+diagram|infographic|poster|slide|"
+    r"hospital\s+building|book\s+cover|anatomy\s+of|anatomical\s+diagram|infographic|poster|(?:presentation|lecture|powerpoint)\s+slide|"
     r"chemical\s+structure|molecular\s+structure|table\s+\d|graphical\s+abstract|prisma\s+flow|"
     r"pill\s+bottle|tablets|capsules|syringe|ambulance|stethoscope|blausen|3d\s+medical\s+animation|"
     r"rabbit|canine|feline|equine|bovine|porcine|veterinary|mouse|mice|chromolithograph|lithograph)\b",
@@ -115,7 +121,8 @@ _REJECT_VISUAL_RE = re.compile(
 
 _NEGATION_RE = re.compile(
     r"\b(?:non|nessun[oa]?|né|assenza(?:\s+totale)?\s+di|assent[ei]|senza|negativ[oaie](?:\s+per)?|"
-    r"esclus[oaie]|esclude|indenn[ei]|nega\b|no\s+evidence\s+of|no\s+signs?\s+of|without|absent|"
+    r"esclus[oaie]|esclude|indenn[ei]|esent[ei]\s+da|priv[oaie]\s+di|liber[oaie]\s+da|nega\b|"
+    r"no\s+evidence\s+of|no\s+signs?\s+of|without|absent|free\s+of|clear\s+of|"
     r"negative\s+for|unremarkable|ruled\s+out)\b",
     re.IGNORECASE,
 )
@@ -211,13 +218,33 @@ _SYNONYM_STEM_GROUPS: dict[str, list[str]] = {
     "haemorrhage": ["hemorr", "haemor", "hemato", "haemat"],
     "embolism": ["emboli", "thromb"],
     "embolus": ["emboli", "thromb"],
+    "thrombosis": ["thromb", "emboli", "clot"],
+    "thrombus": ["thromb", "emboli", "clot"],
     "atrial": ["atrial", "afib"],
+    "afib": ["afib", "fibril", "atrial"],
     "fibrillation": ["fibril", "afib"],
     "ischemia": ["ischemi", "ischaem"],
     "ischaemia": ["ischemi", "ischaem"],
     "ischemic": ["ischemi", "ischaem"],
-    "infarction": ["infarc", "stemi"],
-    "infarct": ["infarc", "stemi"],
+    "stemi": ["stemi", "infarc", "mi", "elevation"],
+    "nstemi": ["nstemi", "ischemi", "depress", "infarc"],
+    "infarction": ["infarc", "stemi", "mi"],
+    "infarct": ["infarc", "stemi", "mi"],
+    "pneumothorax": ["pneumoth"],
+    "effusion": ["effusi", "fluid"],
+    "consolidation": ["consol", "pneumo", "infilt"],
+    "hypertension": ["hypert", "htn"],
+    "hyperkalemia": ["hyperk", "potass"],
+    "hyperkalaemia": ["hyperk", "potass"],
+    "hypokalemia": ["hypoka", "potass"],
+    "schistocytes": ["schist", "fragment"],
+    "schistocyte": ["schist", "fragment"],
+    "icterus": ["icteru", "jaundi"],
+    "jaundice": ["jaundi", "icteru"],
+    "shingles": ["shingl", "zoster", "herpes"],
+    "zoster": ["zoster", "shingl", "herpes"],
+    "goiter": ["goiter", "goitre"],
+    "goitre": ["goiter", "goitre"],
 }
 
 
@@ -619,22 +646,66 @@ def _stem_prefix(title: str) -> str:
     return " ".join(toks[:3])
 
 
+def _is_media_forbidden_for_report(report: dict[str, Any], modality: str) -> bool:
+    """Block incompatible Open-Access media modalities on Laboratorio and Emogasanalisi reports."""
+    if not modality or modality == "none":
+        return False
+    cat = str(report.get("categoria", "")).lower()
+    tit = str(report.get("titolo_esame", "")).lower()
+    blob = f"{cat} {tit}"
+    # Never attach any image to a blood gas report
+    if re.search(
+        r"\b(?:ega|abg|vbg|cbg|egv|gsv|vbga|cbga|bga)\b|emogas|blood\s+gas|gasometr[ií]a|gaz\s+du\s+sang|blutgas",
+        blob,
+    ):
+        return True
+    # On Laboratorio reports, forbid imaging/ECG modalities while preserving microscopy (smears/biopsies/histology)
+    is_lab_cat = any(k in cat for k in ("lab", "ematochim", "biochim", "ematolog", "urin", "microbiolog", "sierolog"))
+    if is_lab_cat and modality in ("xray", "ct", "mri", "ultrasound", "ecg"):
+        return True
+    return False
+
+
 def _detect_report_modality(report: dict[str, Any]) -> str:
     cat = str(report.get("categoria", "")).lower()
     t_graf = str(report.get("tipo_grafico", "")).lower()
     tit = str(report.get("titolo_esame", "")).lower()
     desc = str(report.get("referto_descrittivo", "")).lower()
-    if t_graf == "ecg" or cat == "ecg" or re.search(r"\b(?:ecg|ekg)\b|elettrocardio", tit):
+    if re.search(
+        r"\b(?:ega|abg|vbg|cbg|egv|gsv|vbga|cbga|bga)\b|emogas|blood\s+gas|gasometr[ií]a|gaz\s+du\s+sang|blutgas",
+        f"{tit} {cat}",
+    ):
+        return "none"
+    if t_graf == "ecg" or cat == "ecg" or re.search(r"\b(?:ecg|ekg)\b|elettrocardio|[eé]lectrocardio|elektrokardio", tit):
         return "ecg"
-    if re.search(r"\b(?:striscio|blood\s+smear|biopsia|sedimento\s+urinario|schistocit|corpi\s+di\s+auer|cilindri\s+ematici)\b", f"{tit} {desc}"):
-        return "microscopy"
-    if re.search(r"\b(?:angio-tc|uro-tc|hrct|tc|tac|ct|ctpa)\b|tomograf", tit):
-        return "ct"
-    if re.search(r"\b(?:rm|rmn|mri)\b|risonanza", tit):
+    if re.search(r"\b(?:rm|rmn|mri|irm|mrt|mrcp|cprm)\b|risonanza|resonancia|magnetresonan", tit):
         return "mri"
-    if re.search(r"\b(?:pocus|eco-fast)\b|ecograf|ecocardio|doppler|ultrasound", tit):
+    if re.search(r"\b(?:angio[\s\-]?tc|uro[\s\-]?tc|hrct|tc|tac|ct|ctpa|cta|tdm)\b|tomograf|tomograph|computertomograph", tit):
+        return "ct"
+    if re.search(r"\b(?:pocus|eco[\s\-]?fast|tte|tee)\b|ecograf|ecocardio|echocardio|[eé]chograph|doppler|ultrasound|sonograf|sonograph", tit):
         return "ultrasound"
-    if re.search(r"\b(?:rx|cxr|x-ray)\b|radiograf", tit) or "imaging" in cat or t_graf == "imaging_card":
+    if re.search(r"\b(?:rx|cxr|x-ray|xray)\b|radiograf|radiograph|r[öo]ntgen|roentgen|ortopantomograf", tit):
+        return "xray"
+    if re.search(
+        r"\b(?:striscio|blood\s+smear|peripheral\s+smear|biopsia|biopsy|istologic\w*|histolog\w*|citolog\w*|cytolog\w*"
+        r"|sedimento\s+urinario|urine\s+sediment|bone\s+marrow|midollo\s+osseo|gram\s+stain|schistocit\w*|corpi\s+di\s+auer|cilindri\s+ematici)\b",
+        tit,
+    ):
+        return "microscopy"
+    if re.search(
+        r"\b(?:coronarograf\w*|coronary\s+angiograph\w*|angiograf\w*|angiograph\w*|egds|gastroscop\w*|colonscop\w*|colonoscop\w*"
+        r"|broncoscop\w*|bronchoscop\w*|endoscop\w*|ercp|pet|scintigraf\w*|scintigraph\w*|mammograf\w*|mammograph\w*"
+        r"|spirometr\w*|pulmonary\s+function|elettromiograf\w*|electromyograph\w*|emg|eeg|elettroencefalograf\w*|electroencephalograph\w*"
+        r"|polisonnograf\w*|polysomnograph\w*|holter|dexa|bone\s+densitometr\w*)\b",
+        tit,
+    ):
+        return "none"
+    if _has_positive_term(
+        desc,
+        r"\b(?:striscio|blood\s+smear|peripheral\s+smear|sedimento\s+urinario|urine\s+sediment|schistocit\w*|corpi\s+di\s+auer|cilindri\s+ematici|esame\s+istologico)\b",
+    ):
+        return "microscopy"
+    if "imaging" in cat or t_graf == "imaging_card":
         return "xray"
     return "none"
 
@@ -767,6 +838,8 @@ class OpenAccessMediaProvider:
         self.queries_dir = self.cache_dir / "queries"
         self._lock = threading.RLock()
         self._commons_cooldown_until = 0.0
+        self._commons_search_cooldown_until = 0.0
+        self._thumb_cooldown_until = 0.0
         self._openi_cooldown_until = 0.0
         self._tls = threading.local()
         self._neg_mem_cache: dict[str, float] = {}
@@ -792,6 +865,10 @@ class OpenAccessMediaProvider:
             with self._lock:
                 if source == "openi":
                     self._openi_cooldown_until = max(self._openi_cooldown_until, until)
+                elif source == "thumb":
+                    self._thumb_cooldown_until = max(self._thumb_cooldown_until, until)
+                elif source == "commons_search":
+                    self._commons_search_cooldown_until = max(self._commons_search_cooldown_until, until)
                 else:
                     self._commons_cooldown_until = max(self._commons_cooldown_until, until)
             self._mark_transient_error()
@@ -1010,7 +1087,7 @@ class OpenAccessMediaProvider:
                 get_kw["stop_event"] = stop_event
             resp = self._session.get(clean_url, **get_kw)
             if resp.status_code != 200:
-                self._handle_http_error_status(resp, "openi" if "openi.nlm.nih.gov" in clean_url else "commons")
+                self._handle_http_error_status(resp, "openi" if "openi.nlm.nih.gov" in clean_url else "thumb")
                 return None
             return self._save_image_bytes(clean_url, resp.content, min_bytes=1500)
         except Exception as exc:
@@ -1108,20 +1185,71 @@ class OpenAccessMediaProvider:
             self._mark_transient_error()
             return []
 
+    def _resolve_wikipedia_title(
+        self,
+        query: str,
+        timeout: float = 3.5,
+        stop_event: Any = None,
+    ) -> str:
+        noise = {
+            "chest", "x-ray", "xray", "ray", "radiograph", "radiography", "12", "lead", "leads",
+            "ecg", "ekg", "electrocardiogram", "electrocardiography", "ct", "cta", "ctpa",
+            "angiography", "angiogram", "mri", "dwi", "flair", "ultrasound", "echocardiogram",
+            "echocardiography", "doppler", "clinical", "photo", "photograph", "photography",
+            "blood", "smear", "peripheral", "microscopy", "view", "views", "frontal", "lateral",
+            "axial", "coronal", "sagittal", "right", "left", "lower", "upper", "lobe",
+        }
+        toks = [t for t in re.findall(r"[A-Za-z0-9\-]{2,}", str(query or "")) if t.lower() not in noise]
+        cleaned = " ".join(toks[:6]).strip()
+        if len(cleaned) < 3 or (stop_event is not None and stop_event.is_set()):
+            return ""
+        try:
+            get_kw: dict[str, Any] = {
+                "params": {
+                    "action": "query", "format": "json", "formatversion": "2",
+                    "list": "search", "srsearch": cleaned, "srlimit": "3",
+                },
+                "timeout": timeout,
+                "require_https": True,
+                "allowed_hosts": MEDIA_ALLOWED_HOSTS,
+            }
+            if stop_event is not None:
+                get_kw["stop_event"] = stop_event
+            r = self._session.get(ENWIKI_API_URL, **get_kw)
+            if r.status_code != 200:
+                self._handle_http_error_status(r, "wiki")
+                return ""
+            hits = ((r.json().get("query") or {}).get("search") or [])
+            for hit in hits:
+                title = str((hit or {}).get("title") or "").strip()
+                if title and not title.startswith("List of ") and "(disambiguation)" not in title.lower():
+                    return title
+        except Exception as exc:
+            if not (isinstance(exc, HttpConnectionError) and stop_event is not None and stop_event.is_set()):
+                log_exception("open_access_media._resolve_wikipedia_title", exc)
+            self._mark_transient_error()
+        return ""
+
     def _search_wikipedia_images(
         self,
         wiki_title: str,
         modality: str = "",
         timeout: float = 5.0,
         stop_event: Any = None,
+        *,
+        fallback_query: str = "",
     ) -> list[dict[str, Any]]:
         clean_t = " ".join(str(wiki_title or "").split()).strip()
-        if not clean_t or (stop_event is not None and stop_event.is_set()):
+        if stop_event is not None and stop_event.is_set():
             return []
         with self._lock:
             if time.time() < self._commons_cooldown_until:
                 self._mark_transient_error()
                 return []
+        if not clean_t and fallback_query:
+            clean_t = self._resolve_wikipedia_title(fallback_query, timeout=min(timeout, 3.0), stop_event=stop_event)
+        if not clean_t or (stop_event is not None and stop_event.is_set()):
+            return []
         try:
             get_kw: dict[str, Any] = {
                 "params": {
@@ -1173,7 +1301,7 @@ class OpenAccessMediaProvider:
         if not query.strip() or (stop_event is not None and stop_event.is_set()):
             return []
         with self._lock:
-            if time.time() < self._commons_cooldown_until:
+            if time.time() < max(self._commons_cooldown_until, self._commons_search_cooldown_until):
                 self._mark_transient_error()
                 return []
         try:
@@ -1195,9 +1323,10 @@ class OpenAccessMediaProvider:
                 self._handle_http_error_status(r, "commons")
                 return []
             payload = r.json()
-            if "too-busy" in str((payload.get("error") or {}).get("code") or "").lower():
+            err_code = str((payload.get("error") or {}).get("code") or "").lower()
+            if any(k in err_code for k in ("too-busy", "maxlag", "ratelimit")):
                 with self._lock:
-                    self._commons_cooldown_until = max(self._commons_cooldown_until, time.time() + 45.0)
+                    self._commons_search_cooldown_until = max(self._commons_search_cooldown_until, time.time() + 45.0)
                 self._mark_transient_error()
                 return []
             return self._parse_commons_pages((payload.get("query") or {}).get("pages") or [])
@@ -1212,7 +1341,7 @@ class OpenAccessMediaProvider:
         query: str,
         modality: str = "",
         limit: int = 5,
-        timeout: float = 4.5,
+        timeout: float = 6.0,
         stop_event: Any = None,
     ) -> list[dict[str, Any]]:
         if not query.strip() or (stop_event is not None and stop_event.is_set()):
@@ -1238,7 +1367,25 @@ class OpenAccessMediaProvider:
             if r.status_code != 200:
                 self._handle_http_error_status(r, "openi")
                 return []
-            items = r.json().get("list") or []
+            if hasattr(r, "get_header"):
+                ct = str(r.get_header("content-type", "") or "").lower()
+            else:
+                hdrs = getattr(r, "headers", None) or {}
+                ct = next((str(v).lower() for k, v in hdrs.items() if str(k).lower() == "content-type"), "")
+            raw_prefix = (getattr(r, "content", b"") or b"").lstrip()[:16]
+            if "html" in ct or raw_prefix.startswith(b"<"):
+                with self._lock:
+                    self._openi_cooldown_until = max(self._openi_cooldown_until, time.time() + 180.0)
+                self._mark_transient_error()
+                return []
+            try:
+                payload = r.json()
+            except (json.JSONDecodeError, ValueError):
+                with self._lock:
+                    self._openi_cooldown_until = max(self._openi_cooldown_until, time.time() + 120.0)
+                self._mark_transient_error()
+                return []
+            items = (payload or {}).get("list") or [] if isinstance(payload, dict) else []
         except Exception as exc:
             if not (isinstance(exc, HttpConnectionError) and stop_event is not None and stop_event.is_set()):
                 log_exception("open_access_media._search_openi", exc)
@@ -1259,16 +1406,23 @@ class OpenAccessMediaProvider:
             if _BLOCKED_LICENSE_RE.search(lic_raw):
                 continue
             title = _strip_html(str(it.get("title") or ""))
-            img_obj = it.get("img") if isinstance(it.get("img"), dict) else {}
+            img_obj = it.get("img") if isinstance(it.get("img"), dict) else (it.get("image") if isinstance(it.get("image"), dict) else {})
             caption = _strip_html(str(img_obj.get("caption") or it.get("caption") or ""))
             if _REJECT_VISUAL_RE.search(f"{title} {caption[:320]}"):
                 continue
-            pmcid = str(it.get("pmcid") or "").strip()
+            raw_pmc = str(it.get("pmcid") or "").strip()
+            pmcid = (raw_pmc if raw_pmc.upper().startswith("PMC") else f"PMC{raw_pmc}") if raw_pmc else ""
+            pmc_url = str(it.get("pmc_url") or "").strip()
+            source_page_url = (
+                pmc_url
+                if pmc_url.startswith("https://")
+                else (f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/" if pmcid else OPENI_BASE_URL)
+            )
             results.append(
                 {
                     "source_name": "NIH Open-i (PMC)",
                     "image_url": img_url,
-                    "source_page_url": f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/" if pmcid else OPENI_BASE_URL,
+                    "source_page_url": source_page_url,
                     "license_name": lic_raw[:40] or "CC BY",
                     "author": "PMC Open Access",
                     "title": title[:160],
@@ -1292,15 +1446,18 @@ class OpenAccessMediaProvider:
         expected_side: str = "",
         expected_territory: str = "",
     ) -> float:
-        blob = str(cand.get("meta_blob") or "").lower()
-        title_low = str(cand.get("title") or "").lower()
-        head = f"{title_low} {str(cand.get('description') or '').lower()[:180]}"
+        blob = str(cand.get("meta_blob") or "").lower().replace("_", " ")
+        title_low = str(cand.get("title") or "").lower().replace("_", " ")
+        head = f"{title_low} {str(cand.get('description') or '').lower()[:180].replace('_', ' ')}"
         if not blob:
             return -1.0
         for fb in forb:
             fl = str(fb or "").strip().lower()
-            if fl and re.search(rf"\b{re.escape(fl)}\b", head):
+            target_txt = title_low if fl in _CROSS_MODALITY_FORB_TOKENS else head
+            if fl and re.search(rf"\b{re.escape(fl)}\b", target_txt):
                 return -1.0
+        if modality != "microscopy" and re.search(r"\bslide\b", head) and not re.search(r"\b(?:microscop|histolog|smear|stain|biops|glass)\b", head):
+            return -1.0
         if modality == "ecg" and not any(k in blob for k in ("ecg", "ekg", "electrocardiog", "12 lead", "12-lead")):
             return -1.0
         if modality == "xray" and not any(k in blob for k in ("x-ray", "xray", "radiograph", "cxr")):
@@ -1381,7 +1538,7 @@ class OpenAccessMediaProvider:
                 get_kw["stop_event"] = stop_event
             resp = self._session.get(clean_url, **get_kw)
             if resp.status_code != 200:
-                self._handle_http_error_status(resp, "openi" if "openi.nlm.nih.gov" in clean_url else "commons")
+                self._handle_http_error_status(resp, "openi" if "openi.nlm.nih.gov" in clean_url else "thumb")
                 return None
             data = resp.content
             if not data or len(data) < 500 or len(data) > 1_500_000:
@@ -1799,12 +1956,49 @@ class OpenAccessMediaProvider:
             )
 
         cands: list[dict[str, Any]] = []
-        if wiki_hint and not _timed_out():
-            cands.extend(self._search_wikipedia_images(wiki_hint, modality=modality, timeout=_rem(5.0), stop_event=stop_event))
+        if (wiki_hint or q_main) and not _timed_out():
+            cands.extend(
+                self._search_wikipedia_images(
+                    wiki_hint,
+                    modality=modality,
+                    timeout=_rem(5.0),
+                    stop_event=stop_event,
+                    fallback_query=q_main,
+                )
+            )
         if not _timed_out() and (not any(_score_c(c) > 0 for c in cands) or wants_multi):
-            cands.extend(self._search_commons(q_main, limit=8, timeout=_rem(5.0), stop_event=stop_event))
-        if not _timed_out() and (not any(_score_c(c) > 0 for c in cands) or wants_multi):
-            cands.extend(self._search_openi(q_main, modality=modality, limit=6, timeout=_rem(4.5), stop_event=stop_event))
+            c_timeout = _rem(5.0)
+            o_timeout = _rem(6.0)
+
+            def _run_commons() -> tuple[list[dict[str, Any]], bool]:
+                self._reset_transient_error()
+                try:
+                    res = self._search_commons(q_main, limit=8, timeout=c_timeout, stop_event=stop_event)
+                    return res, self._had_transient_error()
+                finally:
+                    self._session.close_current_thread_session()
+
+            def _run_openi() -> tuple[list[dict[str, Any]], bool]:
+                self._reset_transient_error()
+                try:
+                    res = self._search_openi(q_main, modality=modality, limit=6, timeout=o_timeout, stop_event=stop_event)
+                    return res, self._had_transient_error()
+                finally:
+                    self._session.close_current_thread_session()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_commons = pool.submit(_run_commons)
+                f_openi = pool.submit(_run_openi)
+                for fut in (f_commons, f_openi):
+                    try:
+                        res_list, worker_err = fut.result()
+                        if res_list:
+                            cands.extend(res_list)
+                        if worker_err:
+                            self._mark_transient_error()
+                    except Exception as exc:
+                        log_exception("open_access_media._resolve_plan_multi.parallel", exc)
+                        self._mark_transient_error()
 
         # Targeted missing-view follow-up search across xray, ct, and mri when multi-view is requested
         if wants_multi and modality in ("xray", "ct", "mri") and desired_views and not _timed_out():
@@ -1835,6 +2029,30 @@ class OpenAccessMediaProvider:
             sc = _score_c(c)
             if sc > 0:
                 scored.append((sc, c))
+        if not scored:
+            primary_req = list(plan.get("primary_required_concepts") or [])
+            vision_ok = bool(
+                llm_client is not None
+                and hasattr(llm_client, "chat_vision_json")
+                and getattr(llm_client, "has_gemini_key", False)
+            )
+            if cands and primary_req and vision_ok:
+                seen_rel: set[str] = set()
+                for c in cands:
+                    u = str(c.get("image_url") or "")
+                    if not u or u in seen_rel:
+                        continue
+                    seen_rel.add(u)
+                    sc = self.score_candidate(
+                        c,
+                        primary_req,
+                        forb,
+                        modality,
+                        expected_side=expected_side,
+                        expected_territory=expected_territory,
+                    )
+                    if sc > 0:
+                        scored.append((max(1.0, sc - 15.0), c))
         if not scored:
             return []
 
@@ -1982,7 +2200,7 @@ class OpenAccessMediaProvider:
             "microscopy": "microscopy", "histology": "microscopy", "smear": "microscopy",
         }
         modality = mod_map.get(raw_mod, fallback_modality)
-        if not modality or modality == "none":
+        if not modality or modality == "none" or _is_media_forbidden_for_report(report, modality):
             return None, "none", ()
 
         raw_views = report.get("desired_views") if isinstance(report.get("desired_views"), list) else []
@@ -1996,10 +2214,22 @@ class OpenAccessMediaProvider:
             if vt in _VIEW_LABELS_EN and vt not in valid_views:
                 valid_views.append(vt)
 
-        # Exclude anatomical/laterality/severity modifiers while keeping short medical acronyms (PE, MI, VT, AF, SAH, DVT, TB, LVH)
+        # Exclude anatomical/laterality/severity/modality modifiers while keeping short medical acronyms (PE, MI, VT, AF, SAH, DVT, TB, LVH)
         stop_en = {
             "the", "and", "with", "for", "from", "view", "views", "two", "chest", "scan",
-            "image", "xray", "ray", "radiograph", "ct", "mri", "ecg", "ekg", "ultrasound",
+            "image", "xray", "ray", "radiograph", "radiography", "ct", "mri", "ecg", "ekg", "ultrasound",
+            "angiography", "angiogram", "ctpa", "cta", "hrct", "tomography",
+            "echocardiogram", "echocardiography", "echo", "tte", "tee", "sonography", "sonogram",
+            "doppler", "pocus", "electrocardiogram", "electrocardiography", "tracing", "strip",
+            "microscopy", "micrograph", "histology", "histopathology", "smear", "film", "stain",
+            "giemsa", "gram", "biopsy", "blood", "peripheral", "serum", "urine", "sediment",
+            "dwi", "flair", "t1", "t2", "weighted", "sequence", "mrcp", "cprm",
+            "photograph", "photography", "photo", "picture", "appearance", "finding", "findings",
+            "sign", "signs", "feature", "features", "pattern", "wave", "waves", "peaked",
+            "deep", "vein", "artery", "vessel", "segment", "wall", "cavity", "space", "tract",
+            "limb", "leg", "arm", "hand", "foot", "face", "eye", "neck", "skin", "cutis",
+            "massive", "large", "small", "minimal", "early", "late",
+            "classic", "typical", "characteristic", "distinctive", "multiple", "single",
             "axial", "coronal", "sagittal", "frontal", "lateral", "normal", "clinical", "showing",
             "right", "left", "upper", "lower", "middle", "lobe", "bilateral", "unilateral",
             "acute", "chronic", "mild", "moderate", "severe", "diffuse", "focal", "lead", "leads",
@@ -2010,6 +2240,16 @@ class OpenAccessMediaProvider:
         tokens = [w for w in re.findall(r"[a-z0-9]{2,}", q_en.lower()) if w not in stop_en and not w.isdigit()]
         # Build AND-groups of discriminating pathology stems (never one loose OR-group!)
         req_concepts = _build_required_concept_groups(tokens)
+        pure_qualifiers = {
+            "atrial", "aortic", "bullous", "primary", "secondary",
+            "idiopathic", "congenital", "essential", "benign", "malignant",
+        }
+        specific_tokens = [t for t in tokens if t not in _GENERIC_MEDIA_PATHOLOGY_TOKENS]
+        primary_req = (
+            [req_concepts[0]]
+            if len(req_concepts) >= 2 and len(specific_tokens) >= 2 and specific_tokens[0] not in pure_qualifiers
+            else []
+        )
         expected_side, expected_territory = _extract_expected_side_and_territory(
             q_en, str(report.get("referto_descrittivo") or "")
         )
@@ -2021,6 +2261,10 @@ class OpenAccessMediaProvider:
         for fb in (det_plan or {}).get("forbidden_terms") or []:
             if fb not in forb:
                 forb.append(fb)
+        if "pneumonia" in tokens and "pneumothorax" not in tokens and "pneumothorax" not in forb:
+            forb.append("pneumothorax")
+        if "pneumothorax" in tokens and "pneumonia" not in tokens and "pneumonia" not in forb:
+            forb.append("pneumonia")
 
         plan = {
             "should_show_image": True,
@@ -2028,6 +2272,7 @@ class OpenAccessMediaProvider:
             "search_query_en": q_en,
             "wiki_hint": wiki_hint,
             "required_concepts": req_concepts,
+            "primary_required_concepts": primary_req,
             "forbidden_terms": forb,
             "expected_side": expected_side,
             "expected_territory": expected_territory,
@@ -2062,6 +2307,8 @@ class OpenAccessMediaProvider:
         """
         det_modality = _detect_report_modality(report)
         ai_plan, modality, ai_views = self._build_plan_from_ai_media_hint(report, det_modality, lang=lang)
+        if _is_media_forbidden_for_report(report, modality):
+            return []
         det_plan = None
         if modality != "none":
             det_plan = _deterministic_ecg_plan(report, lang=lang) if modality == "ecg" else _deterministic_imaging_plan(report, modality=modality, lang=lang)
@@ -2147,7 +2394,18 @@ class OpenAccessMediaProvider:
         det_plan = _deterministic_eo_plan(finding_text, lang=lang) if finding_text else None
         ai_plan = None
         if len(clean_ai_q) >= 4:
-            stop_pe = {"clinical", "photo", "sign", "skin", "rash", "finding", "right", "left", "bilateral", "acute", "chronic", "patient"}
+            stop_pe = {
+                "clinical", "photo", "photograph", "photography", "image", "picture", "appearance",
+                "sign", "signs", "skin", "rash", "finding", "findings", "cutaneous",
+                "dermatologic", "dermatology", "lesion", "lesions", "exam", "examination",
+                "physical", "visible", "right", "left", "bilateral", "unilateral",
+                "acute", "chronic", "mild", "moderate", "severe", "patient",
+                "lower", "upper", "anterior", "posterior", "medial", "lateral", "distal", "proximal",
+                "extremity", "extremities", "limb", "limbs", "leg", "legs", "shin", "shins",
+                "arm", "arms", "hand", "hands", "foot", "feet", "face", "facial", "eye", "eyes",
+                "neck", "trunk", "back", "chest", "abdomen", "oral", "mouth", "nail", "nails",
+                "finger", "fingers", "showing", "with",
+            }
             tokens = [w for w in re.findall(r"[a-z]{4,}", clean_ai_q.lower()) if w not in stop_pe]
             pe_side, _ = _extract_expected_side_and_territory(clean_ai_q, finding_text)
             ai_plan = {

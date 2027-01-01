@@ -2,7 +2,7 @@
 Smart Anki Flashcard & Note Extractor for ClinSym for Anki.
 Reads selected cards/notes from Anki's Browser (`browser.selectedCards()` / `browser.selectedNotes()`),
 cleanly strips HTML/sound/LaTeX noise, preserves Cloze deletion targets, deduplicates sibling cards,
-and supports AMBOSS-style filtering & smart sampling for Qbank sessions.
+and supports board-style filtering & smart sampling for Qbank sessions.
 """
 
 from __future__ import annotations
@@ -427,14 +427,59 @@ _META_TAG_PREFIXES = (
 )
 
 
+_BROAD_SPECIALTY_TAGS = {
+    "cardiologia", "cardiology", "malattie_cardiovascolari", "cardiovascular",
+    "pneumologia", "pulmonology", "respiratory",
+    "neurologia", "neurology",
+    "gastroenterologia", "gastroenterology",
+    "nefrologia", "nephrology", "renal",
+    "endocrinologia", "endocrinology",
+    "ematologia", "hematology",
+    "reumatologia", "rheumatology",
+    "dermatologia", "dermatology",
+    "pediatria", "pediatrics",
+    "psichiatria", "psychiatry",
+    "oncologia", "oncology",
+    "infettivologia", "infectious_disease", "infectious_diseases",
+    "microbiologia", "microbiology",
+    "immunologia", "immunology",
+    "chirurgia", "surgery",
+    "medicina_interna", "internal_medicine",
+    "medicina_clinica", "clinical_medicine",
+    "medicina_durgenza", "medicina_d_urgenza", "emergency_medicine",
+    "ginecologia", "ostetricia", "obgyn", "ob_gyn",
+    "urologia", "urology",
+    "ortopedia", "orthopedics",
+    "oculistica", "ophthalmology",
+    "otorinolaringoiatria", "ent",
+    "farmacologia", "pharmacology",
+    "patologia", "pathology",
+    "fisiologia", "physiology",
+    "anatomia", "anatomy",
+    "biochimica", "biochemistry",
+    "genetica", "genetics",
+    "medicina", "medicine",
+    "step1", "step2", "step2ck", "ssm", "usmle", "clinical", "clinica",
+}
+
+
+def _norm_tag_token(raw: str) -> str:
+    s = str(raw or "").strip().lower()
+    s = s.replace("'", "")
+    return re.sub(r"[\s\-]+", "_", s).strip("_")
+
+
 def _deck_leaf_keys(deck_name: str) -> set[str]:
     raw = str(deck_name or "").strip().lower()
     if not raw:
         return set()
-    parts = [p.strip() for p in raw.split("::") if p.strip()]
-    out = {raw}
-    if parts:
-        out.add(parts[-1])
+    out = {raw, _norm_tag_token(raw)}
+    for p in raw.split("::"):
+        part = p.strip()
+        if part:
+            out.add(part)
+            out.add(_norm_tag_token(part))
+    out.discard("")
     return out
 
 
@@ -442,7 +487,8 @@ def _is_deck_name_topic_hint(card: ExtractedCard) -> bool:
     th = str(card.topic_hint or "").strip().lower()
     if not th or th in ("medicina clinica", "clinical medicine", "default", "predefinito"):
         return True
-    return th in _deck_leaf_keys(card.deck_name)
+    th_norm = _norm_tag_token(th)
+    return th in _deck_leaf_keys(card.deck_name) or th_norm in _BROAD_SPECIALTY_TAGS
 
 
 def _specific_tag_keys(tags: list[str], deck_name: str = "") -> set[str]:
@@ -452,12 +498,28 @@ def _specific_tag_keys(tags: list[str], deck_name: str = "") -> set[str]:
         t = str(raw or "").strip().lower()
         if len(t) < 2 or t in _GENERIC_ANKI_TAGS or t.startswith(_META_TAG_PREFIXES):
             continue
-        if "::" not in t and t in deck_keys:
+        t_norm = _norm_tag_token(t)
+        if "::" not in t:
+            if t in deck_keys or t_norm in deck_keys or t_norm in _GENERIC_ANKI_TAGS or t_norm in _BROAD_SPECIALTY_TAGS:
+                continue
+            out.add(t)
+            continue
+        parts = [p.strip() for p in t.split("::") if p.strip()]
+        if not parts:
+            continue
+        leaf = parts[-1]
+        leaf_norm = _norm_tag_token(leaf)
+        if (
+            len(leaf) < 3
+            or leaf in _GENERIC_ANKI_TAGS
+            or leaf_norm in _GENERIC_ANKI_TAGS
+            or leaf in deck_keys
+            or leaf_norm in deck_keys
+            or leaf_norm in _BROAD_SPECIALTY_TAGS
+        ):
             continue
         out.add(t)
-        leaf = t.split("::")[-1].strip()
-        if len(leaf) >= 3 and leaf not in _GENERIC_ANKI_TAGS and leaf not in deck_keys:
-            out.add(leaf)
+        out.add(leaf)
     return out
 
 

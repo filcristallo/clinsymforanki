@@ -27,6 +27,13 @@ from .clinical_guidelines import (
     build_guideline_policy_prompt_block,
     resolve_guideline_profile,
 )
+from .exam_reports import (
+    CANONICAL_EXAM_CATEGORIES,
+    infer_exam_category,
+    inspect_exam_structure_issues,
+    is_venous_or_capillary_blood_gas,
+    normalize_and_split_exam_reports,
+)
 from .http_client import HttpConnectionError
 from .i18n import (
     get_prompt_language_instruction,
@@ -35,6 +42,7 @@ from .i18n import (
     tr,
 )
 from .llm_client import LLMClient, LLMRequestCancelledError
+from .logging_utils import log_exception
 from .open_access_media import OpenAccessMediaProvider
 from .rag_engine import DocumentChunk, LocalRAGEngine
 from .visuals import VITAL_PHYSIOLOGICAL_BOUNDS, get_vital_thresholds
@@ -89,6 +97,135 @@ FALLBACK_DISTRACTORS_BY_LANG: dict[str, tuple[str, ...]] = {
     "fr": FALLBACK_DISTRACTORS_FR,
     "de": FALLBACK_DISTRACTORS_DE,
 }
+
+FALLBACK_DISTRACTORS_BY_CATEGORY: dict[str, dict[str, tuple[str, ...]]] = {
+    "workup": {
+        "it": (
+            "Osservazione clinica e ripetizione degli esami ematici di base",
+            "Radiografia del torace in due proiezioni",
+            "Ecografia addominale completa a letto del paziente",
+            "Test da sforzo al cicloergometro",
+            "Scintigrafia ossea total body",
+        ),
+        "en": (
+            "Clinical observation with repeat basic blood panel",
+            "Two-view chest radiograph",
+            "Bedside complete abdominal ultrasound",
+            "Exercise treadmill stress test",
+            "Whole-body bone scintigraphy",
+        ),
+        "es": (
+            "Observación clínica con repetición de analítica básica",
+            "Radiografía de tórax en dos proyecciones",
+            "Ecografía abdominal completa a pie de cama",
+            "Prueba de esfuerzo en cinta",
+            "Gammagrafía ósea de cuerpo completo",
+        ),
+        "fr": (
+            "Surveillance clinique avec contrôle biologique standard",
+            "Radiographie thoracique de face et profil",
+            "Échographie abdominale complète au lit du patient",
+            "Épreuve d'effort sur tapis roulant",
+            "Scintigraphie osseuse corps entier",
+        ),
+        "de": (
+            "Klinische Beobachtung und Kontrolle der Basislaborwerte",
+            "Röntgen-Thorax in zwei Ebenen",
+            "Abdomensonografie am Krankenbett",
+            "Ergometrie-Belastungstest",
+            "Ganzkörper-Skelettszintigrafie",
+        ),
+    },
+    "therapy": {
+        "it": (
+            "Terapia di supporto e rivalutazione ambulatoriale a breve termine",
+            "Antibioticoterapia empirica orale ad ampio spettro",
+            "Corticosteroidi sistemici ad alte dosi per via endovenosa",
+            "Idratazione endovenosa con soluzione fisiologica",
+            "Anticoagulazione terapeutica immediata",
+        ),
+        "en": (
+            "Supportive care with short-term outpatient reassessment",
+            "Empiric broad-spectrum oral antibiotic therapy",
+            "High-dose intravenous systemic corticosteroids",
+            "Intravenous isotonic crystalloid resuscitation",
+            "Immediate therapeutic anticoagulation",
+        ),
+        "es": (
+            "Tratamiento de soporte y reevaluación ambulatoria temprana",
+            "Antibioterapia empírica oral de amplio espectro",
+            "Corticosteroides sistémicos intravenosos a dosis altas",
+            "Hidratación intravenosa con solución salina isotónica",
+            "Anticoagulación terapéutica inmediata",
+        ),
+        "fr": (
+            "Traitement symptomatique et réévaluation ambulatoire rapide",
+            "Antibiothérapie empirique orale à large spectre",
+            "Corticothérapie systémique intraveineuse à forte dose",
+            "Remplissage vasculaire par cristalloïdes isotoniques",
+            "Anticoagulation curative immédiate",
+        ),
+        "de": (
+            "Supportive Therapie und kurzfristige ambulante Kontrolle",
+            "Empirische orale Breitspektrum-Antibiotikatherapie",
+            "Hochdosierte intravenöse systemische Glukokortikoide",
+            "Intravenöse isotonische Volumentherapie",
+            "Sofortige therapeutische Antikoagulation",
+        ),
+    },
+    "mechanism": {
+        "it": (
+            "Attivazione della risposta immunitaria cellulo-mediata di tipo IV",
+            "Riduzione della sintesi epatica dei fattori della coagulazione",
+            "Alterazione del trasporto tubulare renale del sodio",
+            "Iperattivazione del sistema renina-angiotensina-aldosterone",
+            "Inibizione competitiva dei recettori beta-adrenergici",
+        ),
+        "en": (
+            "Activation of type IV cell-mediated hypersensitivity",
+            "Impaired hepatic synthesis of coagulation factors",
+            "Altered renal tubular sodium transport",
+            "Hyperactivation of the renin-angiotensin-aldosterone system",
+            "Competitive inhibition of beta-adrenergic receptors",
+        ),
+        "es": (
+            "Activación de la hipersensibilidad celular de tipo IV",
+            "Disminución de la síntesis hepática de factores de coagulación",
+            "Alteración del transporte tubular renal de sodio",
+            "Hiperactivación del sistema renina-angiotensina-aldosterona",
+            "Inhibición competitiva de los receptores beta-adrenérgicos",
+        ),
+        "fr": (
+            "Activation de l'hypersensibilité cellulaire de type IV",
+            "Diminution de la synthèse hépatique des facteurs de coagulation",
+            "Altération du transport tubulaire rénal du sodium",
+            "Hyperactivation du système rénine-angiotensine-aldostérone",
+            "Inhibition compétitive des récepteurs bêta-adrénergiques",
+        ),
+        "de": (
+            "Aktivierung einer zellvermittelten Typ-IV-Überempfindlichkeit",
+            "Verminderte hepatische Synthese von Gerinnungsfaktoren",
+            "Gestörter renaler tubulärer Natriumtransport",
+            "Hyperaktivierung des Renin-Angiotensin-Aldosteron-Systems",
+            "Kompetitive Hemmung beta-adrenerger Rezeptoren",
+        ),
+    },
+}
+
+
+def _get_fallback_distractors(lang: str, question_category: str = "diagnosis") -> tuple[str, ...]:
+    norm_l = normalize_lang(lang)
+    cat = str(question_category or "diagnosis").strip().lower()
+    if "workup" in cat:
+        cat_key = "workup"
+    elif "therap" in cat or "terap" in cat:
+        cat_key = "therapy"
+    elif "mech" in cat:
+        cat_key = "mechanism"
+    else:
+        return FALLBACK_DISTRACTORS_BY_LANG.get(norm_l, FALLBACK_DISTRACTORS_EN)
+    by_lang = FALLBACK_DISTRACTORS_BY_CATEGORY.get(cat_key, {})
+    return by_lang.get(norm_l, by_lang.get("en", FALLBACK_DISTRACTORS_EN))
 
 QUESTION_TYPE_SPECS: dict[str, dict[str, str]] = {
     "mixed": {
@@ -362,6 +499,7 @@ def _detect_pre_answer_spoilers(
                 continue
             _check(f"esami_effettuati[{idx}].titolo_esame", rep.get("titolo_esame"))
             _check(f"esami_effettuati[{idx}].unita_operativa", rep.get("unita_operativa"))
+            _check(f"esami_effettuati[{idx}].categoria", rep.get("categoria"))
             _check(f"esami_effettuati[{idx}].referto_descrittivo", rep.get("referto_descrittivo"))
             vtbl = rep.get("valori_tabella")
             if isinstance(vtbl, list):
@@ -491,14 +629,93 @@ def _split_inline_rationale(raw_item: str) -> tuple[str, str]:
     return txt.strip(), ""
 
 
+_TWO_STEP_DIAG_FRAMING_RE = re.compile(
+    r"(?:sospett[aoie]?|diagnos[ie]s?|valutazione\s+(?:di|del|della|dell')|"
+    r"confermat[aoie]?|compatibil[ei]\s+con|quadro\s+(?:di|compatibile\s+con)|"
+    r"suspected|confirmed|consistent\s+with|evaluation\s+(?:of|for)|diagnostic\s+for|"
+    r"sospech[ao]\s+de|confirmad[oa]\s+de|tableau\s+de|suspect[eé]e?\s+de|"
+    r"verdacht\s+auf|bestätigt\w*)\b[^.;:\n]{0,40}$",
+    re.IGNORECASE,
+)
+
+
+def _detect_two_step_diagnosis_leaks(
+    raw: dict[str, Any],
+    diag_terms: list[str] | None,
+    true_answer: str,
+    q_cat: str,
+) -> list[str]:
+    """Detect leaks of the target underlying diagnosis in 2-step (`workup`/`therapy`/`mechanism`) questions."""
+    cat = str(q_cat or "").strip().lower()
+    if cat not in ("workup", "therapy", "mechanism") or not isinstance(raw, dict) or not diag_terms:
+        return []
+    ans_ci, ans_cs = _extract_spoiler_terms(true_answer, cat) if true_answer else ([], [])
+    ans_ci_low = {t.lower() for t in ans_ci}
+    ans_cs_set = set(ans_cs)
+    diag_ci_all, diag_cs_all = _extract_spoiler_terms("", "diagnosis", extra_terms=diag_terms)
+    diag_ci = [t for t in diag_ci_all if len(t) >= 5 and t.lower() not in ans_ci_low]
+    diag_cs = [a for a in diag_cs_all if a not in ans_cs_set]
+    if not diag_ci and not diag_cs:
+        return []
+
+    ci_patterns = [_bounded_term_re(t, case_sensitive=False) for t in diag_ci]
+    cs_patterns = [_bounded_term_re(a, case_sensitive=True) for a in diag_cs]
+
+    def _has_direct_hit(val: Any) -> bool:
+        s = str(val or "").strip()
+        if not s:
+            return False
+        return any(rx.search(s) for rx in ci_patterns) or any(rx.search(s) for rx in cs_patterns)
+
+    def _has_framed_hit(val: Any) -> bool:
+        s = str(val or "").strip()
+        if not s:
+            return False
+        for rx in (*ci_patterns, *cs_patterns):
+            for m in rx.finditer(s):
+                prefix = s[max(0, m.start() - 60) : m.start()]
+                if _TWO_STEP_DIAG_FRAMING_RE.search(prefix):
+                    return True
+        return False
+
+    hits: list[str] = []
+
+    def _add(label: str) -> None:
+        if label not in hits:
+            hits.append(label)
+
+    for top_k in ("domanda", "titolo_catalogo"):
+        if _has_direct_hit(raw.get(top_k)):
+            _add(f"{top_k} (2-step diagnosis leak)")
+
+    for framed_k in ("presentazione_e_anamnesi", "esame_obiettivo"):
+        if _has_framed_hit(raw.get(framed_k)):
+            _add(f"{framed_k} (2-step diagnosis leak)")
+
+    reports = raw.get("esami_effettuati")
+    if isinstance(reports, list):
+        for idx, rep in enumerate(reports):
+            if not isinstance(rep, dict):
+                continue
+            if _has_direct_hit(rep.get("referto_descrittivo")):
+                _add(f"esami_effettuati[{idx}].referto_descrittivo (2-step diagnosis leak)")
+            dg = rep.get("dati_grafico")
+            if isinstance(dg, dict) and isinstance(dg.get("imaging_segni_chiave"), list):
+                if any(_has_direct_hit(seg) for seg in dg["imaging_segni_chiave"]):
+                    _add(f"esami_effettuati[{idx}].dati_grafico.imaging_segni_chiave (2-step diagnosis leak)")
+
+    return hits
+
+
 def _finalize_ssm_options_with_map(
     raw_options: list[dict[str, Any]],
     fallback_answer: str,
     seed: int | None = None,
     lang: str = "en",
+    question_category: str = "diagnosis",
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     norm_l = normalize_lang(lang)
-    fallbacks = FALLBACK_DISTRACTORS_BY_LANG.get(norm_l, FALLBACK_DISTRACTORS_EN)
+    fallbacks = _get_fallback_distractors(norm_l, question_category=question_category)
     # Pre-check if stripping inline rationale would cause duplicate option titles
     pre_titles = [
         _split_inline_rationale(str(it.get("testo") or it.get("opzione") or it.get("diagnosi") or "").strip())[0].lower()
@@ -845,8 +1062,6 @@ SSM_QUESTION_RESPONSE_SCHEMA: dict[str, Any] = {
         "presentazione_e_anamnesi": {"type": "STRING"},
         "esame_obiettivo": {"type": "STRING"},
         "physical_exam_media_query_en": {"type": "STRING"},
-        "key_clues": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "attending_tip": {"type": "STRING"},
         "esami_effettuati": {
             "type": "ARRAY",
             "items": {
@@ -854,7 +1069,7 @@ SSM_QUESTION_RESPONSE_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "titolo_esame": {"type": "STRING"},
                     "unita_operativa": {"type": "STRING"},
-                    "categoria": {"type": "STRING"},
+                    "categoria": {"type": "STRING", "enum": list(CANONICAL_EXAM_CATEGORIES)},
                     "valori_tabella": {
                         "type": "ARRAY",
                         "items": {
@@ -866,7 +1081,7 @@ SSM_QUESTION_RESPONSE_SCHEMA: dict[str, Any] = {
                                 "range_rif": {"type": "STRING"},
                                 "flag": {"type": "STRING", "enum": ["N", "H", "L", "CRIT", "POS", "NEG"]},
                             },
-                            "required": ["parametro", "valore", "unita", "range_rif", "flag"],
+                            "required": ["parametro", "valore", "flag"],
                         },
                     },
                     "referto_descrittivo": {"type": "STRING"},
@@ -891,9 +1106,19 @@ SSM_QUESTION_RESPONSE_SCHEMA: dict[str, Any] = {
                         },
                     },
                 },
-                "required": ["titolo_esame", "categoria", "referto_descrittivo"],
+                "required": [
+                    "titolo_esame",
+                    "categoria",
+                    "referto_descrittivo",
+                    "tipo_grafico",
+                    "media_modality",
+                    "media_query_en",
+                    "desired_views",
+                ],
             },
         },
+        "key_clues": {"type": "ARRAY", "minItems": 3, "maxItems": 6, "items": {"type": "STRING"}},
+        "attending_tip": {"type": "STRING"},
         "sintesi_diagnostico_terapeutica": {"type": "STRING"},
         "perla_clinica": {"type": "STRING"},
         "collegamento_flashcard": {"type": "STRING"},
@@ -909,9 +1134,10 @@ SSM_QUESTION_RESPONSE_SCHEMA: dict[str, Any] = {
         "parametri_vitali",
         "presentazione_e_anamnesi",
         "esame_obiettivo",
+        "physical_exam_media_query_en",
+        "esami_effettuati",
         "key_clues",
         "attending_tip",
-        "esami_effettuati",
         "sintesi_diagnostico_terapeutica",
         "perla_clinica",
         "collegamento_flashcard",
@@ -949,8 +1175,174 @@ _DOSE_ROUTE_STRIP_RE = re.compile(
 )
 
 
+_ABSOLUTE_CUE_RE = re.compile(
+    r"\b(?:always|never|mandatory|exclusively|all\s+patients|in\s+all\s+cases|"
+    r"sempre|mai|obbligatori[oaei]|esclusivamente|tutti\s+i\s+pazienti|in\s+tutti\s+i\s+casi|"
+    r"siempre|nunca|obligatori[oa]|toujours|jamais|obligatoire|immer|niemals|obligatorisch)\b",
+    re.IGNORECASE,
+)
+
+_DOMANDA_ABBR_RE = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Sig|Sig\.ra|Dott|St|e\.g|i\.e|vs|etc|n|p)\.", re.IGNORECASE)
+
+_DOMANDA_RECAP_RE = re.compile(
+    r"(?:alla\s+luce\s+(?:di|del|della|delle|dei|degli|dell')|"
+    r"considerando\s+(?:il|la|i|le|lo|l'|questo|questa)|"
+    r"sulla\s+base\s+(?:di|del|della|delle|dei|degli)|"
+    r"dato\s+il\s+quadro|visto\s+il\s+quadro|"
+    r"in\s+(?:questo|un|una)\s+paziente\s+(?:di\s+\d+|con\s+)|"
+    r"based\s+on\s+(?:the\s+)?(?:clinical|patient|presentation|findings|history|symptom|guidelines|current)|"
+    r"given\s+(?:this|the)\s+patient(?:'s|’s)?|"
+    r"in\s+this\s+\d+-year-old|"
+    r"considering\s+the\s+(?:clinical|patient|presentation|history)|"
+    r"seg[uú]n\s+la\s+presentaci[oó]n|en\s+este\s+paciente\s+de\s+\d+|"
+    r"au\s+vu\s+du\s+tableau|chez\s+ce\s+patient\s+de\s+\d+|"
+    r"angesichts\s+des\s+klinischen|bei\s+diesem\s+\d+-j[aä]hrigen)",
+    re.IGNORECASE,
+)
+
+_NEGATIVE_STEM_RE = re.compile(
+    r"\b(?:eccetto|tranne|except|is\s+not\s+true|non\s+[eè]\s+ver[ao]|"
+    r"non\s+[eè]\s+corrett[ao]|least\s+likely\s+to\s+be\s+true)\b",
+    re.IGNORECASE,
+)
+
+_VAGUE_OPEN_STEM_RE = re.compile(
+    r"^\s*(?:quale\s+(?:tra\s+le\s+seguenti|delle\s+seguenti)\s+(?:affermazion[ei]|opzion[ei]|rispost[ae])\s+(?:[eè]|risulta)\s+(?:vera|corretta|pi[uù]\s+appropriata)|"
+    r"which\s+of\s+the\s+following\s+(?:statements?|answers?|options?)\s+is\s+(?:true|correct|most\s+appropriate))\s*\??\s*$",
+    re.IGNORECASE,
+)
+
+_GENERIC_FILLER_CLUE_RE = re.compile(
+    r"^(?:"
+    r"(?:uomo|donna|paziente|ragazzo|ragazza|bambin[oa]|anzian[oa])\s+di\s+\d+\s+anni|"
+    r"\d+[\s\-]year[\s\-]old\s+(?:man|woman|male|female|patient|boy|girl|child)|"
+    r"(?:giunge|si\s+presenta|arriva|accede)\s+in\s+(?:ps|pronto\s+soccorso|ambulatorio|reparto)|"
+    r"presents?\s+to\s+the\s+(?:ed|er|emergency\s+department|clinic|office|hospital)|"
+    r"paziente\s+vigile(?:\s+e\s+orientat[oa])?|"
+    r"alert\s+and\s+oriented(?:\s+patient)?"
+    r")[\.,;:!?]*$",
+    re.IGNORECASE,
+)
+
+
+def _check_domanda_quality(domanda: str, question_category: str = "") -> list[str]:
+    """Validate that `domanda` is a crisp, single-sentence board-style lead-in question without case recap."""
+    d = str(domanda or "").strip()
+    issues: list[str] = []
+    if len(d) < 8:
+        issues.append("missing or too-short lead-in question (domanda)")
+        return issues
+    if len(d) > 165:
+        issues.append(f"lead-in question too long ({len(d)} chars > 165); remove case summary and keep only the core ask")
+    masked = _DOMANDA_ABBR_RE.sub(lambda m: m.group(0)[:-1], d)
+    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", masked) if s.strip()]
+    if len(sents) >= 2:
+        issues.append("lead-in question contains multiple sentences; write a single concise lead-in sentence without summarizing the case")
+    if _DOMANDA_RECAP_RE.search(d):
+        issues.append("lead-in question recaps the case or guidelines instead of asking only the clinical question")
+    if _NEGATIVE_STEM_RE.search(d):
+        issues.append("unnecessary negative stem detected in lead-in question")
+    if _VAGUE_OPEN_STEM_RE.match(d):
+        issues.append("vague open stem violates Cover-the-Options rule; specify the exact clinical task")
+    return issues
+
+
+def _normalize_clue_text(text: str) -> str:
+    s = str(text or "")
+    s = re.sub(r"\*{1,3}([^*\n]+?)\*{1,3}", r"\1", s)
+    s = re.sub(r"\$([^$\n]+?)\$", r"\1", s)
+    s = s.replace("\u2018", "'").replace("\u2019", "'").replace("\u02bc", "'")
+    s = s.replace("\u2013", "-").replace("\u2014", "-").replace("\u2212", "-")
+    s = s.replace("\u00a0", " ")
+    return " ".join(s.split()).strip().lower()
+
+
+def _clue_matches_text(norm_clue: str, norm_corpus: str) -> bool:
+    if not norm_clue or not norm_corpus:
+        return False
+    wc = r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]"
+    prefix = f"(?<!{wc})" if re.match(wc, norm_clue[0]) else ""
+    suffix = f"(?!{wc})" if re.match(wc, norm_clue[-1]) else ""
+    try:
+        return bool(re.search(prefix + re.escape(norm_clue) + suffix, norm_corpus))
+    except re.error:
+        return norm_clue in norm_corpus
+
+
+def _build_clue_searchable_corpus(
+    pres_txt: str,
+    eo_txt: str,
+    paz: dict[str, Any] | None,
+    reports: list[dict[str, Any]] | None,
+) -> str:
+    parts: list[str] = [str(pres_txt or ""), str(eo_txt or "")]
+    if isinstance(paz, dict):
+        parts.append(str(paz.get("motivo_ingresso") or ""))
+        parts.append(str(paz.get("aspetto_generale") or ""))
+    for r in reports or []:
+        if not isinstance(r, dict):
+            continue
+        parts.append(str(r.get("referto_descrittivo") or ""))
+        cat_raw = str(r.get("categoria") or "").strip().lower()
+        is_imaging = cat_raw == "imaging" or infer_exam_category(r) == "Imaging"
+        dg = r.get("dati_grafico")
+        if is_imaging and isinstance(dg, dict) and isinstance(dg.get("imaging_segni_chiave"), list):
+            parts.extend(str(seg or "") for seg in dg["imaging_segni_chiave"])
+    return _normalize_clue_text("\n".join(parts))
+
+
+def _filter_and_dedupe_key_clues(
+    raw_clues: Any,
+    corpus_plain: str,
+    sanitize_fn: Callable[[str], str],
+    max_clues: int = 6,
+) -> list[str]:
+    if not isinstance(raw_clues, list):
+        return []
+    norm_corpus = _normalize_clue_text(corpus_plain)
+    if not norm_corpus:
+        return []
+
+    candidates: list[tuple[int, str, str]] = []
+    seen_norm: set[str] = set()
+    for idx, c in enumerate(raw_clues):
+        if not isinstance(c, str):
+            continue
+        orig = c.strip()
+        if not orig:
+            continue
+        # Never highlight anti-spoiler replacement placeholders
+        if sanitize_fn(orig) != orig:
+            continue
+        clean_c = re.sub(r"\*{1,3}([^*\n]+?)\*{1,3}", r"\1", orig).strip().strip('"\'“”«»').strip()
+        if len(clean_c) < 5 or len(clean_c) > 95:
+            continue
+        norm_c = _normalize_clue_text(clean_c)
+        if len(norm_c) < 5 or norm_c in seen_norm:
+            continue
+        if _GENERIC_FILLER_CLUE_RE.fullmatch(norm_c):
+            continue
+        if not _clue_matches_text(norm_c, norm_corpus):
+            continue
+        seen_norm.add(norm_c)
+        candidates.append((idx, clean_c, norm_c))
+
+    # Drop shorter clues that are strict bounded substrings of a longer accepted clue
+    kept_indices: list[int] = []
+    kept_norms: list[str] = []
+    for idx, clean_c, norm_c in sorted(candidates, key=lambda item: (-len(item[2]), item[0])):
+        if any(_clue_matches_text(norm_c, existing) for existing in kept_norms):
+            continue
+        kept_indices.append(idx)
+        kept_norms.append(norm_c)
+
+    kept_set = set(kept_indices)
+    out = [clean_c for idx, clean_c, _ in candidates if idx in kept_set]
+    return out[:max_clues]
+
+
 def _check_option_psychometrics(dedup_raw_opts: list[dict[str, Any]]) -> list[str]:
-    """Return soft psychometric warnings (meta-options, near-duplicates, severe correct-answer length bias)."""
+    """Return soft psychometric warnings (meta-options, near-duplicates, absolute cues, bidirectional length bias)."""
     if len(dedup_raw_opts) < 5:
         return []
     issues: list[str] = []
@@ -966,6 +1358,8 @@ def _check_option_psychometrics(dedup_raw_opts: list[dict[str, Any]]) -> list[st
         titles.append(clean_t)
         if _BANNED_META_OPTION_RE.search(clean_t):
             issues.append(f"banned meta-option detected ({clean_t!r})")
+        if _ABSOLUTE_CUE_RE.search(clean_t):
+            issues.append(f"absolute testwiseness cue word in option ({clean_t!r})")
         if _option_is_correct(o):
             corr_len = len(clean_t)
         else:
@@ -988,81 +1382,200 @@ def _check_option_psychometrics(dedup_raw_opts: list[dict[str, Any]]) -> list[st
                     issues.append(f"near-duplicate options ({titles[i]!r} vs {titles[j]!r})")
                     break
 
-    # Severe length bias (correct answer > 2.6x median distractor length and >= 55 chars)
-    if dist_lens and corr_len >= 55:
+    # Bidirectional length bias (correct > 1.9x median distractor, OR median distractor > 1.9x correct)
+    if dist_lens and corr_len > 0:
         s_lens = sorted(dist_lens)
         med = s_lens[len(s_lens) // 2]
-        if med > 0 and corr_len > med * 2.6:
-            issues.append(f"severe option length bias (correct={corr_len} chars vs median distractor={med} chars)")
+        if med > 0:
+            if corr_len >= 45 and corr_len > med * 1.9:
+                issues.append(f"severe option length bias (correct={corr_len} chars vs median distractor={med} chars)")
+            elif med >= 40 and med > corr_len * 1.9:
+                issues.append(
+                    f"severe option length bias (correct too short/generic: {corr_len} chars vs median distractor={med} chars)"
+                )
 
     return issues
 
 
+def _parse_lab_number(raw: str) -> float | None:
+    """Parse lab numeric values handling US (`1,250.5`, `18,500`) and EU (`1.250,5`, `18.500`) thousands separators."""
+    s = str(raw or "").strip().replace("\u2212", "-").replace("\u00a0", "").replace(" ", "")
+    if not s:
+        return None
+    m = re.match(r"^[-+]?\d+(?:[.,]\d+)*", s)
+    if not m:
+        return None
+    tok = m.group(0)
+    sign = ""
+    if tok[0] in "+-":
+        sign, tok = tok[0], tok[1:]
+    if "," in tok and "." in tok:
+        # Whichever separator appears last is the decimal separator
+        if tok.rfind(",") > tok.rfind("."):
+            tok = tok.replace(".", "").replace(",", ".")
+        else:
+            tok = tok.replace(",", "")
+    elif "," in tok:
+        parts = tok.split(",")
+        if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3 and len(parts[0]) >= 1):
+            # Thousands separator: e.g. 1,250 or 18,500 or 650,000
+            tok = "".join(parts)
+        else:
+            tok = tok.replace(",", ".")
+    elif "." in tok:
+        parts = tok.split(".")
+        if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3 and len(parts[0]) >= 1 and parts[0] != "0"):
+            # Could be EU thousands (18.500, 150.000) — only strip dot when integer part is >= 1 and 3 decimal digits
+            # Careful: e.g. 1.250 in lab is usually 1.250 (small float like INR/pH/creatinine) unless >= 1000 context;
+            # treat 4+ total digits with leading >= 10 (e.g. 18.500) OR multiple dots (1.250.000) as thousands.
+            if len(parts) > 2 or len(parts[0]) >= 2:
+                tok = "".join(parts)
+    try:
+        val = float(sign + tok)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
+
+
+_LAB_NUM_TOKEN = r"[-+]?\d+(?:[.,]\d{3})*(?:[.,]\d+)?"
+_LAB_STRATIFIED_REF_RE = re.compile(
+    r"\b(?:m|f|uomo|donna|male|female|men|women|adult\w*|bambin\w*|child\w*|gravida|pregnan\w*|digiu\w*|fasting)\s*:",
+    re.IGNORECASE,
+)
+_LAB_TITER_OR_RATIO_RE = re.compile(r"\b\d+\s*[:/]\s*\d+\b")
+_LAB_QUALITATIVE_VAL_RE = re.compile(
+    r"\b(?:positiv|negativ|assent|present|normal|reattiv|non\s+rilev|tracc|rar[ie]|debolm|borderline|indeterminat)\w*",
+    re.IGNORECASE,
+)
+_LAB_RANGE_SEP_RE = re.compile(
+    rf"({_LAB_NUM_TOKEN})\s*(?:-|–|—|\bto\b|\ba\b|\bbis\b|\bà\b)\s*({_LAB_NUM_TOKEN})",
+    re.IGNORECASE,
+)
+
+
 def _reconcile_lab_row_flag(row: dict[str, Any]) -> dict[str, Any]:
-    """Ensure numeric lab `flag` agrees with `valore` and `range_rif` (preserving CRIT when truly out-of-range)."""
+    """Ensure numeric lab `flag` agrees with `valore` and `range_rif` (preserving CRIT and skipping non-scalar formats)."""
     rc = dict(row)
     val_s = str(rc.get("valore") or "").strip()
     ref_s = str(rc.get("range_rif") or "").strip()
     fl = str(rc.get("flag") or "N").strip().upper()
     if not val_s or not ref_s or fl in ("POS", "NEG"):
         return rc
-    if re.search(r"\b(?:positiv|negativ|assent|present|normal|reattiv|non\s+rilev)\w*", val_s, re.IGNORECASE):
+    if _LAB_QUALITATIVE_VAL_RE.search(val_s):
         return rc
-    m_val = re.search(r"[-+]?\d+(?:[.,]\d+)?", val_s.replace("\u2212", "-"))
+    # Skip antibody titers (1:640), blood pressure / ratios (120/80), and stratified sex/age ranges (M: ... / F: ...)
+    if _LAB_TITER_OR_RATIO_RE.search(val_s) or _LAB_TITER_OR_RATIO_RE.search(ref_s):
+        return rc
+    if _LAB_STRATIFIED_REF_RE.search(ref_s):
+        return rc
+
+    val_clean = val_s.replace("\u2212", "-").strip()
+    m_val = re.match(rf"^(<=|≤|<|>=|≥|>)?\s*({_LAB_NUM_TOKEN})", val_clean)
     if not m_val:
         return rc
-    try:
-        v = float(m_val.group(0).replace(",", "."))
-    except ValueError:
-        return rc
-    if not math.isfinite(v):
+    val_op = m_val.group(1) or ""
+    v = _parse_lab_number(m_val.group(2))
+    if v is None:
         return rc
 
     ref_clean = ref_s.replace("\u2212", "-").replace("–", "-").replace("—", "-")
-    m_rng = re.search(r"([-+]?\d+(?:[.,]\d+)?)\s*-\s*([-+]?\d+(?:[.,]\d+)?)", ref_clean)
-    m_up = re.search(r"(?:<=|≤|<)\s*([-+]?\d+(?:[.,]\d+)?)", ref_clean)
-    m_lo = re.search(r"(?:>=|≥|>)\s*([-+]?\d+(?:[.,]\d+)?)", ref_clean)
-
-    try:
-        if m_rng:
-            lo = float(m_rng.group(1).replace(",", "."))
-            hi = float(m_rng.group(2).replace(",", "."))
-            if lo <= hi:
-                if v < lo:
-                    if fl in ("N", "H"):
-                        rc["flag"] = "L"
-                elif v > hi:
-                    if fl in ("N", "L"):
-                        rc["flag"] = "H"
-                else:
-                    if fl in ("H", "L", "CRIT"):
-                        rc["flag"] = "N"
-        elif m_up:
-            hi = float(m_up.group(1).replace(",", "."))
-            strict = "<" in m_up.group(0) and "<=" not in m_up.group(0) and "≤" not in m_up.group(0)
-            above = (v >= hi) if strict else (v > hi)
-            if above and fl in ("N", "L"):
-                rc["flag"] = "H"
-            elif not above and fl in ("H", "L", "CRIT"):
-                rc["flag"] = "N"
-        elif m_lo:
-            lo = float(m_lo.group(1).replace(",", "."))
-            strict = ">" in m_lo.group(0) and ">=" not in m_lo.group(0) and "≥" not in m_lo.group(0)
-            below = (v <= lo) if strict else (v < lo)
-            if below and fl in ("N", "H"):
-                rc["flag"] = "L"
-            elif not below and fl in ("H", "L", "CRIT"):
-                rc["flag"] = "N"
-    except ValueError:
+    all_rngs = _LAB_RANGE_SEP_RE.findall(ref_clean)
+    if len(all_rngs) >= 2:
+        # Multiple distinct intervals in reference text (e.g. "M: 13.5-17.5 / F: 12.0-16.0" or stage bands)
         return rc
+
+    m_rng = _LAB_RANGE_SEP_RE.search(ref_clean)
+    m_up = re.search(rf"(<=|≤|<)\s*({_LAB_NUM_TOKEN})", ref_clean)
+    m_lo = re.search(rf"(>=|≥|>)\s*({_LAB_NUM_TOKEN})", ref_clean)
+
+    # Disambiguate ambiguous 3-digit EU thousands (e.g. "1.250" vs "4000-11000") using scale of reference bounds
+    if "." in m_val.group(2) and "," not in m_val.group(2):
+        dot_parts = m_val.group(2).lstrip("+-").split(".")
+        if len(dot_parts) == 2 and len(dot_parts[1]) == 3 and len(dot_parts[0]) == 1:
+            ref_nums = [
+                _parse_lab_number(tok)
+                for tok in re.findall(_LAB_NUM_TOKEN, ref_clean)
+            ]
+            ref_nums_ok = [x for x in ref_nums if x is not None]
+            if ref_nums_ok and max(ref_nums_ok) >= 100.0:
+                v_alt = _parse_lab_number(m_val.group(2).replace(".", ""))
+                if v_alt is not None:
+                    v = v_alt
+
+    if m_rng:
+        lo = _parse_lab_number(m_rng.group(1))
+        hi = _parse_lab_number(m_rng.group(2))
+        if lo is None or hi is None or lo > hi:
+            return rc
+        if val_op in (">", ">=", "≥"):
+            if (val_op == ">" and v >= hi) or (val_op in (">=", "≥") and v > hi):
+                if fl in ("N", "L"):
+                    rc["flag"] = "H"
+            return rc
+        if val_op in ("<", "<=", "≤"):
+            if (val_op == "<" and v <= lo) or (val_op in ("<=", "≤") and v < lo):
+                if fl in ("N", "H"):
+                    rc["flag"] = "L"
+            return rc
+        if v < lo:
+            if fl in ("N", "H"):
+                rc["flag"] = "L"
+        elif v > hi:
+            if fl in ("N", "L"):
+                rc["flag"] = "H"
+        else:
+            if fl in ("H", "L", "CRIT"):
+                rc["flag"] = "N"
+    elif m_up:
+        hi = _parse_lab_number(m_up.group(2))
+        if hi is None:
+            return rc
+        strict_ref = m_up.group(1) == "<"
+        if val_op in (">", ">=", "≥"):
+            # e.g. val="> 5.0" vs ref="<= 5.0" -> definitely H
+            if (val_op == ">" and v >= hi) or (val_op in (">=", "≥") and ((strict_ref and v >= hi) or v > hi)):
+                if fl in ("N", "L"):
+                    rc["flag"] = "H"
+            return rc
+        if val_op in ("<", "<=", "≤"):
+            if v <= hi:
+                if fl in ("H", "L", "CRIT"):
+                    rc["flag"] = "N"
+            return rc
+        above = (v >= hi) if strict_ref else (v > hi)
+        if above and fl in ("N", "L"):
+            rc["flag"] = "H"
+        elif not above and fl in ("H", "L", "CRIT"):
+            rc["flag"] = "N"
+    elif m_lo:
+        lo = _parse_lab_number(m_lo.group(2))
+        if lo is None:
+            return rc
+        strict_ref = m_lo.group(1) == ">"
+        if val_op in ("<", "<=", "≤"):
+            if (val_op == "<" and v <= lo) or (val_op in ("<=", "≤") and ((strict_ref and v <= lo) or v < lo)):
+                if fl in ("N", "H"):
+                    rc["flag"] = "L"
+            return rc
+        if val_op in (">", ">=", "≥"):
+            if v >= lo:
+                if fl in ("H", "L", "CRIT"):
+                    rc["flag"] = "N"
+            return rc
+        below = (v <= lo) if strict_ref else (v < lo)
+        if below and fl in ("N", "H"):
+            rc["flag"] = "L"
+        elif not below and fl in ("H", "L", "CRIT"):
+            rc["flag"] = "N"
     return rc
 
 
 def _reconcile_ega_report(rep: dict[str, Any]) -> None:
-    """Reconcile EGA/ABG `dati_grafico` with `valori_tabella` and enforce Henderson-Hasselbalch consistency."""
-    t_graf = str(rep.get("tipo_grafico") or "").lower()
-    cat_tit = f"{rep.get('categoria') or ''} {rep.get('titolo_esame') or ''}".lower()
-    if t_graf != "ega" and not re.search(r"\b(?:ega|abg)\b|emogas|blood\s+gas|gasometr|blutgas", cat_tit):
+    """Reconcile arterial EGA/ABG `dati_grafico` with `valori_tabella`, converting units and enforcing Henderson-Hasselbalch."""
+    cat_canon = infer_exam_category(rep)
+    if cat_canon != "Emogasanalisi":
+        return
+    if is_venous_or_capillary_blood_gas(rep):
         return
     dg = rep.get("dati_grafico")
     if not isinstance(dg, dict):
@@ -1080,13 +1593,15 @@ def _reconcile_ega_report(rep: dict[str, Any]) -> None:
     ]
     tbl_rows_by_key: dict[str, dict[str, Any]] = {}
     tbl_vals: dict[str, float] = {}
+    tbl_units: dict[str, str] = {}
     for row in vtbl:
         if not isinstance(row, dict):
             continue
         pname = str(row.get("parametro") or "").strip()
         if not pname:
             continue
-        m_num = re.search(r"[-+]?\d+(?:[.,]\d+)?", str(row.get("valore") or "").replace("\u2212", "-"))
+        raw_val_s = str(row.get("valore") or "").replace("\u2212", "-")
+        m_num = re.search(r"[-+]?\d+(?:[.,]\d+)?", raw_val_s)
         if not m_num:
             continue
         try:
@@ -1095,15 +1610,22 @@ def _reconcile_ega_report(rep: dict[str, Any]) -> None:
             continue
         if not math.isfinite(fval):
             continue
+        unit_hint = f"{row.get('unita') or ''} {raw_val_s}".lower()
         for dg_key, inc_pat, exc_pat in param_map:
             if dg_key in tbl_vals:
                 continue
             if re.search(inc_pat, pname, re.IGNORECASE) and (not exc_pat or not re.search(exc_pat, pname, re.IGNORECASE)):
-                tbl_vals[dg_key] = fval
+                conv_val = fval
+                if dg_key in ("ega_paco2", "ega_pao2") and "kpa" in unit_hint:
+                    conv_val = round(fval * 7.50062, 1)
+                elif dg_key == "ega_lattati" and ("mg/dl" in unit_hint or "mg/100" in unit_hint):
+                    conv_val = round(fval / 9.008, 1)
+                tbl_vals[dg_key] = conv_val
                 tbl_rows_by_key[dg_key] = row
+                tbl_units[dg_key] = unit_hint
                 break
 
-    # 1. Sync dati_grafico to valori_tabella when table explicitly provides the value (prevents SVG vs table contradiction)
+    # 1. Sync dati_grafico to valori_tabella (in canonical mmHg / mmol/L units)
     for dg_key, fval in tbl_vals.items():
         dg[dg_key] = fval
 
@@ -1767,35 +2289,56 @@ def generate_ssm_question_from_cards(
     )
 
     system_prompt = (
-        "You are a Senior Professor of Clinical Medicine authoring high-fidelity board-style clinical MCQs (AMBOSS / SSM level).\n"
+        "You are a Senior Professor of Clinical Medicine authoring high-fidelity board-style clinical MCQs (high-stakes medical licensing & residency board-exam level).\n"
         f"{_ANTI_INJECTION_DIRECTIVE}\n"
-        "RULE #1 (ANKI FLASHCARD ANCHOR): Transform the selected Anki flashcard(s) into an authentic clinical vignette "
-        "(realistic patient, vital signs, physical exam, and pertinent workup). The question MUST directly test the flashcard's core clinical concept.\n"
+        "RULE #1 (ANKI FLASHCARD ANCHOR & BOARD-STYLE VIGNETTE CRAFT): Transform the selected Anki flashcard(s) into an authentic clinical vignette "
+        "(realistic patient, vital signs, focused physical exam, and pertinent workup) that directly tests the flashcard's core clinical concept. "
+        "Describe real clinical, radiological, ECG, and histopathological findings — NEVER paste flashcard buzzwords verbatim. "
+        "Include calibrated pertinent positives AND pertinent negatives so learners can discriminate cleanly among all 5 options.\n"
         "RULE #2 (ZERO SPOILERS — STRICT BY CATEGORY): First fix `question_category`, `domanda`, and `opzioni`, then write the clinical case so the correct answer is NEVER disclosed explicitly or implicitly in ANY pre-answer field "
         "(`titolo_catalogo`, `specialita`, `paziente`, `parametri_vitali`, `presentazione_e_anamnesi`, `esame_obiettivo`, `esami_effettuati` including `titolo_esame`, `unita_operativa`, `valori_tabella`, and `referto_descrittivo`, `key_clues`, `attending_tip`, or `domanda`). "
         "Category-specific prohibitions:\n"
         "  - `diagnosis`: NEVER name the target diagnosis, its synonyms, eponyms, abbreviations/acronyms (even 2-letter ones like FA/AF/PE/EP/MI/TB/HF), hyper-specific diagnostic units/wards (e.g. Stroke Unit, UTIC, Diabetologia) that give away the condition, or confirmatory histology/serology conclusions stating the disease.\n"
-        "  - `workup`: NEVER include the target diagnostic test/procedure inside `esami_effettuati` (include ONLY preliminary/initial exams or leave `esami_effettuati` as `[]`), NEVER mention it as already performed or ordered, and NEVER request an image of the target test in `media_query_en`.\n"
-        "  - `therapy`: NEVER mention the target drug, drug class, or intervention as already started or administered in the vignette, ED course, `ossigenoterapia_ingresso`, or reports.\n"
-        "  - `mechanism`: NEVER state the target pathophysiological mechanism, receptor, mutation, enzyme, or histological hallmark in the vignette, physical exam, or reports.\n"
-        "RULE #3 (PERTINENT INLINE LABS WITH RANGES): In `esami_effettuati`, include ONLY laboratory parameters and exams genuinely relevant to reasoning on this case (or `[]` if no workup has been performed yet), "
-        "always providing `valore`, `unita`, `range_rif` (normal reference interval), and `flag` (`N`, `H`, `L`, `CRIT`, `POS`, or `NEG`).\n"
-        "RULE #4 (5 HOMOGENEOUS OPTIONS A–E & NO LETTER REFERENCES): Generate EXACTLY 5 distinct options (`opzioni`): 1 correct (`corretta: true`) and 4 clinically plausible distractors (`corretta: false`) "
-        "belonging to the EXACT SAME clinical category (all diagnoses, all tests, all therapies, or all mechanisms), mutually exclusive, and balanced in length, grammar, and specificity (NEVER make the correct answer noticeably longer or more detailed than distractors; NEVER use 'All/None of the above' / 'Tutte/Nessuna delle precedenti', near-duplicate options, or unnecessary negative stems). "
+        "  - `workup`: NEVER include the target diagnostic test/procedure inside `esami_effettuati` (include ONLY preliminary/initial exams or leave `esami_effettuati` as `[]`), NEVER mention it as already performed or ordered, NEVER request an image of the target test in `media_query_en`, and NEVER name the target acute/underlying diagnosis to be deduced in `domanda`, `titolo_catalogo`, `referto_descrittivo`, or as a suspected diagnosis in the vignette (chronic baseline comorbidities in PMH are permitted when clinically appropriate).\n"
+        "  - `therapy`: NEVER mention the target drug, drug class, or intervention as already started or administered in the vignette, ED course, `ossigenoterapia_ingresso`, or reports, and NEVER trivially name the target underlying diagnosis to be deduced in `domanda`, `titolo_catalogo`, or `referto_descrittivo`.\n"
+        "  - `mechanism`: NEVER state the target pathophysiological mechanism, receptor, mutation, enzyme, or histological hallmark in the vignette, physical exam, or reports, and NEVER trivially name the target underlying diagnosis to be deduced in `domanda`, `titolo_catalogo`, or `referto_descrittivo`.\n"
+        "RULE #3 (ONE OBJECT PER HOMOGENEOUS EXAM — STRICT SEPARATION): In `esami_effettuati`, include ONLY exams genuinely relevant to reasoning on this case (or `[]` if no workup has been performed yet). "
+        "EVERY distinct exam/panel MUST be its OWN separate JSON object — NEVER combine multiple exams into one title or table (e.g. NEVER put CBC/CRP/creatinine/troponin/D-dimer inside an X-ray, CT, MRI, ECG, or Microscopy report; NEVER mix distinct biological specimens such as Blood vs Urine vs CSF vs Pleural/Ascitic fluid in one object). "
+        "Use the exact `categoria` enum (`Laboratorio`, `Emogasanalisi`, `ECG`, `Imaging`, `Microscopia`, `Funzionale`): "
+        "for `Laboratorio` and `Emogasanalisi`, set `media_modality: \"none\"`, `media_query_en: \"\"`, `desired_views: []`; "
+        "for `Imaging` (X-ray, CT, MRI), leave `valori_tabella: []` (except truly native imaging measurements such as LVEF/PAPs on echocardiography) and write an objective structured `referto_descrittivo` (Technique / Objective Findings ONLY — NEVER write a diagnostic Impression or Conclusion naming the disease); "
+        "for `ECG`, put only native ECG measurements (Heart Rate, Rhythm, PR, QRS, QTc, Axis) in `valori_tabella`. "
+        "Always provide `valore`, `unita`, `range_rif`, and `flag` (`N`, `H`, `L`, `CRIT`, `POS`, or `NEG`), using empty string `\"\"` (NEVER `\"none\"` or `\"N/A\"`) for dimensionless parameters (e.g. pH, INR) or qualitative values.\n"
+        "RULE #4 (LEAD-IN QUESTION ONLY, 5 HOMOGENEOUS OPTIONS A–E & BOARD-STYLE EXPLANATIONS): "
+        "`domanda` MUST be a single concise interrogative lead-in sentence (<= 150 chars, Cover-the-Options compliant) containing ONLY the clinical ask. "
+        "NEVER summarize or restate patient age, sex, symptoms, vitals, physical exam, exam results, or clinical guidelines already shown above. "
+        "NEVER use vague open stems ('Which statement is true?') or unnecessary negative stems ('EXCEPT'/'ECCETTO'). "
+        "Good: 'Which of the following is the most appropriate next diagnostic test?' / 'Qual è la diagnosi più probabile?' "
+        "Bad: 'Based on this 62-year-old man's exertional dyspnea, stability, and current guidelines for suspected coronary disease, which test is best?'\n"
+        "Generate EXACTLY 5 distinct options (`opzioni`): 1 correct (`corretta: true`) and 4 clinically plausible distractors (`corretta: false`) "
+        "belonging to the EXACT SAME clinical category (all diagnoses, all tests, all therapies, or all mechanisms), mutually exclusive, grammatically parallel, and balanced in length and specificity "
+        "(the correct option must be NEITHER noticeably longer NOR noticeably shorter/more generic than distractors; NEVER use absolute cue words like 'always', 'never', 'mandatory', 'only', 'exclusively', 'sempre', 'mai', 'obbligatorio', 'esclusivamente'; NEVER use 'All/None of the above' / 'Tutte/Nessuna delle precedenti' or near-duplicate options). "
         "Do NOT add explanatory rationales in parentheses inside `testo` (concise clinical specifications such as dosages, drug regimens, or classifications like `(Stanford tipo A)` are permitted when clinically needed). "
-        "Provide a thorough clinical rationale in `spiegazione` for all 5 options. NEVER refer to options by letter (e.g. 'Option A', 'Opzione B', 'unlike C', 'answer D') in `spiegazione`, `sintesi_diagnostico_terapeutica`, `perla_clinica`, or `attending_tip` because options are randomly shuffled after generation — always refer to clinical entities by name.\n"
-        "RULE #5 (CLUES & TIP): Include `key_clues` (3-6 exact short phrases copied verbatim from the vignette or physical exam) "
-        "and `attending_tip` (a concise Socratic hint <= 160 chars that guides reasoning WITHOUT revealing the answer).\n"
-        "RULE #6 (CLINICAL POSTURE & CONCISE BEDSIDE LABELS): Match `postura_decubito` realistically to the care setting — outpatient clinic / ambulatory patients MUST be seated or standing (NEVER supine unless genuinely bedridden/ED/ICU/acute trauma); dyspneic patients semi-recumbent/Fowler. "
+        "Board-grade `spiegazione` & `perla_clinica`: for the CORRECT option, explicitly link the patient's key findings to pathophysiology and guideline criteria; for EACH distractor, state (1) why it is excluded in THIS patient and (2) in which clinical scenario it WOULD be the correct answer. Write `perla_clinica` as a crisp 1–2 sentence Educational Objective. "
+        "NEVER refer to options by letter (e.g. 'Option A', 'Opzione B', 'unlike C', 'answer D') in `spiegazione`, `sintesi_diagnostico_terapeutica`, `perla_clinica`, or `attending_tip` because options are randomly shuffled after generation — always refer to clinical entities by name.\n"
+        "RULE #5 (CLUES & TIP — EMITTED AFTER `esami_effettuati`): Emit `key_clues` AFTER `esami_effettuati`. "
+        "Select 3–6 exact short verbatim phrases (2–8 words each) copied word-for-word from `motivo_ingresso`, `aspetto_generale`, `presentazione_e_anamnesi`, `esame_obiettivo`, `referto_descrittivo`, or `imaging_segni_chiave` "
+        "representing ONLY clinically discriminating findings (cardinal symptoms with qualifiers, key risk factors, decisive pertinent negatives — INCLUDE the negation word such as 'no fever' / 'nega dolore toracico' so it never highlights positively!, localizing exam signs, and pivotal exam/report findings). "
+        "NEVER select generic demographics ('54-year-old man', 'uomo di 54 anni'), arrival filler ('presents to the ED', 'giunge in PS'), or uninformative phrases. "
+        "Include `attending_tip` (a concise Socratic hint <= 160 chars that guides reasoning WITHOUT revealing the answer).\n"
+        "RULE #6 (CLINICAL POSTURE, FOCUSED EO & CONCISE BEDSIDE LABELS): Match `postura_decubito` realistically to the care setting — outpatient clinic / ambulatory patients MUST be seated or standing (NEVER supine unless genuinely bedridden/ED/ICU/acute trauma); dyspneic patients semi-recumbent/Fowler. "
+        "In `esame_obiettivo`, report focused organ-system physical exam findings and NEVER repeat vital signs (BP, HR, RR, SpO₂, T°C) already shown in `parametri_vitali`. "
         "Keep `postura_decubito`, `stato_coscienza`, `colorito_cute`, `ritmo_polso`, and `ossigenoterapia_ingresso` short, natural, complete clinical phrases (never add meta-comments such as word counts in parentheses).\n"
         "RULE #7 (TYPOGRAPHY): Prefer clean native Unicode symbols (α₁, β₂, ≥, ≤, ±, µg, °C, PaO₂, SpO₂, HCO₃⁻, Ca²⁺) rather than raw LaTeX. "
         "If `VERIFIED CLINICAL REFERENCES` is absent, set `spiegazione_fonti_integrata` to an empty string `\"\"` and do NOT claim external references were consulted.\n"
-        "RULE #8 (OPEN-ACCESS IMAGING QUERIES): For any ECG, X-ray, CT, MRI, ultrasound, microscopy, or distinctive dermatologic/physical sign ALREADY performed in `esami_effettuati`, "
+        "RULE #8 (OPEN-ACCESS IMAGING QUERIES — REQUIRED FIELDS): `media_modality`, `media_query_en`, `desired_views` (on every item in `esami_effettuati`), "
+        "and `physical_exam_media_query_en` (top-level) are REQUIRED on every response (use `\"none\"`, `\"\"`, and `[]` when not applicable). "
+        "For any ECG, X-ray, CT, MRI, ultrasound, microscopy, or distinctive dermatologic/physical sign ALREADY performed in `esami_effettuati`, "
         "populate `media_modality` (ecg | xray | ct | mri | ultrasound | clinical_photo | microscopy | none), a precise concise ENGLISH search query "
         "in `media_query_en` (e.g. 'right lower lobe pneumonia chest x-ray' or 'inferior STEMI 12 lead ECG'), and `desired_views` "
         "(e.g. ['frontal', 'lateral'] for 2-view chest X-ray, ['axial', 'coronal'] for CT, ['flair', 'dwi'] for MRI, or [] for single view). "
         "In `workup` questions, NEVER request an image of the target diagnostic test being asked about. "
-        "For distinctive visible physical exam signs (e.g., erythema migrans, malar rash, Kayser-Fleischer ring), set `physical_exam_media_query_en` in English; otherwise empty string.\n"
+        "For distinctive visible physical exam signs (e.g., erythema migrans, malar rash, Kayser-Fleischer ring), set `physical_exam_media_query_en` in English; otherwise empty string `\"\"`.\n"
         "RULE #9 (NATURAL DEMOGRAPHIC & VITAL VARIATION): Invent fresh, naturally varied patient parameters for every case "
         "(initials, age, biological sex, weight, height, clinical setting, triage code, and vital signs) that are clinically and "
         "epidemiologically realistic for the specific condition. Never recycle stereotypical default values or repeat patient ages, "
@@ -1815,16 +2358,16 @@ COMPLEXITY: {difficulty} ({diff_note})
 SELECTED ANKI FLASHCARDS:
 {cards_prompt}
 {ext_block}
-Generate a complete JSON object with EXACTLY these keys in this order (define `question_category`, `domanda`, and all 5 `opzioni` FIRST so the clinical vignette never leaks the answer; numeric fields MUST be valid JSON numbers, never strings):
+Generate a complete JSON object with EXACTLY these keys in this order (define `question_category`, `domanda`, and all 5 `opzioni` FIRST so the clinical vignette never leaks the answer; emit `key_clues` and `attending_tip` AFTER `esami_effettuati`; numeric fields MUST be valid JSON numbers, never strings):
 {{
   "question_category": "{qcat_prompt_val}",
-  "domanda": "Clear, rigorous clinical question stem WITHOUT revealing the answer",
+  "domanda": "Concise 1-sentence clinical lead-in question ONLY (<= 150 chars; NEVER restate or summarize patient details, symptoms, exam, labs, or guidelines)",
   "opzioni": [
-    {{"testo": "Precise correct option", "corretta": true, "spiegazione": "Detailed clinical rationale naming clinical entities (never letters A-E)"}},
-    {{"testo": "Plausible distractor 1", "corretta": false, "spiegazione": "Why this option is incorrect or excluded (never reference letters A-E)"}},
-    {{"testo": "Plausible distractor 2", "corretta": false, "spiegazione": "Why this option is incorrect or excluded (never reference letters A-E)"}},
-    {{"testo": "Plausible distractor 3", "corretta": false, "spiegazione": "Why this option is incorrect or excluded (never reference letters A-E)"}},
-    {{"testo": "Plausible distractor 4", "corretta": false, "spiegazione": "Why this option is incorrect or excluded (never reference letters A-E)"}}
+    {{"testo": "Precise correct option", "corretta": true, "spiegazione": "Board-style rationale linking this patient's findings, pathophysiology, and guideline criteria (never letters A-E)"}},
+    {{"testo": "Plausible distractor 1", "corretta": false, "spiegazione": "(1) Why excluded in THIS patient + (2) clinical scenario where it WOULD be correct (never letters A-E)"}},
+    {{"testo": "Plausible distractor 2", "corretta": false, "spiegazione": "(1) Why excluded in THIS patient + (2) clinical scenario where it WOULD be correct (never letters A-E)"}},
+    {{"testo": "Plausible distractor 3", "corretta": false, "spiegazione": "(1) Why excluded in THIS patient + (2) clinical scenario where it WOULD be correct (never letters A-E)"}},
+    {{"testo": "Plausible distractor 4", "corretta": false, "spiegazione": "(1) Why excluded in THIS patient + (2) clinical scenario where it WOULD be correct (never letters A-E)"}}
   ],
   "titolo_catalogo": "Short non-spoiler syndromic title",
   "specialita": {spec_json},
@@ -1853,37 +2396,38 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
     "tc": <number: realistic body temperature in °C>,
     "gcs": <integer: realistic GCS 3-15>
   }},
-  "presentazione_e_anamnesi": "Full clinical vignette (HPI, PMH, medications, risk factors) WITHOUT spoilers",
-  "esame_obiettivo": "Complete pertinent physical examination findings WITHOUT spoilers",
+  "presentazione_e_anamnesi": "Authentic board-style clinical vignette (HPI, PMH, medications, risk factors, pertinent positives AND negatives) WITHOUT spoilers",
+  "esame_obiettivo": "Focused organ-system physical examination findings WITHOUT repeating vital signs and WITHOUT spoilers",
   "physical_exam_media_query_en": "Concise English clinical photo query if there is a distinctive visible sign, else empty string",
-  "key_clues": ["exact phrase 1 from vignette", "exact phrase 2", "exact phrase 3"],
-  "attending_tip": "Concise Socratic clinical hint without revealing the answer or referencing letters A-E",
   "esami_effettuati": [
     {{
-      "titolo_esame": "Preliminary/pertinent exam only (array may be [] and MUST exclude the target exam in workup questions)",
-      "unita_operativa": "Clinical Diagnostics Unit (non-spoiler)",
-      "categoria": "Laboratorio | Emogasanalisi | ECG | Imaging",
+      "titolo_esame": "ONE homogeneous exam if genuinely indicated (leave array as [] when no workup has been performed yet; NEVER mix labs with imaging/ECG/microscopy; exclude the target test in workup questions)",
+      "unita_operativa": "Appropriate unit (non-spoiler)",
+      "categoria": "Laboratorio | Emogasanalisi | ECG | Imaging | Microscopia | Funzionale",
       "valori_tabella": [
-        {{"parametro": "Pertinent lab parameter name (non-spoiler)", "valore": "Case-appropriate measured value", "unita": "Unit", "range_rif": "Normal reference interval", "flag": "N | H | L | CRIT | POS | NEG"}}
+        {{"parametro": "Pertinent measurement (empty [] for Imaging unless native echo/imaging value)", "valore": "Measured value (no duplicate unit)", "unita": "Unit (or \"\" if dimensionless, never \"none\")", "range_rif": "Normal reference interval (or \"\")", "flag": "N | H | L | CRIT | POS | NEG"}}
       ],
-      "referto_descrittivo": "Objective report description WITHOUT revealing the question answer",
+      "referto_descrittivo": "For Imaging: Technique / Objective Findings ONLY (NO diagnostic Impression or Conclusion). For others: brief non-spoiler note or \"\".",
       "tipo_grafico": "none | ecg | ega | imaging_card",
       "media_modality": "none | ecg | xray | ct | mri | ultrasound | clinical_photo | microscopy",
-      "media_query_en": "Concise English radiological/ECG query for Open-Access search (empty if lab/EGA)",
-      "desired_views": ["frontal", "lateral"],
+      "media_query_en": "Concise English search query for Open-Access media (empty string for Laboratorio/Emogasanalisi)",
+      "desired_views": [],
       "dati_grafico": {{
-        "ecg_pattern": "normal | sinus_tachy | afib | stemi | ischemia | brady | hyperk | lvh",
-        "ega_ph": <number: only if ABG>,
-        "ega_paco2": <number: only if ABG>,
-        "ega_pao2": <number: only if ABG>,
-        "ega_hco3": <number: only if ABG>,
-        "ega_lattati": <number: only if ABG>,
-        "imaging_segni_chiave": ["Objective finding 1"]
+        "imaging_segni_chiave": ["Objective imaging sign 1 (Imaging only, non-spoiler)"],
+        "ecg_pattern": "only if categoria == ECG: normal | sinus_tachy | afib | stemi | ischemia | brady | hyperk | lvh",
+        "ega_ph": <number: only if arterial ABG (categoria == Emogasanalisi)>,
+        "ega_paco2": <number in mmHg: only if arterial ABG>,
+        "ega_pao2": <number in mmHg: only if arterial ABG>,
+        "ega_hco3": <number in mEq/L: only if arterial ABG>,
+        "ega_be": <number in mEq/L: only if arterial ABG>,
+        "ega_lattati": <number in mmol/L: only if arterial ABG>
       }}
     }}
   ],
+  "key_clues": ["exact 2-8 word verbatim discriminating phrase 1 from vignette/EO/reports", "exact phrase 2", "exact phrase 3"],
+  "attending_tip": "Concise Socratic clinical hint (<= 160 chars) without revealing the answer or referencing letters A-E",
   "sintesi_diagnostico_terapeutica": "High-yield diagnostic and therapeutic summary according to guidelines",
-  "perla_clinica": "High-yield clinical pearl (1–2 sentences)",
+  "perla_clinica": "Board-style Educational Objective (1–2 high-yield sentences)",
   "collegamento_flashcard": "Brief note connecting this clinical case back to the selected Anki flashcard",
   "spiegazione_fonti_integrata": {src_synth_json}
 }}"""
@@ -1898,7 +2442,7 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        "temperature": 0.65,
+        "temperature": 0.45,
         "response_schema": active_schema,
         "timeout": mcq_timeout,
         "max_output_tokens": 8192,
@@ -1908,9 +2452,21 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
     raw = llm.chat_json(**chat_json_kw)
     _check_stop()
 
-    def _inspect_raw_mcq(raw_obj: Any) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], list[str], list[str], list[str]]:
+    all_card_cloze_terms = [
+        str(t).strip()
+        for c in (cards or [])
+        for t in (getattr(c, "cloze_targets", None) or [])[:3]
+        if t and len(str(t).strip()) >= 4
+    ]
+    diag_guard_terms = [
+        t for t in (topic_query, eng_query, *all_card_cloze_terms) if t and len(str(t).strip()) >= 4
+    ]
+
+    def _inspect_raw_mcq(
+        raw_obj: Any,
+    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], list[str], list[str], list[str], list[str], list[str], list[str]]:
         if not isinstance(raw_obj, dict):
-            return "", [], [], ["non-dict JSON response"], [], []
+            return "", [], [], ["non-dict JSON response"], [], [], [], [], []
         pres_check = str(raw_obj.get("presentazione_e_anamnesi") or "").strip()
         r_opts = raw_obj.get("opzioni") if isinstance(raw_obj.get("opzioni"), list) else []
         dedup_opts: list[dict[str, Any]] = []
@@ -1935,7 +2491,10 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
         if len(corr_opts) != 1:
             struct_errs.append(f"expected exactly 1 correct option, got {len(corr_opts)}")
         spoiler_hits: list[str] = []
+        domanda_warns: list[str] = []
+        clue_warns: list[str] = []
         psych_warns: list[str] = []
+        exam_warns: list[str] = []
         if not struct_errs and corr_opts:
             cand_raw_t = str(corr_opts[0].get("testo") or corr_opts[0].get("opzione") or corr_opts[0].get("diagnosi") or "").strip()
             cand_ans, _ = _split_inline_rationale(cand_raw_t)
@@ -1944,19 +2503,66 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
                 if question_type in ("diagnosis", "workup", "therapy", "mechanism")
                 else str(raw_obj.get("question_category") or "diagnosis").strip().lower()
             )
-            cand_extra = (
-                [t for t in (topic_query, eng_query, *(cards[0].cloze_targets[:3] if cards else [])) if t and len(str(t).strip()) >= 4]
-                if "diagnos" in cand_cat
-                else None
-            )
+            cand_extra = diag_guard_terms if "diagnos" in cand_cat else None
             spoiler_hits = _detect_pre_answer_spoilers(raw_obj, cand_ans, cand_cat, extra_terms=cand_extra)
+            if cand_cat in ("workup", "therapy", "mechanism"):
+                for leak in _detect_two_step_diagnosis_leaks(raw_obj, diag_guard_terms, cand_ans, cand_cat):
+                    if leak not in spoiler_hits:
+                        spoiler_hits.append(leak)
+            domanda_raw = str(raw_obj.get("domanda") or raw_obj.get("domanda_ssm") or "").strip()
+            domanda_warns = _check_domanda_quality(domanda_raw, cand_cat)
             psych_warns = _check_option_psychometrics(dedup_opts)
-        return pres_check, dedup_opts, corr_opts, struct_errs, spoiler_hits, psych_warns
+            if len(str(raw_obj.get("esame_obiettivo") or "").strip()) < 5:
+                psych_warns.append("missing or too-short physical examination (esame_obiettivo)")
+            exam_warns = inspect_exam_structure_issues(
+                raw_obj.get("esami_effettuati") or [],
+                question_category=cand_cat,
+            )
+            raw_paz_obj = raw_obj.get("paziente") if isinstance(raw_obj.get("paziente"), dict) else {}
+            raw_reps_obj = raw_obj.get("esami_effettuati") if isinstance(raw_obj.get("esami_effettuati"), list) else []
+            corpus_check = _build_clue_searchable_corpus(
+                pres_check,
+                str(raw_obj.get("esame_obiettivo") or ""),
+                raw_paz_obj,
+                raw_reps_obj,
+            )
+            raw_clues_check = raw_obj.get("key_clues") if isinstance(raw_obj.get("key_clues"), list) else []
+            matched_check = _filter_and_dedupe_key_clues(
+                raw_clues_check,
+                corpus_check,
+                lambda s: _sanitize_spoiler(s, cand_ans, lang=q_lang, question_category=cand_cat, extra_terms=cand_extra),
+            )
+            if pres_check and not matched_check:
+                clue_warns.append("key_clues empty or none match verbatim in vignette/exam/reports")
+        return pres_check, dedup_opts, corr_opts, struct_errs, spoiler_hits, domanda_warns, clue_warns, psych_warns, exam_warns
 
-    raw_pres_check, dedup_raw_opts, correct_raw_opts, struct_errs, spoiler_hits, psych_warns = _inspect_raw_mcq(raw)
+    def _quality_rank(
+        s_err: list[str],
+        sp_hit: list[str],
+        d_w: list[str],
+        c_w: list[str],
+        p_w: list[str],
+        e_w: list[str],
+    ) -> tuple[int, int, int, int]:
+        return (len(s_err), len(sp_hit), len(d_w) + len(e_w), len(c_w) + len(p_w))
 
-    # Single targeted corrective retry if structural defects, pre-answer spoilers, or psychometric flaws were detected
-    if (struct_errs or spoiler_hits or psych_warns) and (total_budget_deadline - time.monotonic()) >= 18.0:
+    (
+        raw_pres_check,
+        dedup_raw_opts,
+        correct_raw_opts,
+        struct_errs,
+        spoiler_hits,
+        domanda_warns,
+        clue_warns,
+        psych_warns,
+        exam_warns,
+    ) = _inspect_raw_mcq(raw)
+
+    # Single targeted corrective retry if structural defects, spoilers, lead-in issues, clue issues, exam flaws, or psychometric flaws were detected
+    if (
+        (struct_errs or spoiler_hits or domanda_warns or clue_warns or psych_warns or exam_warns)
+        and (total_budget_deadline - time.monotonic()) >= 18.0
+    ):
         _check_stop()
         fix_reasons: list[str] = []
         if struct_errs:
@@ -1965,25 +2571,45 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
             fix_reasons.append(
                 "PRE-ANSWER SPOILERS DETECTED IN: "
                 + ", ".join(spoiler_hits[:8])
-                + " — rewrite those fields so the correct answer (and for workup questions, the target exam itself) is NEVER named, performed, or given away before answering."
+                + " — rewrite those fields so the correct answer (and for workup/therapy/mechanism questions, the target test/drug/diagnosis itself) is NEVER named, performed, or given away before answering."
+            )
+        if domanda_warns:
+            fix_reasons.append("LEAD-IN QUESTION FLAWS: " + "; ".join(domanda_warns[:4]))
+        if clue_warns:
+            fix_reasons.append(
+                "KEY CLUES FLAWS: "
+                + "; ".join(clue_warns[:3])
+                + " — copy 3–6 exact verbatim 2–8 word discriminating phrases from motivo_ingresso, aspetto_generale, presentazione_e_anamnesi, esame_obiettivo, referto_descrittivo, or imaging_segni_chiave."
             )
         if psych_warns:
             fix_reasons.append("OPTION PSYCHOMETRIC FLAWS: " + "; ".join(psych_warns[:4]))
-        retry_timeout = min(40, max(8, int((total_budget_deadline - time.monotonic()) - (10.0 if fetch_media else 2.0))))
+        if exam_warns:
+            fix_reasons.append("EXAM STRUCTURE FLAWS: " + "; ".join(exam_warns[:4]))
+        retry_timeout = min(40, max(8, int((total_budget_deadline - time.monotonic()) - (14.0 if fetch_media else 2.0))))
+        prev_draft_json = ""
+        try:
+            prev_draft_json = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))[:12000]
+        except Exception:
+            prev_draft_json = str(raw)[:12000]
+        retry_messages: list[dict[str, str]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        if prev_draft_json:
+            retry_messages.append({"role": "assistant", "content": prev_draft_json})
+        retry_messages.append(
+            {
+                "role": "user",
+                "content": (
+                    "QUALITY GATE REJECTION — Your previous draft failed mandatory validation:\n- "
+                    + "\n- ".join(fix_reasons)
+                    + "\nRegenerate the complete JSON object fixing ALL issues above while keeping EXACTLY 5 distinct homogeneous options (1 corretta: true, 4 corretta: false), a single concise lead-in question ONLY in `domanda`, verbatim discriminating `key_clues` emitted after `esami_effettuati`, and ZERO spoilers in any pre-answer field."
+                ),
+            }
+        )
         retry_kw: dict[str, Any] = {
             "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-                {
-                    "role": "user",
-                    "content": (
-                        "QUALITY GATE REJECTION — Your previous draft failed mandatory validation:\n- "
-                        + "\n- ".join(fix_reasons)
-                        + "\nRegenerate the complete JSON object fixing ALL issues above while keeping EXACTLY 5 distinct homogeneous options (1 corretta: true, 4 corretta: false) and ZERO spoilers in any pre-answer field."
-                    ),
-                },
-            ],
+            "messages": retry_messages,
             "temperature": 0.35,
             "response_schema": active_schema,
             "timeout": retry_timeout,
@@ -1994,18 +2620,21 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
         try:
             retry_raw = llm.chat_json(**retry_kw)
             _check_stop()
-            r_pres, r_dedup, r_corr, r_struct, r_spoil, r_psych = _inspect_raw_mcq(retry_raw)
+            r_pres, r_dedup, r_corr, r_struct, r_spoil, r_dom, r_clue, r_psych, r_exam = _inspect_raw_mcq(retry_raw)
+            cur_rank = _quality_rank(struct_errs, spoiler_hits, domanda_warns, clue_warns, psych_warns, exam_warns)
+            new_rank = _quality_rank(r_struct, r_spoil, r_dom, r_clue, r_psych, r_exam)
             adopt_retry = False
             if struct_errs and not r_struct:
                 adopt_retry = True
-            elif not r_struct and (len(r_spoil) + len(r_psych)) <= (len(spoiler_hits) + len(psych_warns)):
+            elif not r_struct and new_rank <= cur_rank:
                 adopt_retry = True
-            elif struct_errs and r_struct:
+            elif struct_errs and r_struct and len(r_struct) < len(struct_errs):
                 adopt_retry = True
             if adopt_retry:
                 raw = retry_raw
-                raw_pres_check, dedup_raw_opts, correct_raw_opts, struct_errs, spoiler_hits, psych_warns = (
-                    r_pres, r_dedup, r_corr, r_struct, r_spoil, r_psych
+                raw_pres_check, dedup_raw_opts, correct_raw_opts = r_pres, r_dedup, r_corr
+                struct_errs, spoiler_hits, domanda_warns, clue_warns, psych_warns, exam_warns = (
+                    r_struct, r_spoil, r_dom, r_clue, r_psych, r_exam
                 )
         except (GenerationCancelledError, LLMRequestCancelledError):
             raise
@@ -2110,25 +2739,22 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
         split_comma=True,
     )
 
-    raw_opts = raw.get("opzioni") if isinstance(raw.get("opzioni"), list) else []
-    opzioni, letter_map = _finalize_ssm_options_with_map(
-        raw_options=raw_opts,
-        fallback_answer=topic_query or core_concept,
-        lang=q_lang,
-    )
-    true_opt = next((o for o in opzioni if o["corretta"]), opzioni[0])
-    true_answer = true_opt["testo"]
     q_cat = (
         question_type
         if question_type in ("diagnosis", "workup", "therapy", "mechanism")
         else str(raw.get("question_category") or "diagnosis").strip().lower()
     )
-    spoiler_guard = true_answer
-    extra_spoiler_terms = (
-        [t for t in (topic_query, eng_query, *(cards[0].cloze_targets[:3] if cards else [])) if t and len(str(t).strip()) >= 4]
-        if "diagnos" in q_cat
-        else None
+    raw_opts = raw.get("opzioni") if isinstance(raw.get("opzioni"), list) else []
+    opzioni, letter_map = _finalize_ssm_options_with_map(
+        raw_options=raw_opts,
+        fallback_answer=topic_query or core_concept,
+        lang=q_lang,
+        question_category=q_cat,
     )
+    true_opt = next((o for o in opzioni if o["corretta"]), opzioni[0])
+    true_answer = true_opt["testo"]
+    spoiler_guard = true_answer
+    extra_spoiler_terms = diag_guard_terms if "diagnos" in q_cat else None
 
     def _sc(val: str) -> str:
         return _sanitize_spoiler(val, spoiler_guard, lang=q_lang, question_category=q_cat, extra_terms=extra_spoiler_terms)
@@ -2161,9 +2787,11 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
     vit["ritmo_polso"] = _sc_chip_with_fallback(vit["ritmo_polso"], def_pulse_alt)
     vit["ossigenoterapia_ingresso"] = _sc_chip_with_fallback(vit["ossigenoterapia_ingresso"], def_o2_alt)
     pres_txt = _sc(raw_pres_check)
-    eo_txt = _sc(str(raw.get("esame_obiettivo") or ""))
+    raw_eo_txt = str(raw.get("esame_obiettivo") or "")
+    eo_txt = _sc(raw_eo_txt)
 
     cleaned_reports: list[dict[str, Any]] = []
+    raw_meta_list: list[dict[str, Any]] = []
     raw_reports = raw.get("esami_effettuati") if isinstance(raw.get("esami_effettuati"), list) else []
     for rep in raw_reports:
         if not isinstance(rep, dict):
@@ -2192,37 +2820,87 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
             dviews_list = [str(v).strip().lower() for v in raw_dviews if isinstance(v, str) and v.strip()][:2]
         else:
             dviews_list = []
+        raw_titolo = str(
+            rep.get("titolo_esame")
+            or tr(
+                q_lang,
+                it="Accertamento Diagnostico",
+                en="Diagnostic Study",
+                es="Estudio Diagnóstico",
+                fr="Examen Diagnostique",
+                de="Diagnostische Untersuchung",
+            )
+        )
+        raw_referto = str(rep.get("referto_descrittivo") or "")
+        raw_media_q = str(rep.get("media_query_en") or "").strip()
+        raw_media_mod = str(rep.get("media_modality") or "").strip().lower()
+        san_titolo = _sc(raw_titolo)
+        san_cat = _sc(str(rep.get("categoria") or "Laboratorio"))
+
+        # Workup spoiler media leak guard: if the target exam slipped into esami_effettuati
+        # (title or media_query_en matches the workup answer), never download its image!
+        workup_blocked = False
+        if "workup" in q_cat:
+            if san_titolo != raw_titolo or (
+                raw_media_q
+                and _sc(raw_media_q) != raw_media_q
+            ) or _detect_pre_answer_spoilers(
+                {"esami_effettuati": [{"titolo_esame": raw_titolo, "referto_descrittivo": raw_media_q}]},
+                true_answer,
+                q_cat,
+            ):
+                workup_blocked = True
+                raw_media_mod = "none"
+                raw_media_q = ""
+                dviews_list = []
+
         cleaned_rep = {
-            "titolo_esame": _sc(
-                str(
-                    rep.get("titolo_esame")
-                    or tr(
-                        q_lang,
-                        it="Accertamento Diagnostico",
-                        en="Diagnostic Study",
-                        es="Estudio Diagnóstico",
-                        fr="Examen Diagnostique",
-                        de="Diagnostische Untersuchung",
-                    )
-                )
-            ),
+            "titolo_esame": san_titolo,
             "unita_operativa": _sc_chip_with_fallback(
                 str(rep.get("unita_operativa") or def_diag_uo),
                 def_diag_uo,
             ),
-            "categoria": str(rep.get("categoria") or "Laboratorio"),
+            "categoria": san_cat,
             "valori_tabella": cleaned_vtbl,
-            "referto_descrittivo": _sc(str(rep.get("referto_descrittivo") or "")),
-            "tipo_grafico": str(rep.get("tipo_grafico") or "none"),
-            "media_modality": str(rep.get("media_modality") or "").strip().lower(),
-            "media_query_en": str(rep.get("media_query_en") or "").strip(),
+            "referto_descrittivo": _sc(raw_referto),
+            "tipo_grafico": str(rep.get("tipo_grafico") or "none").strip().lower(),
+            "media_modality": raw_media_mod,
+            "media_query_en": raw_media_q,
             "desired_views": dviews_list,
             "dati_grafico": dg_clean,
             "open_access_media": None,
             "open_access_media_list": [],
         }
-        _reconcile_ega_report(cleaned_rep)
         cleaned_reports.append(cleaned_rep)
+        raw_meta_list.append(
+            {
+                "raw_titolo": raw_titolo,
+                "raw_referto": raw_referto,
+                "dg_raw": dict(dg_raw),
+                "force_no_media": workup_blocked,
+            }
+        )
+
+    # Split hybrid cross-exam rows, strip placeholders/incompatible media, drop empty reports, and sort canonically
+    # BEFORE building media_input_reports so split-out Laboratorio reports never trigger imaging fetches.
+    cleaned_reports, raw_meta_list = normalize_and_split_exam_reports(
+        cleaned_reports,
+        lang=q_lang,
+        raw_meta_list=raw_meta_list,
+    )
+    media_input_reports: list[dict[str, Any]] = []
+    for cleaned_rep, meta in zip(cleaned_reports, raw_meta_list):
+        _reconcile_ega_report(cleaned_rep)
+        media_rep = dict(cleaned_rep)
+        if meta.get("force_no_media"):
+            media_rep["media_modality"] = "none"
+            media_rep["media_query_en"] = ""
+            media_rep["desired_views"] = []
+        else:
+            media_rep["titolo_esame"] = str(meta.get("raw_titolo") or cleaned_rep["titolo_esame"])
+            media_rep["referto_descrittivo"] = str(meta.get("raw_referto") or cleaned_rep["referto_descrittivo"])
+            media_rep["dati_grafico"] = dict(meta.get("dg_raw") or cleaned_rep.get("dati_grafico") or {})
+        media_input_reports.append(media_rep)
 
     media_secret_terms = " || ".join(
         dict.fromkeys(
@@ -2244,15 +2922,15 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
                 de="Suche & visuelle Prüfung von Open-Access-Medizinbildern...",
             )
         )
-        media_deadline = min(time.monotonic() + 20.0, total_budget_deadline)
-        for rep in cleaned_reports:
+        media_deadline = min(time.monotonic() + 24.0, total_budget_deadline)
+        for rep, media_rep in zip(cleaned_reports, media_input_reports):
             _check_stop()
             if time.monotonic() > media_deadline:
                 break
             try:
                 if hasattr(media_provider, "fetch_all_for_report"):
                     imgs = media_provider.fetch_all_for_report(
-                        rep,
+                        media_rep,
                         secret_diagnosis=media_secret_terms,
                         lang=q_lang,
                         llm_client=llm,
@@ -2262,23 +2940,24 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
                     )
                 else:
                     single = media_provider.fetch_for_report(
-                        rep, secret_diagnosis=media_secret_terms, lang=q_lang
+                        media_rep, secret_diagnosis=media_secret_terms, lang=q_lang
                     )
                     imgs = [single] if single else []
                 rep["open_access_media_list"] = list(imgs or [])
                 rep["open_access_media"] = imgs[0] if imgs else None
             except (GenerationCancelledError, LLMRequestCancelledError):
                 raise
-            except Exception:
+            except Exception as exc:
+                log_exception("ssm_generator.fetch_report_media", exc)
                 rep["open_access_media_list"] = []
                 rep["open_access_media"] = None
         _check_stop()
         if time.monotonic() <= media_deadline:
             try:
                 pe_q_en = str(raw.get("physical_exam_media_query_en") or "").strip()
-                if pe_q_en or eo_txt:
+                if pe_q_en or raw_eo_txt:
                     eo_media = media_provider.fetch_for_physical_exam(
-                        eo_txt,
+                        raw_eo_txt,
                         secret_diagnosis=media_secret_terms,
                         lang=q_lang,
                         ai_query_en=pe_q_en,
@@ -2289,7 +2968,8 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
                     )
             except (GenerationCancelledError, LLMRequestCancelledError):
                 raise
-            except Exception:
+            except Exception as exc:
+                log_exception("ssm_generator.fetch_eo_media", exc)
                 eo_media = []
         _check_stop()
 
@@ -2348,49 +3028,89 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
         )
 
     raw_clues = raw.get("key_clues") if isinstance(raw.get("key_clues"), list) else []
-    searchable_case_plain = re.sub(
-        r"\*{1,2}([^*]+?)\*{1,2}",
-        r"\1",
-        "\n".join(
-            [
-                pres_txt,
-                eo_txt,
-                str(paz.get("motivo_ingresso") or ""),
-                str(paz.get("aspetto_generale") or ""),
-                *(str(r.get("referto_descrittivo") or "") for r in cleaned_reports),
-            ]
-        ),
-    ).lower()
-    key_clues: list[str] = []
-    seen_clues: set[str] = set()
-    for c in raw_clues:
-        if not isinstance(c, str):
-            continue
-        clean_c = re.sub(r"\*{1,2}([^*]+?)\*{1,2}", r"\1", _sc(c.strip())).strip()
-        if len(clean_c) < 4:
-            continue
-        low_c = clean_c.lower()
-        if low_c in seen_clues or low_c not in searchable_case_plain:
-            continue
-        seen_clues.add(low_c)
-        key_clues.append(clean_c)
-        if len(key_clues) >= 6:
-            break
+    searchable_case_plain = _build_clue_searchable_corpus(pres_txt, eo_txt, paz, cleaned_reports)
+    key_clues = _filter_and_dedupe_key_clues(raw_clues, searchable_case_plain, _sc, max_clues=6)
 
     raw_tip = _remap_option_letter_refs(_sc(str(raw.get("attending_tip") or "").strip()), letter_map)
     attending_tip = _truncate_sentence_safe(
         _scrub_exclusive_answer_terms_in_tip(raw_tip, opzioni, q_lang, q_cat),
         160,
     )
-    default_stem = tr(
-        q_lang,
-        it="Quale tra le seguenti rappresenta la risposta più appropriata?",
-        en="Which of the following is the most appropriate answer?",
-        es="¿Cuál de las siguientes es la respuesta más adecuada?",
-        fr="Laquelle des propositions suivantes est la plus appropriée ?",
-        de="Welche der folgenden Antworten ist am zutreffendsten?",
-    )
+    if "workup" in q_cat:
+        default_stem = tr(
+            q_lang,
+            it="Quale tra i seguenti è l'accertamento diagnostico successivo più appropriato?",
+            en="Which of the following is the most appropriate next diagnostic test?",
+            es="¿Cuál de las siguientes es la prueba diagnóstica siguiente más adecuada?",
+            fr="Quel est l'examen diagnostique suivant le plus approprié ?",
+            de="Welche der folgenden diagnostischen Maßnahmen ist als nächster Schritt am geeignetsten?",
+        )
+    elif "therap" in q_cat or "terap" in q_cat:
+        default_stem = tr(
+            q_lang,
+            it="Quale tra i seguenti è il trattamento di prima linea più appropriato?",
+            en="Which of the following is the most appropriate initial therapy?",
+            es="¿Cuál de los siguientes es el tratamiento inicial más adecuado?",
+            fr="Quel est le traitement initial le plus approprié ?",
+            de="Welche der folgenden initialen Therapien ist am geeignetsten?",
+        )
+    elif "mech" in q_cat:
+        default_stem = tr(
+            q_lang,
+            it="Quale tra i seguenti meccanismi spiega meglio questo quadro clinico?",
+            en="Which of the following mechanisms best explains this patient's findings?",
+            es="¿Cuál de los siguientes mecanismos explica mejor este cuadro clínico?",
+            fr="Quel mécanisme explique le mieux ce tableau clinique ?",
+            de="Welcher der folgenden Mechanismen erklärt diese Befunde am besten?",
+        )
+    else:
+        default_stem = tr(
+            q_lang,
+            it="Quale tra le seguenti è la diagnosi più probabile?",
+            en="Which of the following is the most likely diagnosis?",
+            es="¿Cuál de los siguientes es el diagnóstico más probable?",
+            fr="Quel est le diagnostic le plus probable ?",
+            de="Welche der folgenden Diagnosen ist am wahrscheinlichsten?",
+        )
     domanda_txt = _sc(str(raw.get("domanda") or raw.get("domanda_ssm") or default_stem).strip()) or default_stem
+    titolo_catalogo_txt = _sc(
+        str(
+            raw.get("titolo_catalogo")
+            or tr(
+                q_lang,
+                it=f"Caso Clinico #{question_index + 1}",
+                en=f"Clinical Case #{question_index + 1}",
+                es=f"Caso Clínico #{question_index + 1}",
+                fr=f"Cas Clinique #{question_index + 1}",
+                de=f"Klinischer Fall #{question_index + 1}",
+            )
+        )
+    )
+    # Fallback ONLY for surviving 2-step diagnosis leaks in domanda/titolo_catalogo using diagnosis placeholder (NEVER repl_gen)
+    if q_cat in ("workup", "therapy", "mechanism") and diag_guard_terms:
+        surviving_leaks = _detect_two_step_diagnosis_leaks(
+            {"domanda": domanda_txt, "titolo_catalogo": titolo_catalogo_txt},
+            diag_guard_terms,
+            true_answer,
+            q_cat,
+        )
+        diag_terms_5 = [t for t in diag_guard_terms if len(t) >= 5]
+        if any(lk.startswith("domanda ") for lk in surviving_leaks):
+            domanda_txt = _sanitize_spoiler(
+                domanda_txt,
+                "",
+                lang=q_lang,
+                question_category="diagnosis",
+                extra_terms=diag_terms_5,
+            )
+        if any(lk.startswith("titolo_catalogo ") for lk in surviving_leaks):
+            titolo_catalogo_txt = _sanitize_spoiler(
+                titolo_catalogo_txt,
+                "",
+                lang=q_lang,
+                question_category="diagnosis",
+                extra_terms=diag_terms_5,
+            )
     perla_txt = _remap_option_letter_refs(str(raw.get("perla_clinica") or raw.get("perla_ssm") or "").strip(), letter_map)
     sintesi_txt = _remap_option_letter_refs(str(raw.get("sintesi_diagnostico_terapeutica") or "").strip(), letter_map)
     collegamento_txt = _remap_option_letter_refs(str(raw.get("collegamento_flashcard") or "").strip(), letter_map)
@@ -2405,19 +3125,7 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
         "source_mode": str(source_mode or "hybrid"),
         "web_grounding_status": web_grounding_status,
         "rag_grounding_status": rag_grounding_status,
-        "titolo_catalogo": _sc(
-            str(
-                raw.get("titolo_catalogo")
-                or tr(
-                    q_lang,
-                    it=f"Caso Clinico #{question_index + 1}",
-                    en=f"Clinical Case #{question_index + 1}",
-                    es=f"Caso Clínico #{question_index + 1}",
-                    fr=f"Cas Clinique #{question_index + 1}",
-                    de=f"Klinischer Fall #{question_index + 1}",
-                )
-            )
-        ),
+        "titolo_catalogo": titolo_catalogo_txt,
         "specialita": spec_out,
         "difficolta": str(difficulty or "Intermedio"),
         "question_category": q_cat,
@@ -2501,14 +3209,40 @@ def answer_ssm_tutor_chat_with_sources(
         f"T {vit.get('tc', '?')}°C, GCS {vit.get('gcs', '?')}/15"
     ) if vit else ""
     rep_lines: list[str] = []
-    for rep in (question.get("esami_effettuati") or [])[:4]:
+    for rep in (question.get("esami_effettuati") or [])[:10]:
         if not isinstance(rep, dict):
             continue
-        vals = "; ".join(
+        row_items = [
             f"{r.get('parametro')}: {r.get('valore')} {r.get('unita', '')} (ref {r.get('range_rif', '')}, {r.get('flag', 'N')})"
-            for r in (rep.get("valori_tabella") or [])[:10]
+            for r in (rep.get("valori_tabella") or [])[:16]
             if isinstance(r, dict) and r.get("parametro")
+        ]
+        dg = rep.get("dati_grafico") if isinstance(rep.get("dati_grafico"), dict) else {}
+        existing_low = " ".join(
+            str(r.get("parametro") or "").lower()
+            for r in (rep.get("valori_tabella") or [])
+            if isinstance(r, dict)
         )
+        ega_extras: list[str] = []
+        for k, lbl, unit, pat in (
+            ("ega_ph", "pH", "", r"\bph\b"),
+            ("ega_paco2", "PaCO2", "mmHg", r"\b(?:paco2|pco2|paco₂|pco₂)\b"),
+            ("ega_pao2", "PaO2", "mmHg", r"\b(?:pao2|po2|pao₂|po₂)\b"),
+            ("ega_hco3", "HCO3-", "mEq/L", r"\b(?:hco3|hco₃|bicarbonat)"),
+            ("ega_be", "BE", "mEq/L", r"\b(?:be|sbe|base\s*excess)"),
+            ("ega_lattati", "Lactate", "mmol/L", r"\b(?:lattat|lactat|laktat|lac)\b"),
+        ):
+            dv = dg.get(k)
+            if dv is not None and str(dv).strip() != "" and not re.search(pat, existing_low):
+                ega_extras.append(f"{lbl}: {dv}{(' ' + unit) if unit else ''}")
+        if ega_extras:
+            row_items.extend(ega_extras)
+        signs = dg.get("imaging_segni_chiave")
+        if isinstance(signs, list):
+            clean_signs = [str(s).strip() for s in signs if str(s or "").strip()]
+            if clean_signs:
+                row_items.append("Key findings: " + ", ".join(clean_signs))
+        vals = "; ".join(row_items)
         desc = _truncate_sentence_safe(str(rep.get("referto_descrittivo") or ""), 360)
         rep_lines.append(f"- {rep.get('titolo_esame', 'Exam')}: {vals} {desc}".strip())
     workup_summary = "\n".join(rep_lines)
