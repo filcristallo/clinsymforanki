@@ -447,7 +447,7 @@ class TestRealQWebEngineViewBridge(unittest.TestCase):
     """Real Chromium QWebEngineView + QWebChannel bridge test (runs when PyQt6-WebEngine is installed)."""
 
     def test_real_qwebengineview_loads_qbank_and_roundtrips_pycmd(self):
-        from PyQt6 import QtCore, QtWebChannel, QtWebEngineWidgets
+        from PyQt6 import QtCore, QtWebChannel, QtWebEngineCore, QtWebEngineWidgets
 
         class _BridgeObject(QtCore.QObject):
             def __init__(self, handler):
@@ -458,14 +458,24 @@ class TestRealQWebEngineViewBridge(unittest.TestCase):
             def cmd(self, msg: str):
                 self._handler(msg)
 
+        class _CapturePage(QtWebEngineCore.QWebEnginePage):
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self.console_messages: list[str] = []
+
+            def javaScriptConsoleMessage(self, level, message, lineNumber, sourceID):
+                self.console_messages.append(f"[{level}:{lineNumber}] {message}")
+
         class _RealAnkiWebView(QtWebEngineWidgets.QWebEngineView):
             def __init__(self, parent=None, *args, **kwargs):
                 super().__init__(parent)
                 self._bridge_fn = None
-                self._channel = QtWebChannel.QWebChannel(self.page())
+                self._page = _CapturePage(self)
+                self.setPage(self._page)
+                self._channel = QtWebChannel.QWebChannel(self._page)
                 self._bridge_obj = _BridgeObject(self._dispatch)
                 self._channel.registerObject("pyBridge", self._bridge_obj)
-                self.page().setWebChannel(self._channel)
+                self._page.setWebChannel(self._channel)
 
             def _dispatch(self, msg: str):
                 if self._bridge_fn is not None:
@@ -475,21 +485,38 @@ class TestRealQWebEngineViewBridge(unittest.TestCase):
                 self._bridge_fn = fn
 
             def stdHtml(self, body: str, head: str = "", *args, **kwargs):
+                qwc_file = QtCore.QFile(":/qtwebchannel/qwebchannel.js")
+                qwc_src = ""
+                if qwc_file.open(QtCore.QIODevice.OpenModeFlag.ReadOnly):
+                    try:
+                        qwc_src = bytes(qwc_file.readAll()).decode("utf-8", errors="replace")
+                    finally:
+                        qwc_file.close()
+                qwc_tag = (
+                    f"<script>{qwc_src}</script>"
+                    if qwc_src
+                    else '<script src="qrc:///qtwebchannel/qwebchannel.js"></script>'
+                )
                 shim = (
-                    '<script src="qrc:///qtwebchannel/qwebchannel.js"></script>'
-                    "<script>"
+                    qwc_tag
+                    + "<script>"
                     "window._pycmdQueue = [];"
                     "window.pycmd = function(m) {"
                     "  if (window._qtBridge) { window._qtBridge.cmd(String(m)); }"
                     "  else { window._pycmdQueue.push(String(m)); }"
                     "};"
-                    "new QWebChannel(qt.webChannelTransport, function(ch) {"
-                    "  window._qtBridge = ch.objects.pyBridge;"
-                    "  while (window._pycmdQueue.length) { window._qtBridge.cmd(window._pycmdQueue.shift()); }"
-                    "});"
+                    "if (typeof QWebChannel !== 'undefined' && window.qt && qt.webChannelTransport) {"
+                    "  new QWebChannel(qt.webChannelTransport, function(ch) {"
+                    "    window._qtBridge = ch.objects.pyBridge;"
+                    "    while (window._pycmdQueue.length) { window._qtBridge.cmd(window._pycmdQueue.shift()); }"
+                    "  });"
+                    "}"
                     "</script>"
                 )
-                self.setHtml(f"<!doctype html><html><head>{shim}{head}</head><body>{body}</body></html>")
+                self.setHtml(
+                    f"<!doctype html><html><head>{shim}{head}</head><body>{body}</body></html>",
+                    QtCore.QUrl("http://127.0.0.1/"),
+                )
 
             def eval(self, js: str):
                 self.page().runJavaScript(js)
@@ -517,6 +544,7 @@ class TestRealQWebEngineViewBridge(unittest.TestCase):
             )
             with patch.object(qw_mod.ClinSymQBankWindow, "_probe_ai_status"):
                 win = qw_mod.ClinSymQBankWindow(sess)
+                win.show()
                 try:
                     def _eval_sync(js_expr: str, timeout_ms: int = 3000):
                         box: list[object] = []
@@ -549,7 +577,19 @@ class TestRealQWebEngineViewBridge(unittest.TestCase):
                             if ok:
                                 hydrated = True
                                 break
-                    self.assertTrue(hydrated, "QWebEngineView did not complete QWebChannel + ClinSymApp hydration")
+                    diag = _eval_sync(
+                        "JSON.stringify({hasQt: Boolean(window.qt), "
+                        "hasQWebChannel: typeof QWebChannel !== 'undefined', "
+                        "hasBridge: Boolean(window._qtBridge), "
+                        "hasApp: Boolean(window.ClinSymApp), "
+                        "appLen: (document.getElementById('app') || {innerHTML: ''}).innerHTML.length})",
+                        timeout_ms=1500,
+                    )
+                    self.assertTrue(
+                        hydrated,
+                        f"QWebEngineView did not complete QWebChannel + ClinSymApp hydration "
+                        f"(web_ready={win._web_ready}, diag={diag}, console={win.web._page.console_messages})",
+                    )
 
                     # 1. JS -> QWebChannel pycmd -> Python ClinSymQBankWindow (selectOption)
                     win.web.page().runJavaScript("window.ClinSymApp.selectOption('A');")
