@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import html
 from pathlib import Path
-import threading
 from typing import Any
 
 from aqt.qt import (  # type: ignore
@@ -23,7 +22,6 @@ from aqt.qt import (  # type: ignore
     QProgressBar,
     QPushButton,
     QSize,
-    QThread,
     QVBoxLayout,
     QWidget,
     pyqtSignal,
@@ -51,10 +49,12 @@ from .theme import (
     qt_text,
     set_expanding_label,
     set_plain_text_format,
+    update_list_row_size_hints,
 )
+from .workers import CancellableLLMWorker
 
 
-class _IndexWorker(QThread):
+class _IndexWorker(CancellableLLMWorker):
     progress = pyqtSignal(int, str)
     finished_ok = pyqtSignal(list)
     failed = pyqtSignal(str)
@@ -65,35 +65,7 @@ class _IndexWorker(QThread):
         self.rag = rag
         self.settings = dict(settings)
         self.lang = normalize_lang(lang)
-        self._stop_event = threading.Event()
-        self._llm_lock = threading.Lock()
-        self._llm: LLMClient | None = None
         self.indexed_hashes: list[str] = []
-
-    def _attach_llm(self, probe: LLMClient) -> bool:
-        with self._llm_lock:
-            if self._stop_event.is_set():
-                close_now = True
-            else:
-                self._llm = probe
-                close_now = False
-        if close_now:
-            try:
-                probe.close()
-            except Exception:
-                pass
-            return False
-        return True
-
-    def request_stop(self) -> None:
-        self._stop_event.set()
-        with self._llm_lock:
-            llm_ref = self._llm
-        if llm_ref is not None:
-            try:
-                llm_ref.close()
-            except Exception:
-                pass
 
     def run(self) -> None:
         probe: LLMClient | None = None
@@ -156,8 +128,7 @@ class _IndexWorker(QThread):
             if not self._stop_event.is_set():
                 self.failed.emit(str(exc))
         finally:
-            with self._llm_lock:
-                self._llm = None
+            self._detach_llm()
             if probe is not None:
                 try:
                     probe.close()
@@ -313,27 +284,7 @@ class SourcesDialog(QDialog):
         self._reload_list()
 
     def _update_row_size_hints(self) -> None:
-        dlg_lay = self.layout() if hasattr(self, "layout") else None
-        if dlg_lay is not None:
-            dlg_lay.activate()
-        vp = self.list_docs.viewport() if hasattr(self.list_docs, "viewport") else self.list_docs
-        vp_w = vp.width() if hasattr(vp, "width") else 0
-        target_w = max(320, vp_w - 8) if vp_w > 120 else 440
-        min_floor = max(int(round(72 * self._sf)), self._ctrl_h + int(round(34 * self._sf)))
-        changed = False
-        for i in range(self.list_docs.count()):
-            item = self.list_docs.item(i)
-            if item is None:
-                continue
-            row_w = self.list_docs.itemWidget(item)
-            if row_w is None:
-                continue
-            new_sz = QSize(0, compute_list_row_height(row_w, target_w, min_floor))
-            if item.sizeHint() != new_sz:
-                item.setSizeHint(new_sz)
-                changed = True
-        if changed and hasattr(self.list_docs, "doItemsLayout"):
-            self.list_docs.doItemsLayout()
+        update_list_row_size_hints(self, self.list_docs, self._sf, self._ctrl_h)
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
@@ -366,7 +317,7 @@ class SourcesDialog(QDialog):
         valid_hashes = {str(d["doc_hash"]) for d in docs}
         clean_active = [h for h in active_set if h in valid_hashes]
         if len(clean_active) != len(active_set):
-            self.settings = update_settings({"active_doc_hashes": clean_active})
+            self._safe_update_settings({"active_doc_hashes": clean_active}, "sources_dialog._reload_list")
 
         has_docs = len(docs) > 0
         self._has_docs = has_docs
@@ -639,7 +590,25 @@ class SourcesDialog(QDialog):
         worker.failed.connect(self._on_index_err)
         SERVICES.track_background_thread(worker)
         self._worker = worker
-        worker.start()
+        try:
+            worker.start()
+        except Exception as exc:
+            SERVICES.untrack_background_thread(worker)
+            self._worker = None
+            self._set_indexing_state(False)
+            log_exception("sources_dialog._on_upload.start", exc)
+            showWarning(
+                tr(
+                    self.lang,
+                    it=f"Impossibile avviare l'indicizzazione: {exc}",
+                    en=f"Unable to start indexing: {exc}",
+                    es=f"No se pudo iniciar la indexación: {exc}",
+                    fr=f"Impossible de démarrer l'indexation : {exc}",
+                    de=f"Indexierung konnte nicht gestartet werden: {exc}",
+                ),
+                title="ClinSym",
+                parent=self,
+            )
 
     def _on_index_progress(self, pct: int, msg: str) -> None:
         if self._closing:

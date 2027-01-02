@@ -624,20 +624,38 @@ def normalize_and_split_exam_reports(
             if is_venous_or_capillary_blood_gas(rep):
                 tg = "none"
                 if not kept_rows and _has_any_ega_dg_value(dg):
-                    vbg_specs = (
-                        ("ega_ph", "pH", "", "7.32-7.42"),
-                        ("ega_paco2", "PvCO₂", "mmHg", "41-51"),
-                        ("ega_pao2", "PvO₂", "mmHg", "30-50"),
-                        ("ega_hco3", "HCO₃⁻", "mEq/L", "22-26"),
-                        ("ega_be", "Base Excess", "mEq/L", "-2 / +2"),
+                    def _vbg_numeric_flag(raw_val: Any, lo: float | None, hi: float | None, *, strict_hi: bool = False) -> str:
+                        s_v = str(raw_val if raw_val is not None else "").strip().replace("\u2212", "-").replace(",", ".")
+                        m_v = re.search(r"[-+]?\d+(?:\.\d+)?", s_v)
+                        if not m_v:
+                            return "N"
+                        try:
+                            fv = float(m_v.group(0))
+                        except ValueError:
+                            return "N"
+                        if lo is not None and fv < lo:
+                            return "L"
+                        if hi is not None and ((fv >= hi) if strict_hi else (fv > hi)):
+                            return "H"
+                        return "N"
+
+                    vbg_specs: tuple[tuple[str, str, str, str, float | None, float | None, bool], ...] = (
+                        ("ega_ph", "pH", "", "7.32-7.42", 7.32, 7.42, False),
+                        ("ega_paco2", "PvCO₂", "mmHg", "41-51", 41.0, 51.0, False),
+                        ("ega_pao2", "PvO₂", "mmHg", "30-50", 30.0, 50.0, False),
+                        ("ega_hco3", "HCO₃⁻", "mEq/L", "22-26", 22.0, 26.0, False),
+                        ("ega_be", "Base Excess", "mEq/L", "-2 / +2", -2.0, 2.0, False),
                         (
                             "ega_lattati",
                             tr(l, it="Lattati", en="Lactate", es="Lactato", fr="Lactates", de="Laktat"),
                             "mmol/L",
                             "< 2.0",
+                            None,
+                            2.0,
+                            True,
                         ),
                     )
-                    for k_dg, p_lbl, p_unit, p_ref in vbg_specs:
+                    for k_dg, p_lbl, p_unit, p_ref, b_lo, b_hi, b_strict_hi in vbg_specs:
                         v_dg = dg.get(k_dg)
                         if v_dg is not None and str(v_dg).strip() != "":
                             kept_rows.append(
@@ -646,7 +664,7 @@ def normalize_and_split_exam_reports(
                                     "valore": str(v_dg).strip(),
                                     "unita": p_unit,
                                     "range_rif": p_ref,
-                                    "flag": "N",
+                                    "flag": _vbg_numeric_flag(v_dg, b_lo, b_hi, strict_hi=b_strict_hi),
                                 }
                             )
                     rep["valori_tabella"] = kept_rows

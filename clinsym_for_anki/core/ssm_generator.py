@@ -36,7 +36,7 @@ from .exam_reports import (
     normalize_and_split_exam_reports,
     normalize_flag,
 )
-from .http_client import HttpConnectionError
+from .http_client import HttpConnectionError, is_safe_external_url
 from .i18n import (
     get_prompt_language_instruction,
     normalize_lang,
@@ -1616,19 +1616,18 @@ def _parse_lab_number(raw: str) -> float | None:
             tok = tok.replace(",", "")
     elif "," in tok:
         parts = tok.split(",")
-        if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3 and len(parts[0]) >= 1):
-            # Thousands separator: e.g. 1,250 or 18,500 or 650,000
+        int_nz = parts[0].lstrip("0")
+        if (len(parts) > 2 and int_nz) or (len(parts) == 2 and len(parts[1]) == 3 and len(int_nz) >= 2):
+            # Unambiguous US thousands: e.g. 18,500 or 1,250,000 (NEVER 0,005, 1,015, or 7,380)
             tok = "".join(parts)
         else:
             tok = tok.replace(",", ".")
     elif "." in tok:
         parts = tok.split(".")
-        if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3 and len(parts[0]) >= 1 and parts[0] != "0"):
-            # Could be EU thousands (18.500, 150.000) — only strip dot when integer part is >= 1 and 3 decimal digits
-            # Careful: e.g. 1.250 in lab is usually 1.250 (small float like INR/pH/creatinine) unless >= 1000 context;
-            # treat 4+ total digits with leading >= 10 (e.g. 18.500) OR multiple dots (1.250.000) as thousands.
-            if len(parts) > 2 or len(parts[0]) >= 2:
-                tok = "".join(parts)
+        int_nz = parts[0].lstrip("0")
+        if (len(parts) > 2 and int_nz) or (len(parts) == 2 and len(parts[1]) == 3 and len(int_nz) >= 2):
+            # Unambiguous EU thousands: e.g. 18.500 or 1.250.000 (1.250 is disambiguated against reference range)
+            tok = "".join(parts)
     try:
         val = float(sign + tok)
     except ValueError:
@@ -1647,7 +1646,7 @@ _LAB_QUALITATIVE_VAL_RE = re.compile(
     re.IGNORECASE,
 )
 _LAB_RANGE_SEP_RE = re.compile(
-    rf"({_LAB_NUM_TOKEN})\s*(?:-|–|—|\bto\b|\ba\b|\bbis\b|\bà\b)\s*({_LAB_NUM_TOKEN})",
+    rf"({_LAB_NUM_TOKEN})\s*(?:-|–|—|/(?=\s*[+-])|\bto\b|\ba\b|\bbis\b|\bà\b)\s*({_LAB_NUM_TOKEN})",
     re.IGNORECASE,
 )
 
@@ -1675,6 +1674,24 @@ _CLINICAL_FINDING_CLOZE_RE = re.compile(
     r"|ascit\w*|versamento\s+pleuric\w*|pleural\s+effusion)",
     re.IGNORECASE,
 )
+
+
+def _disambiguate_lab_thousands(tok: str, val: float | None, max_ref: float) -> float | None:
+    """Resolve single-digit 3-decimal tokens (`1.250` or `1,250`) as thousands when reference scale is >= 100."""
+    if val is None or max_ref < 100.0:
+        return val
+    stripped = str(tok or "").strip().lstrip("+-")
+    has_dot = "." in stripped
+    has_comma = "," in stripped
+    if has_dot == has_comma:
+        return val
+    sep = "." if has_dot else ","
+    parts = stripped.split(sep)
+    if len(parts) == 2 and len(parts[0]) == 1 and parts[0] != "0" and len(parts[1]) == 3:
+        v_alt = _parse_lab_number(tok.replace(sep, ""))
+        if v_alt is not None:
+            return v_alt
+    return val
 
 
 def _reconcile_lab_row_flag(row: dict[str, Any]) -> dict[str, Any]:
@@ -1713,23 +1730,19 @@ def _reconcile_lab_row_flag(row: dict[str, Any]) -> dict[str, Any]:
     m_up = re.search(rf"(<=|≤|<)\s*({_LAB_NUM_TOKEN})", ref_clean)
     m_lo = re.search(rf"(>=|≥|>)\s*({_LAB_NUM_TOKEN})", ref_clean)
 
-    # Disambiguate ambiguous 3-digit EU thousands (e.g. "1.250" vs "4000-11000") using scale of reference bounds
-    if "." in m_val.group(2) and "," not in m_val.group(2):
-        dot_parts = m_val.group(2).lstrip("+-").split(".")
-        if len(dot_parts) == 2 and len(dot_parts[1]) == 3 and len(dot_parts[0]) == 1:
-            ref_nums = [
-                _parse_lab_number(tok)
-                for tok in re.findall(_LAB_NUM_TOKEN, ref_clean)
-            ]
-            ref_nums_ok = [x for x in ref_nums if x is not None]
-            if ref_nums_ok and max(ref_nums_ok) >= 100.0:
-                v_alt = _parse_lab_number(m_val.group(2).replace(".", ""))
-                if v_alt is not None:
-                    v = v_alt
+    # Disambiguate ambiguous 3-digit thousands (e.g. "1.250" or "1,250" vs "4000-11000" / "4,000-11,000")
+    ref_nums = [_parse_lab_number(tok) for tok in re.findall(_LAB_NUM_TOKEN, ref_clean)]
+    ref_nums_ok = [x for x in ref_nums if x is not None]
+    max_ref = max(ref_nums_ok) if ref_nums_ok else 0.0
+    v = _disambiguate_lab_thousands(m_val.group(2), v, max_ref)
+    if v is None:
+        return rc
 
     if m_rng:
-        lo = _parse_lab_number(m_rng.group(1))
-        hi = _parse_lab_number(m_rng.group(2))
+        lo_raw = _parse_lab_number(m_rng.group(1))
+        hi_raw = _parse_lab_number(m_rng.group(2))
+        lo = _disambiguate_lab_thousands(m_rng.group(1), lo_raw, max_ref)
+        hi = _disambiguate_lab_thousands(m_rng.group(2), hi_raw, max_ref)
         if lo is None or hi is None or lo > hi:
             return rc
         if val_op in (">", ">=", "≥"):
@@ -1752,7 +1765,7 @@ def _reconcile_lab_row_flag(row: dict[str, Any]) -> dict[str, Any]:
             if fl in ("H", "L", "CRIT"):
                 rc["flag"] = "N"
     elif m_up:
-        hi = _parse_lab_number(m_up.group(2))
+        hi = _disambiguate_lab_thousands(m_up.group(2), _parse_lab_number(m_up.group(2)), max_ref)
         if hi is None:
             return rc
         strict_ref = m_up.group(1) == "<"
@@ -1773,7 +1786,7 @@ def _reconcile_lab_row_flag(row: dict[str, Any]) -> dict[str, Any]:
         elif not above and fl in ("H", "L", "CRIT"):
             rc["flag"] = "N"
     elif m_lo:
-        lo = _parse_lab_number(m_lo.group(2))
+        lo = _disambiguate_lab_thousands(m_lo.group(2), _parse_lab_number(m_lo.group(2)), max_ref)
         if lo is None:
             return rc
         strict_ref = m_lo.group(1) == ">"
@@ -3126,6 +3139,11 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
     )
     media_input_reports: list[dict[str, Any]] = []
     for cleaned_rep, meta in zip(cleaned_reports, raw_meta_list):
+        if isinstance(cleaned_rep.get("valori_tabella"), list):
+            cleaned_rep["valori_tabella"] = [
+                _reconcile_lab_row_flag(r) if isinstance(r, dict) else r
+                for r in cleaned_rep["valori_tabella"]
+            ]
         _reconcile_ega_report(cleaned_rep)
         media_rep = dict(cleaned_rep)
         if meta.get("force_no_media"):
@@ -3587,7 +3605,7 @@ def answer_ssm_tutor_chat_with_sources(
                 seen_ref_keys.add(ref_key)
                 u_ref = str(r.get("url") or "").strip()
                 u_ref_safe = u_ref.replace("(", "%28").replace(")", "%29")
-                if u_ref_safe.startswith("https://") and not any(ch in u_ref_safe for ch in (" ", "\t", "\r", "\n")):
+                if is_safe_external_url(u_ref_safe):
                     lines_out.append(f"- [{t_lbl}]({u_ref_safe})")
                     if u_ref_safe not in verified_urls:
                         verified_urls.append(u_ref_safe)

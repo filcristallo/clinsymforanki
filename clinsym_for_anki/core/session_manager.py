@@ -16,9 +16,11 @@ from typing import Any
 import uuid
 
 from .card_extractor import ExtractedCard, filter_extracted_cards, is_card_suspended, pick_next_card_seed
+from .http_client import is_safe_external_url
 from .i18n import DEFAULT_LANGUAGE, is_singular, normalize_lang, normalize_question_lang, tr
 from .logging_utils import log_exception
 from .storage import (
+    _sanitize_session_id,
     delete_session_snapshot,
     load_session_snapshot,
     save_session_snapshot,
@@ -640,7 +642,7 @@ class QBankSession:
                             vurls: list[str] = []
                             for raw_u in raw_vurls:
                                 u_str = str(raw_u or "").strip()
-                                if u_str.startswith("https://") and not any(ch in u_str for ch in (" ", "\t", "\r", "\n")):
+                                if is_safe_external_url(u_str):
                                     if u_str not in vurls:
                                         vurls.append(u_str)
                             if vurls:
@@ -706,8 +708,7 @@ class QBankSession:
             except (ValueError, TypeError):
                 created_at = time.time()
 
-            raw_sid = "".join(c for c in str(raw.get("session_id") or "") if c.isalnum() or c in ("_", "-"))[:64]
-            safe_sid = raw_sid or "".join(c for c in str(session_id or "") if c.isalnum() or c in ("_", "-"))[:64]
+            safe_sid = _sanitize_session_id(str(raw.get("session_id") or "")) or _sanitize_session_id(str(session_id or ""))
             loaded = cls(
                 session_id=safe_sid or "clinsym_session",
                 title=str(raw.get("title") or "ClinSym Session"),

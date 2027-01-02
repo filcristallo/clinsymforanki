@@ -99,11 +99,6 @@ _GEMINI_MODEL_ID_RE = re.compile(r"^gemini-[A-Za-z0-9._-]{1,100}$", re.IGNORECAS
 _EMBED_MODEL_ID_RE = re.compile(r"^(?:gemini|text-embedding)-[A-Za-z0-9._-]{1,100}$", re.IGNORECASE)
 
 
-def is_gemini_model_id(model_name: str) -> bool:
-    clean = str(model_name or "").strip().lower()
-    return clean.startswith(GEMINI_PREFIX) or clean.startswith("models/gemini-") or clean.startswith("gemini-")
-
-
 def strip_gemini_prefix(model_name: str) -> str:
     clean = str(model_name or "").strip()
     if clean.lower().startswith(GEMINI_PREFIX):
@@ -244,7 +239,7 @@ def extract_json_safely(raw_text: str) -> dict[str, Any]:
             if escape:
                 escape = False
                 continue
-            if ch == "\\":
+            if in_str and ch == "\\":
                 escape = True
                 continue
             if ch == '"':
@@ -262,7 +257,7 @@ def extract_json_safely(raw_text: str) -> dict[str, Any]:
         parsed_obj = _try_parse_json_dict(candidate)
         if parsed_obj is not None:
             return parsed_obj
-        search_pos = (end_idx + 1) if end_idx != -1 else (start_idx + 1)
+        search_pos = start_idx + 1
 
     raise ValueError(
         f"Invalid structured JSON response from Gemini model. Detail: {cleaned[:260]}"
@@ -272,12 +267,15 @@ def extract_json_safely(raw_text: str) -> dict[str, Any]:
 def _l2_normalize_vectors(vectors: list[list[float]]) -> list[list[float]]:
     out: list[list[float]] = []
     for vec in vectors:
-        norm = math.sqrt(sum(v * v for v in vec))
+        fvec = [float(v) for v in vec]
+        if not all(math.isfinite(v) for v in fvec):
+            raise ValueError("Embedding vector contains non-finite values.")
+        norm = math.sqrt(sum(v * v for v in fvec))
         if norm < 1e-12:
-            out.append([0.0 for _ in vec])
+            out.append([0.0 for _ in fvec])
         else:
             inv = 1.0 / norm
-            out.append([float(v) * inv for v in vec])
+            out.append([v * inv for v in fvec])
     return out
 
 
@@ -944,6 +942,8 @@ class LLMClient:
                 if not isinstance(emb_obj, dict):
                     raise RuntimeError("Gemini Embeddings returned an invalid vector entry.")
                 vals = [float(x) for x in (emb_obj.get("values") or [])]
+                if not all(math.isfinite(v) for v in vals):
+                    raise RuntimeError("Gemini Embeddings returned non-finite vector values.")
                 if len(vals) != expected_dim:
                     raise RuntimeError(
                         f"Gemini Embeddings returned unexpected vector dimension {len(vals)} (expected {expected_dim})."

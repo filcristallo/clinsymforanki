@@ -35,15 +35,8 @@ from .storage import (
     atomic_write_text,
     format_bytes_human,
     get_directory_size_bytes,
+    path_is_relative_to as _path_is_relative_to,
 )
-
-
-def _path_is_relative_to(path: Path, base: Path) -> bool:
-    try:
-        path.relative_to(base)
-        return True
-    except ValueError:
-        return False
 
 
 def _parse_retry_after_sec(resp: Any, default_sec: float = 45.0) -> float:
@@ -1566,7 +1559,8 @@ class OpenAccessMediaProvider:
                 return None
             return mime, data, ""
         except Exception as exc:
-            if not (isinstance(exc, HttpConnectionError) and stop_event is not None and stop_event.is_set()):
+            if not (stop_event is not None and stop_event.is_set()):
+                self._mark_transient_error()
                 log_exception("open_access_media._download_image_bytes_for_vision", exc)
             return None
         finally:
@@ -1634,11 +1628,16 @@ class OpenAccessMediaProvider:
         dl_deadline = time.monotonic() + dl_timeout + 0.5
         if deadline is not None:
             dl_deadline = min(dl_deadline, deadline)
+        def _dl_worker(url: str) -> tuple[tuple[str, bytes, str] | None, bool]:
+            self._reset_transient_error()
+            res = self._download_image_bytes_for_vision(url, dl_timeout, stop_event)
+            return res, self._had_transient_error()
+
         downloaded: list[tuple[int, float, dict[str, Any], str, bytes]] = []
         ex = ThreadPoolExecutor(max_workers=min(4, len(pool)))
         try:
             futs = {
-                ex.submit(self._download_image_bytes_for_vision, str(cand.get("image_url") or ""), dl_timeout, stop_event): (idx, sc, cand)
+                ex.submit(_dl_worker, str(cand.get("image_url") or "")): (idx, sc, cand)
                 for idx, (sc, cand) in enumerate(pool)
             }
             pending = set(futs.keys())
@@ -1646,14 +1645,18 @@ class OpenAccessMediaProvider:
                 if stop_event is not None and stop_event.is_set():
                     break
                 if time.monotonic() > dl_deadline:
+                    if not (stop_event is not None and stop_event.is_set()):
+                        self._mark_transient_error()
                     break
                 done, pending = futures_wait(pending, timeout=0.15)
                 for fut in done:
                     idx, sc, cand = futs[fut]
                     try:
-                        res_dl = fut.result()
+                        res_dl, worker_err = fut.result()
                     except Exception:
-                        res_dl = None
+                        res_dl, worker_err = None, True
+                    if worker_err:
+                        self._mark_transient_error()
                     if res_dl is not None:
                         mime, raw_b, _lp = res_dl
                         downloaded.append((idx, sc, cand, mime, raw_b))
@@ -2077,6 +2080,8 @@ class OpenAccessMediaProvider:
         if not scored:
             return []
 
+        if _timed_out():
+            return []
         scored.sort(key=lambda x: x[0], reverse=True)
         prefetched_bytes: dict[str, bytes] = {}
         vision_used_out: list[bool] = []
@@ -2086,7 +2091,7 @@ class OpenAccessMediaProvider:
             wants_multi=wants_multi,
             desired_views=desired_views,
             lang=lang,
-            llm_client=llm_client if not _timed_out() else None,
+            llm_client=llm_client,
             llm_model=llm_model,
             exam_title=exam_title or base_neutral,
             pathology_hint=q_main or secret_diagnosis,

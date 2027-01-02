@@ -8,6 +8,7 @@ and automatic secret redaction on errors.
 
 from __future__ import annotations
 
+import ipaddress
 import json as json_mod
 import re
 import socket
@@ -111,6 +112,66 @@ def validate_http_url(
         if not ok:
             raise ValueError(f"Unauthorized host for this request: {host}")
     return raw
+
+
+_SAFE_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def is_safe_external_url(url: str) -> bool:
+    """Validate that `url` is a public HTTPS URL safe to persist, render as clickable link, and open externally."""
+    raw = str(url or "").strip()
+    if not raw or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw):
+        return False
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme.lower() != "https":
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        port = parsed.port  # Validates port range (raises ValueError on invalid/out-of-range port)
+        if port not in (None, 443):
+            return False
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if (
+            not host
+            or "\\" in host
+            or host in ("localhost", "localhost.localdomain")
+            or host.endswith((".local", ".internal", ".localhost", ".localdomain"))
+        ):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            return bool(
+                ip.is_global
+                and not ip.is_private
+                and not ip.is_loopback
+                and not ip.is_link_local
+                and not ip.is_multicast
+                and not ip.is_reserved
+                and not ip.is_unspecified
+            )
+        except ValueError:
+            pass
+        # Reject decimal, hex, octal, or shorthand IPv4 literals (e.g., 2130706433, 0x7f000001, 127.1)
+        try:
+            socket.inet_aton(host)
+            return False
+        except OSError:
+            pass
+        # Require a multi-label public-style hostname with valid RFC 1123 LDH labels and valid TLD
+        if len(host) > 253 or "." not in host:
+            return False
+        labels = host.split(".")
+        if not all(_DNS_LABEL_RE.fullmatch(lbl) for lbl in labels):
+            return False
+        if not _SAFE_TLD_RE.fullmatch(labels[-1]):
+            return False
+        return True
+    except Exception:
+        return False
 
 
 def _bounded_decompress(raw: bytes, max_bytes: int, encoding: str = "gzip") -> bytes:
@@ -395,8 +456,11 @@ class HttpSession:
                             and callable(getattr(raw_stream, "read", None))
                         ):
                             try:
-                                wbits = (16 + zlib.MAX_WBITS) if "gzip" in enc_req else (zlib.MAX_WBITS | 32)
+                                is_gzip = "gzip" in enc_req
+                                wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
                                 decomp = zlib.decompressobj(wbits)
+                                tried_raw_deflate = is_gzip
+                                raw_prefix = bytearray()
                                 while True:
                                     _check_cancelled()
                                     if time.monotonic() > deadline:
@@ -411,7 +475,17 @@ class HttpSession:
                                     used_bounded_raw = True
                                     if not raw_chunk:
                                         break
-                                    part = decomp.decompress(raw_chunk, (byte_cap - total) + 1)
+                                    if not tried_raw_deflate and total == 0 and len(raw_prefix) < 65536:
+                                        raw_prefix.extend(raw_chunk)
+                                    try:
+                                        part = decomp.decompress(raw_chunk, (byte_cap - total) + 1)
+                                    except zlib.error:
+                                        if not tried_raw_deflate and total == 0:
+                                            tried_raw_deflate = True
+                                            decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                                            part = decomp.decompress(bytes(raw_prefix), byte_cap + 1)
+                                        else:
+                                            raise
                                     total += len(part)
                                     if total > byte_cap or decomp.unconsumed_tail:
                                         raise HttpError(f"HTTP response exceeds maximum allowed size ({byte_cap} bytes).")
@@ -552,9 +626,9 @@ class HttpSession:
                 err_headers = dict(exc.headers.items()) if exc.headers else {}
                 try:
                     raw_err = exc.read(min(byte_cap, 262144))
-                    enc_err = {k.lower(): v for k, v in err_headers.items()}.get("content-encoding", "").lower()
-                    if enc_err == "gzip" and raw_err:
-                        raw_err = _bounded_gzip_decompress(raw_err, min(byte_cap, 262144))
+                    enc_err = {k.lower(): v for k, v in err_headers.items()}.get("content-encoding", "").strip().lower()
+                    if enc_err in ("gzip", "x-gzip", "deflate") and raw_err:
+                        raw_err = _bounded_decompress(raw_err, min(byte_cap, 262144), enc_err)
                 except Exception:
                     pass
                 return HttpResponse(

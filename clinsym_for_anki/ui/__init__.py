@@ -29,6 +29,13 @@ class _ServiceRegistry:
         self.media: OpenAccessMediaProvider | None = None
         self.open_windows: list[Any] = []
         self._active_threads: set[Any] = set()
+        self._settings_hooks: list[Any] = []
+
+    def register_settings_hook(self, callback: Any) -> None:
+        """Register a zero-arg callback fired on `notify_settings_changed()` (avoids cyclic imports)."""
+        with self._lock:
+            if callback not in self._settings_hooks:
+                self._settings_hooks.append(callback)
 
     def ensure_initialized(self, settings: dict[str, Any] | None = None) -> None:
         cfg = settings if isinstance(settings, dict) else load_settings()
@@ -98,13 +105,13 @@ class _ServiceRegistry:
     def notify_settings_changed(self, ai_changed: bool = False) -> None:
         """Refresh settings, theme, language, scale, and (only if AI config changed) AI status across open windows."""
         self.ensure_initialized()
-        try:
-            from .browser_integration import refresh_browser_buttons, refresh_tools_menu_language
-
-            refresh_tools_menu_language()
-            refresh_browser_buttons()
-        except Exception:
-            pass
+        with self._lock:
+            hooks = list(self._settings_hooks)
+        for cb in hooks:
+            try:
+                cb()
+            except Exception:
+                pass
         for win in list(self.open_windows):
             try:
                 if hasattr(win, "refresh_from_settings"):

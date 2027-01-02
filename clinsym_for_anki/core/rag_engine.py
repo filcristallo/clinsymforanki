@@ -24,7 +24,7 @@ import shutil
 import sqlite3
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional, Sequence
 import unicodedata
 
 from .document_parser import ParsedDocument, ParsingCancelledError, compute_bytes_hash, parse_document
@@ -38,15 +38,8 @@ from .storage import (
     atomic_write_text,
     format_bytes_human,
     get_directory_size_bytes,
+    path_is_relative_to as _path_is_relative_to,
 )
-
-
-def _path_is_relative_to(path: Path, base: Path) -> bool:
-    try:
-        path.relative_to(base)
-        return True
-    except ValueError:
-        return False
 
 
 _DOC_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
@@ -205,9 +198,13 @@ def chunk_parsed_document(
     doc: ParsedDocument,
     chunk_size: int = 1250,
     chunk_overlap: int = 230,
+    lang: str = "en",
 ) -> list[DocumentChunk]:
     chunks: list[DocumentChunk] = []
-    current_chapter = "Sezione Generale"
+    default_general = tr(lang, it="Sezione Generale", en="General Section", es="Sección General", fr="Section Générale", de="Allgemeiner Abschnitt")
+    default_clinical = tr(lang, it="Sezione Clinica", en="Clinical Section", es="Sección Clínica", fr="Section Clinique", de="Klinischer Abschnitt")
+    default_full_doc = tr(lang, it="Documento Completo", en="Full Document", es="Documento Completo", fr="Document Complet", de="Gesamtdokument")
+    current_chapter = default_general
     para_units: list[tuple[int, str, str]] = []
 
     for page in doc.pages:
@@ -297,7 +294,7 @@ def chunk_parsed_document(
                     source_file=doc.filename,
                     page_start=min(buf_pages),
                     page_end=max(buf_pages),
-                    chapter_hint=buf_chapters[-1] if buf_chapters else "Sezione Clinica",
+                    chapter_hint=buf_chapters[-1] if buf_chapters else default_clinical,
                     text=combined,
                 )
             )
@@ -354,7 +351,7 @@ def chunk_parsed_document(
                     source_file=doc.filename,
                     page_start=1,
                     page_end=doc.total_pages,
-                    chapter_hint=doc.chapters[0]["title"] if doc.chapters else "Documento Completo",
+                    chapter_hint=doc.chapters[0]["title"] if doc.chapters else default_full_doc,
                     text=all_txt[:chunk_size],
                 )
             )
@@ -410,7 +407,7 @@ class _FlatEmbeddings:
         start = idx * self.dim
         return self._mv[start : start + self.dim]
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[memoryview]:
         for i in range(self.count):
             yield self[i]
 
@@ -616,10 +613,12 @@ class LocalRAGEngine:
             need_reset = False
             try:
                 with conn:
-                    conn.execute("DELETE FROM rag_chunks_fts WHERE doc_hash = ?", (doc_hash,))
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-                conn.execute("VACUUM;")
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                    cur = conn.execute("DELETE FROM rag_chunks_fts WHERE doc_hash = ?", (doc_hash,))
+                    deleted_rows = cur.rowcount
+                if deleted_rows != 0:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                    conn.execute("VACUUM;")
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             except sqlite3.DatabaseError as exc:
                 if _is_sqlite_corruption_error(exc):
                     need_reset = True
@@ -732,7 +731,7 @@ class LocalRAGEngine:
     def _validate_doc_hash(doc_hash: str) -> str:
         clean = str(doc_hash or "").strip()
         if not _DOC_HASH_RE.fullmatch(clean):
-            raise ValueError(f"Identificativo documento non valido: {clean[:32]!r}")
+            raise ValueError(f"Invalid document hash: {clean[:32]!r}")
         return clean
 
     def _doc_folder(self, doc_hash: str) -> Path:
@@ -740,7 +739,7 @@ class LocalRAGEngine:
         folder = (self.cache_dir / f"{self.CACHE_VERSION}_{clean[:24]}").resolve()
         base = self.cache_dir.resolve()
         if not _path_is_relative_to(folder, base) or folder == base:
-            raise ValueError("Percorso documento fuori dalla directory di cache consentita.")
+            raise ValueError("Document path escapes allowed cache directory.")
         return folder
 
     def is_cached(self, doc_hash: str) -> bool:
@@ -866,7 +865,8 @@ class LocalRAGEngine:
                     and chunks
                 ):
                     _check_stop()
-                    texts_up = [f"Argomento: {c.chapter_hint}\n{c.text}" if c.chapter_hint else c.text for c in chunks]
+                    topic_lbl = tr(lang, it="Argomento", en="Topic", es="Tema", fr="Sujet", de="Thema")
+                    texts_up = [f"{topic_lbl}: {c.chapter_hint}\n{c.text}" if c.chapter_hint else c.text for c in chunks]
                     try:
                         up_kw: dict[str, Any] = {"model": embed_model, "batch_size": 24}
                         if stop_event is not None:
@@ -945,7 +945,7 @@ class LocalRAGEngine:
 
         parsed = parse_document(filename, file_bytes, progress_callback=_on_parse, stop_event=stop_event, lang=lang)
         _check_stop()
-        chunks = chunk_parsed_document(parsed)
+        chunks = chunk_parsed_document(parsed, lang=lang)
         if not chunks:
             raise ValueError(
                 tr(
@@ -958,7 +958,8 @@ class LocalRAGEngine:
                 )
             )
 
-        texts_for_embed = [f"Argomento: {c.chapter_hint}\n{c.text}" if c.chapter_hint else c.text for c in chunks]
+        topic_lbl = tr(lang, it="Argomento", en="Topic", es="Tema", fr="Sujet", de="Thema")
+        texts_for_embed = [f"{topic_lbl}: {c.chapter_hint}\n{c.text}" if c.chapter_hint else c.text for c in chunks]
         embeddings: list[list[float]] = []
         used_embed_model = "bm25_only"
         embed_fallback_reason = ""
@@ -1150,7 +1151,7 @@ class LocalRAGEngine:
         if stop_event is not None and stop_event.is_set():
             raise LLMRequestCancelledError("RAG retrieval cancelled.")
         all_chunks: list[DocumentChunk] = []
-        chunk_vecs: list[list[float] | None] = []
+        chunk_vecs: list[Sequence[float] | memoryview | None] = []
         chunk_idx_by_id: dict[str, int] = {}
         valid_hashes: list[str] = []
         loaded_docs: list[tuple[str, list[DocumentChunk]]] = []

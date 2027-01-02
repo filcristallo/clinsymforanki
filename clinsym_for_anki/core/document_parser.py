@@ -1252,12 +1252,12 @@ def _parse_docx(
 
 
 def _decode_text_bytes(file_bytes: bytes) -> str:
-    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+    for enc in ("utf-8-sig", "utf-8", "cp1252"):
         try:
             return file_bytes.decode(enc)
         except UnicodeDecodeError:
             continue
-    return file_bytes.decode("utf-8", errors="replace")
+    return file_bytes.decode("latin-1")
 
 
 def _parse_text_or_markdown(

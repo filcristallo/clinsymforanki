@@ -20,8 +20,21 @@ import threading
 import time
 from typing import Any
 
+from .clinical_guidelines import (
+    GUIDELINE_PROFILES,
+    resolve_guideline_profile as _resolve_guideline_profile_core,
+)
 from .i18n import normalize_lang, normalize_question_lang, resolve_question_language
 from .logging_utils import log_exception
+
+
+def path_is_relative_to(path: Path, base: Path) -> bool:
+    """Return True when `path` is inside (or equal to) `base` (Python 3.9 compatible)."""
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
 
 
 ADDON_ROOT = Path(__file__).resolve().parent.parent
@@ -320,10 +333,7 @@ def resolve_ui_language(raw_val: Any) -> str:
 
 def resolve_guideline_profile(raw_val: Any, ui_lang: str | None = None) -> str:
     """Resolve persisted `guideline_profile` (`"auto"` -> profile matching `ui_lang`)."""
-    raw = str(raw_val or "").strip()
-    if raw in ("it_eu", "us_msd", "uk_nice", "intl_who"):
-        return raw
-    return _default_guideline_profile_for_lang(resolve_ui_language(ui_lang))
+    return _resolve_guideline_profile_core(str(raw_val or ""), resolve_ui_language(ui_lang))
 
 
 def _migrate_legacy_keys(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -367,7 +377,7 @@ def _sanitize_settings(raw: dict[str, Any], *, resolve_auto: bool = True) -> dic
     if out["thinking_level"] not in ("low", "medium", "high"):
         out["thinking_level"] = "medium"
     raw_gl = str(out.get("guideline_profile") or "").strip()
-    if raw_gl in ("it_eu", "us_msd", "uk_nice", "intl_who"):
+    if raw_gl in GUIDELINE_PROFILES:
         out["guideline_profile"] = raw_gl
     elif resolve_auto:
         eff_gl_lang = resolve_question_language(out["question_language"], resolve_ui_language(out["ui_language"]))
@@ -423,57 +433,72 @@ def _sanitize_settings(raw: dict[str, Any], *, resolve_auto: bool = True) -> dic
     return out
 
 
+def _load_merged_settings_unlocked() -> dict[str, Any]:
+    ensure_user_dirs()
+    merged = dict(DEFAULT_SETTINGS)
+
+    cfg_json = ADDON_ROOT / "config.json"
+    if cfg_json.is_file():
+        try:
+            data = json.loads(cfg_json.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                merged.update(data)
+        except Exception as exc:
+            log_exception("storage.load_settings.config_json", exc)
+
+    am, pkg = _get_anki_addon_manager()
+    if am is not None and pkg:
+        try:
+            anki_cfg = am.getConfig(pkg)
+            if isinstance(anki_cfg, dict):
+                merged.update(_migrate_legacy_keys(anki_cfg))
+        except Exception as exc:
+            log_exception("storage.load_settings.anki_config", exc)
+
+    if SETTINGS_FILE.is_file():
+        try:
+            uf_cfg = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            if isinstance(uf_cfg, dict):
+                uf_migrated = _migrate_legacy_keys(uf_cfg)
+                raw_key = str(uf_migrated.get("gemini_api_key") or "").strip()
+                if raw_key.startswith(_DPAPI_PREFIX):
+                    if _is_windows():
+                        try:
+                            uf_migrated["gemini_api_key"] = _dpapi_unprotect(raw_key)
+                        except Exception as exc:
+                            log_exception("storage.load_settings.dpapi_unprotect", exc)
+                            uf_migrated["gemini_api_key"] = ""
+                    else:
+                        uf_migrated["gemini_api_key"] = ""
+                merged.update(uf_migrated)
+            else:
+                raise ValueError(f"Expected dict in settings.json, got {type(uf_cfg).__name__}")
+        except Exception as exc:
+            try:
+                bak_path = SETTINGS_FILE.with_name(f"{SETTINGS_FILE.name}.corrupt.bak")
+                atomic_write_bytes(bak_path, SETTINGS_FILE.read_bytes(), mode=0o600)
+            except OSError:
+                pass
+            log_exception("storage.load_settings.settings_file", exc)
+
+    return merged
+
+
 def load_raw_settings() -> dict[str, Any]:
     """Load merged settings preserving `"auto"` values for `ui_language` and `guideline_profile`."""
     with _IO_LOCK:
-        ensure_user_dirs()
-        merged = dict(DEFAULT_SETTINGS)
-
-        cfg_json = ADDON_ROOT / "config.json"
-        if cfg_json.is_file():
-            try:
-                data = json.loads(cfg_json.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    merged.update(data)
-            except Exception as exc:
-                log_exception("storage.load_settings.config_json", exc)
-
-        am, pkg = _get_anki_addon_manager()
-        if am is not None and pkg:
-            try:
-                anki_cfg = am.getConfig(pkg)
-                if isinstance(anki_cfg, dict):
-                    merged.update(_migrate_legacy_keys(anki_cfg))
-            except Exception as exc:
-                log_exception("storage.load_settings.anki_config", exc)
-
-        if SETTINGS_FILE.is_file():
-            try:
-                uf_cfg = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-                if isinstance(uf_cfg, dict):
-                    uf_migrated = _migrate_legacy_keys(uf_cfg)
-                    raw_key = str(uf_migrated.get("gemini_api_key") or "").strip()
-                    if raw_key.startswith(_DPAPI_PREFIX):
-                        if _is_windows():
-                            try:
-                                uf_migrated["gemini_api_key"] = _dpapi_unprotect(raw_key)
-                            except Exception as exc:
-                                log_exception("storage.load_settings.dpapi_unprotect", exc)
-                                uf_migrated["gemini_api_key"] = ""
-                        else:
-                            uf_migrated["gemini_api_key"] = ""
-                    merged.update(uf_migrated)
-                else:
-                    raise ValueError(f"Expected dict in settings.json, got {type(uf_cfg).__name__}")
-            except Exception as exc:
-                try:
-                    bak_path = SETTINGS_FILE.with_name(f"{SETTINGS_FILE.name}.corrupt.bak")
-                    atomic_write_bytes(bak_path, SETTINGS_FILE.read_bytes(), mode=0o600)
-                except OSError:
-                    pass
-                log_exception("storage.load_settings.settings_file", exc)
-
+        merged = _load_merged_settings_unlocked()
         return _sanitize_settings(merged, resolve_auto=False)
+
+
+def load_settings_with_raw() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Load `(resolved_settings, raw_settings)` in a single disk pass under `_IO_LOCK`."""
+    with _IO_LOCK:
+        merged = _load_merged_settings_unlocked()
+        return (
+            _sanitize_settings(merged, resolve_auto=True),
+            _sanitize_settings(merged, resolve_auto=False),
+        )
 
 
 def load_settings() -> dict[str, Any]:
@@ -649,12 +674,17 @@ def _build_history_entry_from_snapshot(session_id: str, data: dict[str, Any], up
     }
 
 
-def _rebuild_history_from_disk() -> list[dict[str, Any]]:
-    """Recover session history from valid snapshot JSONs on disk if `session_history.json` is missing or corrupt."""
+def _rebuild_history_from_disk_checked(*, prune_orphans: bool = False) -> tuple[list[dict[str, Any]], bool]:
+    """Recover session history from valid snapshot JSONs; never overwrite/prune if any file failed with OSError."""
     recovered: list[dict[str, Any]] = []
+    had_os_error = False
     if not SESSIONS_DIR.is_dir():
-        return recovered
-    for fp in SESSIONS_DIR.glob("*.json"):
+        return recovered, False
+    try:
+        entries = list(SESSIONS_DIR.glob("*.json"))
+    except OSError:
+        return recovered, True
+    for fp in entries:
         sid = _sanitize_session_id(fp.stem)
         if not sid or sid != fp.stem:
             continue
@@ -664,13 +694,23 @@ def _rebuild_history_from_disk() -> list[dict[str, Any]]:
                 continue
             mtime = float(fp.stat().st_mtime)
             recovered.append(_build_history_entry_from_snapshot(sid, raw, updated_at=mtime))
-        except Exception:
+        except OSError:
+            had_os_error = True
+            continue
+        except (json.JSONDecodeError, ValueError, TypeError):
             continue
     recovered.sort(key=lambda e: (float(e.get("updated_at") or 0.0), float(e.get("created_at") or 0.0)), reverse=True)
     kept = recovered[:MAX_STORED_SESSIONS]
-    _write_history_index(kept)
-    _prune_session_files({str(h["session_id"]) for h in kept})
-    return kept
+    if not had_os_error:
+        _write_history_index(kept)
+        if prune_orphans:
+            _prune_session_files({str(h["session_id"]) for h in kept})
+    return kept, had_os_error
+
+
+def _rebuild_history_from_disk(*, prune_orphans: bool = False) -> list[dict[str, Any]]:
+    """Recover session history from valid snapshot JSONs on disk if `session_history.json` is missing or corrupt."""
+    return _rebuild_history_from_disk_checked(prune_orphans=prune_orphans)[0]
 
 
 def save_session_snapshot(session_id: str, data: dict[str, Any], *, write_pool: bool = True) -> None:
@@ -725,54 +765,65 @@ def load_session_snapshot(session_id: str) -> dict[str, Any] | None:
             return None
 
 
-def _load_session_history_unlocked(*, prune_orphans: bool = False) -> list[dict[str, Any]]:
+def _load_session_history_unlocked_checked(*, prune_orphans: bool = False) -> tuple[list[dict[str, Any]], bool]:
     ensure_user_dirs()
     if not HISTORY_FILE.is_file():
-        return _rebuild_history_from_disk()
+        return _rebuild_history_from_disk_checked(prune_orphans=prune_orphans)
     try:
-        raw = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        if not isinstance(raw, list):
-            return _rebuild_history_from_disk()
-        clean: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        dirty = False
-        for x in raw:
-            if not isinstance(x, dict):
-                dirty = True
-                continue
-            sid = _sanitize_session_id(str(x.get("session_id") or ""))
-            snap_file = (SESSIONS_DIR / f"{sid}.json") if sid else None
-            if not sid or sid in seen or snap_file is None:
-                dirty = True
-                continue
-            try:
-                st = snap_file.stat()
-            except FileNotFoundError:
-                dirty = True
-                continue
-            except OSError:
-                # Transient OS/antivirus lock or permission error: NEVER unlink or drop the session entry
-                st = None
-            if st is not None and st.st_size <= 0:
-                dirty = True
-                continue
-            seen.add(sid)
-            if sid != x.get("session_id"):
-                x = dict(x)
-                x["session_id"] = sid
-                dirty = True
-            clean.append(x)
-        if len(clean) > MAX_STORED_SESSIONS:
-            clean = clean[:MAX_STORED_SESSIONS]
+        raw_text = HISTORY_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _rebuild_history_from_disk_checked(prune_orphans=prune_orphans)
+    # Propagate transient OSError/PermissionError: NEVER overwrite index or prune sessions on OS/AV lock!
+    try:
+        raw = json.loads(raw_text)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return _rebuild_history_from_disk_checked(prune_orphans=prune_orphans)
+    if not isinstance(raw, list):
+        return _rebuild_history_from_disk_checked(prune_orphans=prune_orphans)
+    clean: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    dirty = False
+    had_os_error = False
+    for x in raw:
+        if not isinstance(x, dict):
             dirty = True
-        keep_ids = {str(h["session_id"]) for h in clean}
-        if dirty:
-            _write_history_index(clean)
-        if prune_orphans:
-            _prune_session_files(keep_ids)
-        return clean
-    except Exception:
-        return _rebuild_history_from_disk()
+            continue
+        sid = _sanitize_session_id(str(x.get("session_id") or ""))
+        snap_file = (SESSIONS_DIR / f"{sid}.json") if sid else None
+        if not sid or sid in seen or snap_file is None:
+            dirty = True
+            continue
+        try:
+            st = snap_file.stat()
+        except FileNotFoundError:
+            dirty = True
+            continue
+        except OSError:
+            # Transient OS/antivirus lock or permission error: NEVER unlink or drop the session entry
+            had_os_error = True
+            st = None
+        if st is not None and st.st_size <= 0:
+            dirty = True
+            continue
+        seen.add(sid)
+        if sid != x.get("session_id"):
+            x = dict(x)
+            x["session_id"] = sid
+            dirty = True
+        clean.append(x)
+    if len(clean) > MAX_STORED_SESSIONS:
+        clean = clean[:MAX_STORED_SESSIONS]
+        dirty = True
+    keep_ids = {str(h["session_id"]) for h in clean}
+    if dirty and not had_os_error:
+        _write_history_index(clean)
+    if prune_orphans and not had_os_error:
+        _prune_session_files(keep_ids)
+    return clean, had_os_error
+
+
+def _load_session_history_unlocked(*, prune_orphans: bool = False) -> list[dict[str, Any]]:
+    return _load_session_history_unlocked_checked(prune_orphans=prune_orphans)[0]
 
 
 def delete_session_snapshot(session_id: str) -> None:
@@ -785,11 +836,12 @@ def delete_session_snapshot(session_id: str) -> None:
             path = SESSIONS_DIR / f"{safe_id}{ext}"
             if path.exists():
                 path.unlink(missing_ok=True)
-        hist = _load_session_history_unlocked(prune_orphans=False)
+        hist, had_os_error = _load_session_history_unlocked_checked(prune_orphans=False)
         hist = [h for h in hist if _sanitize_session_id(str(h.get("session_id") or "")) != safe_id]
         kept = hist[:MAX_STORED_SESSIONS]
         _write_history_index(kept)
-        _prune_session_files({str(h.get("session_id") or "") for h in kept})
+        if not had_os_error:
+            _prune_session_files({str(h.get("session_id") or "") for h in kept})
 
 
 def _update_history_index(session_id: str, data: dict[str, Any]) -> None:
@@ -797,13 +849,14 @@ def _update_history_index(session_id: str, data: dict[str, Any]) -> None:
     if not safe_id:
         return
     # Do NOT prune before inserting the newly written `safe_id`, otherwise the fresh snapshot would be deleted!
-    hist = _load_session_history_unlocked(prune_orphans=False)
+    hist, had_os_error = _load_session_history_unlocked_checked(prune_orphans=False)
     entry = _build_history_entry_from_snapshot(safe_id, data, updated_at=time.time())
     hist = [h for h in hist if _sanitize_session_id(str(h.get("session_id") or "")) != safe_id]
     hist.insert(0, entry)
     kept = hist[:MAX_STORED_SESSIONS]
     _write_history_index(kept)
-    _prune_session_files({str(h.get("session_id") or "") for h in kept})
+    if not had_os_error:
+        _prune_session_files({str(h.get("session_id") or "") for h in kept})
 
 
 def _write_history_index(entries: list[dict[str, Any]]) -> None:

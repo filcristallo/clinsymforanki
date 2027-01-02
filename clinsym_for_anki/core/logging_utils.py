@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import threading
 import traceback
+from typing import Any
 
 from .http_client import redact_secrets
 
@@ -33,6 +34,18 @@ class _RedactingFormatter(logging.Formatter):
 
 class _PrivateRotatingFileHandler(RotatingFileHandler):
     """RotatingFileHandler that keeps both active and rotated log files restricted to 0600 on POSIX."""
+
+    def _open(self) -> Any:
+        if os.name == "nt":
+            return super()._open()
+        flags = os.O_CREAT | os.O_WRONLY
+        flags |= os.O_APPEND if "a" in self.mode else os.O_TRUNC
+        fd = os.open(self.baseFilename, flags, 0o600)
+        try:
+            os.chmod(self.baseFilename, 0o600)
+        except OSError:
+            pass
+        return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
 
     def _chmod_all_files(self) -> None:
         if os.name == "nt":
@@ -113,15 +126,6 @@ def _ensure_handler() -> logging.Logger:
         except Exception:
             pass
     return logger
-
-
-def get_logger(name: str = _LOGGER_NAME) -> logging.Logger:
-    """Return a configured ClinSym logger backed by the redacted rotating file handler."""
-    _ensure_handler()
-    if not name or name == _LOGGER_NAME:
-        return logging.getLogger(_LOGGER_NAME)
-    full = name if name.startswith(f"{_LOGGER_NAME}.") else f"{_LOGGER_NAME}.{name}"
-    return logging.getLogger(full)
 
 
 def log_exception(context: str, exc: BaseException, *, secrets: tuple[str, ...] = ()) -> None:

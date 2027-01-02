@@ -25,6 +25,7 @@ from aqt.qt import (  # type: ignore
 from aqt.utils import askUser, showWarning, tooltip  # type: ignore
 
 from ..core.i18n import is_singular, localize_difficulty, normalize_lang, tr
+from ..core.logging_utils import log_exception
 from ..core.session_manager import QBankSession
 from ..core.storage import MAX_STORED_SESSIONS, delete_session_snapshot, load_session_history, load_settings
 from . import SERVICES
@@ -42,6 +43,7 @@ from .theme import (
     normalize_ui_scale,
     qt_text,
     set_expanding_label,
+    update_list_row_size_hints,
 )
 
 
@@ -159,27 +161,7 @@ class HistoryDialog(QDialog):
         self._reload()
 
     def _update_row_size_hints(self) -> None:
-        dlg_lay = self.layout() if hasattr(self, "layout") else None
-        if dlg_lay is not None:
-            dlg_lay.activate()
-        vp = self.list_w.viewport() if hasattr(self.list_w, "viewport") else self.list_w
-        vp_w = vp.width() if hasattr(vp, "width") else 0
-        target_w = max(320, vp_w - 8) if vp_w > 120 else 440
-        min_floor = max(int(round(72 * self._sf)), self._ctrl_h + int(round(34 * self._sf)))
-        changed = False
-        for i in range(self.list_w.count()):
-            item = self.list_w.item(i)
-            if item is None:
-                continue
-            row_w = self.list_w.itemWidget(item)
-            if row_w is None:
-                continue
-            new_sz = QSize(0, compute_list_row_height(row_w, target_w, min_floor))
-            if item.sizeHint() != new_sz:
-                item.setSizeHint(new_sz)
-                changed = True
-        if changed and hasattr(self.list_w, "doItemsLayout"):
-            self.list_w.doItemsLayout()
+        update_list_row_size_hints(self, self.list_w, self._sf, self._ctrl_h)
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
@@ -191,7 +173,23 @@ class HistoryDialog(QDialog):
 
     def _reload(self) -> None:
         self.list_w.clear()
-        entries = load_session_history()
+        try:
+            entries = load_session_history()
+        except OSError as exc:
+            log_exception("history_dialog._reload", exc)
+            showWarning(
+                tr(
+                    self.lang,
+                    it="Impossibile leggere lo storico delle sessioni (file temporaneamente bloccato).",
+                    en="Unable to read session history (file may be temporarily locked).",
+                    es="No se pudo leer el historial de sesiones (archivo bloqueado temporalmente).",
+                    fr="Impossible de lire l'historique des sessions (fichier temporairement verrouillé).",
+                    de="Sitzungsverlauf konnte nicht gelesen werden (Datei vorübergehend gesperrt).",
+                ),
+                title="ClinSym",
+                parent=self,
+            )
+            entries = []
 
         tot_ans = 0
         tot_corr = 0
@@ -375,7 +373,23 @@ class HistoryDialog(QDialog):
                 open_win.close()
             except Exception:
                 pass
-        delete_session_snapshot(session_id)
+        try:
+            delete_session_snapshot(session_id)
+        except OSError as exc:
+            log_exception("history_dialog._delete_session", exc)
+            showWarning(
+                tr(
+                    self.lang,
+                    it="Impossibile eliminare la sessione (file temporaneamente bloccato).",
+                    en="Unable to delete this session (file may be temporarily locked).",
+                    es="No se pudo eliminar la sesión (archivo bloqueado temporalmente).",
+                    fr="Impossible de supprimer cette session (fichier temporairement verrouillé).",
+                    de="Diese Sitzung konnte nicht gelöscht werden (Datei vorübergehend gesperrt).",
+                ),
+                title="ClinSym",
+                parent=self,
+            )
+            return
         self._reload()
         tooltip(
             tr(self.lang, it="Sessione eliminata.", en="Session deleted.", es="Sesión eliminada.", fr="Session supprimée.", de="Sitzung gelöscht."),

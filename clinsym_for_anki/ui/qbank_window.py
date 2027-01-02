@@ -14,20 +14,16 @@ from __future__ import annotations
 
 import base64
 import copy
-import ipaddress
-import re
-import socket
-import threading
 from typing import Any
-from urllib.parse import urlparse
 
 from aqt import dialogs, mw  # type: ignore
-from aqt.qt import QMainWindow, QThread, QTimer, QVBoxLayout, QWidget, Qt, pyqtSignal  # type: ignore
+from aqt.qt import QMainWindow, QTimer, QVBoxLayout, QWidget, Qt, pyqtSignal  # type: ignore
 from aqt.utils import openLink, showInfo, showWarning  # type: ignore
 from aqt.webview import AnkiWebView  # type: ignore
 
 from ..core.card_extractor import ExtractedCard
 from ..core.exam_reports import normalize_exam_reports
+from ..core.http_client import is_safe_external_url as _is_safe_external_url
 from ..core.i18n import (
     SUPPORTED_LANGUAGES,
     get_qbank_ui_strings,
@@ -51,7 +47,7 @@ from ..core.ssm_generator import (
     answer_ssm_tutor_chat_with_sources,
     generate_ssm_question_from_cards,
 )
-from ..core.storage import load_raw_settings, load_settings, update_settings
+from ..core.storage import load_raw_settings, load_settings, load_settings_with_raw, update_settings
 from ..core.visuals import (
     compute_stability_label,
     get_report_ega_plotted_keys,
@@ -67,6 +63,7 @@ from .qbank_template import (
     encode_safe_js_json,
 )
 from .theme import clamp_dialog_to_screen, is_dark_mode, load_clinsym_icon, normalize_ui_scale
+from .workers import CancellableLLMWorker
 
 
 def _svg_to_data_uri(svg_markup: str) -> str:
@@ -117,66 +114,7 @@ def _format_previous_stems(slots: list[Any], exclude_idx: int) -> list[str]:
     return stems
 
 
-_SAFE_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
-_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-
-
-def _is_safe_external_url(url: str) -> bool:
-    raw = str(url or "").strip()
-    if not raw or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw):
-        return False
-    try:
-        parsed = urlparse(raw)
-        if parsed.scheme.lower() != "https":
-            return False
-        if parsed.username is not None or parsed.password is not None:
-            return False
-        port = parsed.port  # Validates port range (raises ValueError on invalid/out-of-range port)
-        if port not in (None, 443):
-            return False
-        host = (parsed.hostname or "").lower().rstrip(".")
-        if (
-            not host
-            or "\\" in host
-            or host in ("localhost", "localhost.localdomain")
-            or host.endswith((".local", ".internal", ".localhost", ".localdomain"))
-        ):
-            return False
-        try:
-            ip = ipaddress.ip_address(host)
-            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-                ip = ip.ipv4_mapped
-            return bool(
-                ip.is_global
-                and not ip.is_private
-                and not ip.is_loopback
-                and not ip.is_link_local
-                and not ip.is_multicast
-                and not ip.is_reserved
-                and not ip.is_unspecified
-            )
-        except ValueError:
-            pass
-        # Reject decimal, hex, octal, or shorthand IPv4 literals (e.g., 2130706433, 0x7f000001, 127.1)
-        try:
-            socket.inet_aton(host)
-            return False
-        except OSError:
-            pass
-        # Require a multi-label public-style hostname with valid RFC 1123 LDH labels and valid TLD
-        if len(host) > 253 or "." not in host:
-            return False
-        labels = host.split(".")
-        if not all(_DNS_LABEL_RE.fullmatch(lbl) for lbl in labels):
-            return False
-        if not _SAFE_TLD_RE.fullmatch(labels[-1]):
-            return False
-        return True
-    except Exception:
-        return False
-
-
-class _SingleQuestionWorker(QThread):
+class _SingleQuestionWorker(CancellableLLMWorker):
     """Generates a single clinical question on demand in a background thread."""
 
     slot_status = pyqtSignal(int, int, str)
@@ -203,34 +141,6 @@ class _SingleQuestionWorker(QThread):
         self.settings = dict(settings)
         self.rag_engine = rag_engine
         self.media_provider = media_provider
-        self._stop_event = threading.Event()
-        self._llm_lock = threading.Lock()
-        self._llm: LLMClient | None = None
-
-    def _attach_llm(self, llm: LLMClient) -> bool:
-        with self._llm_lock:
-            if self._stop_event.is_set():
-                close_now = True
-            else:
-                self._llm = llm
-                close_now = False
-        if close_now:
-            try:
-                llm.close()
-            except Exception:
-                pass
-            return False
-        return True
-
-    def request_stop(self) -> None:
-        self._stop_event.set()
-        with self._llm_lock:
-            llm_ref = self._llm
-        if llm_ref is not None:
-            try:
-                llm_ref.close()
-            except Exception:
-                pass
 
     def _emit_status(self, msg: str) -> None:
         if not self._stop_event.is_set():
@@ -364,41 +274,13 @@ class _SingleQuestionWorker(QThread):
                 pass
 
 
-class _AIProbeWorker(QThread):
+class _AIProbeWorker(CancellableLLMWorker):
     probed = pyqtSignal(int, dict)
 
     def __init__(self, req_id: int, settings: dict[str, Any]) -> None:
         super().__init__()
         self.req_id = int(req_id)
         self.settings = dict(settings)
-        self._stop_event = threading.Event()
-        self._llm_lock = threading.Lock()
-        self._llm: LLMClient | None = None
-
-    def _attach_llm(self, llm: LLMClient) -> bool:
-        with self._llm_lock:
-            if self._stop_event.is_set():
-                close_now = True
-            else:
-                self._llm = llm
-                close_now = False
-        if close_now:
-            try:
-                llm.close()
-            except Exception:
-                pass
-            return False
-        return True
-
-    def request_stop(self) -> None:
-        self._stop_event.set()
-        with self._llm_lock:
-            llm_ref = self._llm
-        if llm_ref is not None:
-            try:
-                llm_ref.close()
-            except Exception:
-                pass
 
     def run(self) -> None:
         if self._stop_event.is_set():
@@ -441,7 +323,7 @@ class _AIProbeWorker(QThread):
                     pass
 
 
-class _TutorChatWorker(QThread):
+class _TutorChatWorker(CancellableLLMWorker):
     # (req_id, str slot_key, user_msg, answer_txt, verified_urls) — NEVER pass 64-bit `id(obj)` through 32-bit `int` pyqtSignal!
     reply_ready = pyqtSignal(int, str, str, str, object)
 
@@ -465,35 +347,7 @@ class _TutorChatWorker(QThread):
         self.user_message = user_message
         self.settings = dict(settings)
         self.quiz_params = dict(quiz_params)
-        self._stop_event = threading.Event()
-        self._llm_lock = threading.Lock()
-        self._llm: LLMClient | None = None
         self.emitted = False
-
-    def _attach_llm(self, llm: LLMClient) -> bool:
-        with self._llm_lock:
-            if self._stop_event.is_set():
-                close_now = True
-            else:
-                self._llm = llm
-                close_now = False
-        if close_now:
-            try:
-                llm.close()
-            except Exception:
-                pass
-            return False
-        return True
-
-    def request_stop(self) -> None:
-        self._stop_event.set()
-        with self._llm_lock:
-            llm_ref = self._llm
-        if llm_ref is not None:
-            try:
-                llm_ref.close()
-            except Exception:
-                pass
 
     def run(self) -> None:
         if self._stop_event.is_set():
@@ -1062,11 +916,12 @@ class ClinSymQBankWindow(QMainWindow):
             self._safe_save_session()
             self._push_state_to_web()
 
-    def _settings_for_ai_worker(self) -> dict[str, Any]:
+    def _settings_for_ai_worker(self, raw_settings: dict[str, Any] | None = None) -> dict[str, Any]:
         """Return settings copy preserving `"auto"` guideline_profile so each question resolves from its own language."""
         out = dict(self.settings)
         try:
-            raw_gl = str(load_raw_settings().get("guideline_profile") or "").strip()
+            raw_src = raw_settings if isinstance(raw_settings, dict) else load_raw_settings()
+            raw_gl = str(raw_src.get("guideline_profile") or "").strip()
             if not raw_gl or raw_gl == "auto":
                 out["guideline_profile"] = "auto"
         except Exception:
@@ -1082,7 +937,7 @@ class ClinSymQBankWindow(QMainWindow):
                 self._gen_active = False
             return
 
-        self.settings = load_settings()
+        self.settings, raw_cfg = load_settings_with_raw()
         svc = get_services(self.settings)
         ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
 
@@ -1113,7 +968,7 @@ class ClinSymQBankWindow(QMainWindow):
                 seed_cards=slot.seed_cards,
                 quiz_params=slot.used_params or self.session.quiz_params,
                 previous_stems=prev_stems,
-                settings=self._settings_for_ai_worker(),
+                settings=self._settings_for_ai_worker(raw_cfg),
                 rag_engine=svc.rag,
                 media_provider=svc.media,
             )
@@ -1247,7 +1102,7 @@ class ClinSymQBankWindow(QMainWindow):
             if isinstance(verified_urls, list):
                 for raw_u in verified_urls:
                     u_str = str(raw_u or "").strip()
-                    if u_str.startswith("https://") and not any(ch in u_str for ch in (" ", "\t", "\r", "\n")):
+                    if _is_safe_external_url(u_str):
                         if u_str not in clean_urls:
                             clean_urls.append(u_str)
             turn_entry: dict[str, Any] = {"q": question_txt, "a": answer_txt}
@@ -1388,241 +1243,266 @@ class ClinSymQBankWindow(QMainWindow):
                 data = {}
 
         self._web_ready = True
+        handler = getattr(self, "_bridge_dispatch_map", None)
+        if handler is None:
+            handler = {
+                "web_ready": lambda _d: self._push_state_to_web(),
+                "reprobe_ai": self._bridge_reprobe_ai,
+                "update_params": self._bridge_update_params,
+                "generate_next": lambda _d: self._generate_next_question(),
+                "goto": self._bridge_goto,
+                "select_option": self._bridge_select_option,
+                "toggle_strike": self._bridge_toggle_strike,
+                "cancel_generation": self._bridge_cancel_generation,
+                "submit_answer": self._bridge_submit_answer,
+                "reveal_solution": self._bridge_reveal_solution,
+                "toggle_key_clues": self._bridge_toggle_key_clues,
+                "reveal_tip": self._bridge_reveal_tip,
+                "add_highlight": self._bridge_add_highlight,
+                "clear_highlights": self._bridge_clear_highlights,
+                "discard_error_slot": self._bridge_discard_error_slot,
+                "finish_session": self._bridge_finish_session,
+                "retry_question": self._bridge_retry_question,
+                "open_settings": self._bridge_open_settings,
+                "open_sources": self._bridge_open_sources,
+                "open_url": self._bridge_open_url,
+                "open_card_browser": self._bridge_open_card_browser,
+                "open_missed_browser": self._bridge_open_missed_browser,
+                "tutor_chat": self._bridge_tutor_chat,
+            }
+            self._bridge_dispatch_map = handler
 
-        if action == "web_ready":
+        fn = handler.get(action)
+        if fn is not None:
+            fn(data)
+        return None
+
+    def _bridge_reprobe_ai(self, _data: dict[str, Any]) -> None:
+        self.settings = load_settings()
+        self._probe_ai_status()
+        self._push_state_to_web()
+
+    def _bridge_update_params(self, data: dict[str, Any]) -> None:
+        self.session.update_quiz_params(data)
+        self._persist_param_defaults(data)
+        self._push_state_to_web()
+
+    def _bridge_goto(self, data: dict[str, Any]) -> None:
+        idx = _safe_int(data.get("index"), 0)
+        if 0 <= idx < len(self.session.slots):
+            self.session.current_index = idx
+            self._safe_save_session()
             self._push_state_to_web()
 
-        elif action == "reprobe_ai":
-            self.settings = load_settings()
-            self._probe_ai_status()
+    def _bridge_select_option(self, data: dict[str, Any]) -> None:
+        idx = _safe_int(data.get("index"), 0)
+        self.session.select_option(idx, str(data.get("letter") or ""))
+        slot = self.session.get_slot(idx)
+        if slot is not None:
+            self._eval_web_patch(
+                f"if (window.ClinSymApp) window.ClinSymApp.patchOptionState({idx}, "
+                f"{encode_safe_js_json(slot.selected_letter)}, {encode_safe_js_json(slot.strikethrough)});"
+            )
+
+    def _bridge_toggle_strike(self, data: dict[str, Any]) -> None:
+        idx = _safe_int(data.get("index"), 0)
+        slot = self.session.get_slot(idx)
+        if slot and slot.status == "ready" and not slot.submitted:
+            self.session.toggle_strikethrough(idx, str(data.get("letter") or ""))
+            self._eval_web_patch(
+                f"if (window.ClinSymApp) window.ClinSymApp.patchOptionState({idx}, "
+                f"{encode_safe_js_json(slot.selected_letter)}, {encode_safe_js_json(slot.strikethrough)});"
+            )
+
+    def _bridge_cancel_generation(self, _data: dict[str, Any]) -> None:
+        cur_gen_idx = self._gen_slot_index
+        self._stop_active_gen_worker()
+        target_idx = cur_gen_idx if cur_gen_idx is not None else self.session.current_index
+        slot = self.session.get_slot(target_idx)
+        if slot and slot.status in ("generating", "pending"):
+            slot.status = "error"
+            self.session.discard_error_slot(target_idx)
+        self._push_state_to_web()
+
+    def _bridge_submit_answer(self, data: dict[str, Any]) -> None:
+        self.session.submit_answer(_safe_int(data.get("index"), 0))
+        self._push_state_to_web()
+
+    def _bridge_reveal_solution(self, data: dict[str, Any]) -> None:
+        self.session.reveal_solution(_safe_int(data.get("index"), 0))
+        self._push_state_to_web()
+
+    def _bridge_toggle_key_clues(self, data: dict[str, Any]) -> None:
+        idx = _safe_int(data.get("index"), 0)
+        self.session.toggle_key_clues(idx)
+        slot = self.session.get_slot(idx)
+        if slot is not None:
+            self._eval_web_patch(
+                f"if (window.ClinSymApp) window.ClinSymApp.patchKeyClues({idx}, "
+                f"{encode_safe_js_json(bool(slot.show_key_clues))});"
+            )
+        else:
             self._push_state_to_web()
 
-        elif action == "update_params":
-            self.session.update_quiz_params(data)
-            self._persist_param_defaults(data)
-            self._push_state_to_web()
+    def _bridge_reveal_tip(self, data: dict[str, Any]) -> None:
+        self.session.reveal_attending_tip(_safe_int(data.get("index"), 0))
+        self._push_state_to_web()
 
-        elif action == "generate_next":
-            self._generate_next_question()
-
-        elif action == "goto":
-            idx = _safe_int(data.get("index"), 0)
-            if 0 <= idx < len(self.session.slots):
-                self.session.current_index = idx
-                self._safe_save_session()
-                self._push_state_to_web()
-
-        elif action == "select_option":
-            idx = _safe_int(data.get("index"), 0)
-            self.session.select_option(idx, str(data.get("letter") or ""))
-            slot = self.session.get_slot(idx)
-            if slot is not None:
-                self._eval_web_patch(
-                    f"if (window.ClinSymApp) window.ClinSymApp.patchOptionState({idx}, "
-                    f"{encode_safe_js_json(slot.selected_letter)}, {encode_safe_js_json(slot.strikethrough)});"
+    def _bridge_add_highlight(self, data: dict[str, Any]) -> None:
+        idx = _safe_int(data.get("index"), 0)
+        fld = str(data.get("field") or "").strip()
+        st_i = _safe_int(data.get("start"), -1)
+        en_i = _safe_int(data.get("end"), -1)
+        hl_txt = str(data.get("text") or "").strip()[:160]
+        slot = self.session.get_slot(idx)
+        if slot and len(slot.user_highlights) < 40:
+            if fld in ("pres", "eo") and 0 <= st_i < en_i <= 30000 and (en_i - st_i) >= 3:
+                entry = {"field": fld, "start": st_i, "end": en_i, "text": hl_txt}
+                dup = any(
+                    isinstance(h, dict) and h.get("field") == fld and h.get("start") == st_i and h.get("end") == en_i
+                    for h in slot.user_highlights
                 )
-
-        elif action == "toggle_strike":
-            idx = _safe_int(data.get("index"), 0)
-            slot = self.session.get_slot(idx)
-            if slot and slot.status == "ready" and not slot.submitted:
-                self.session.toggle_strikethrough(idx, str(data.get("letter") or ""))
-                self._eval_web_patch(
-                    f"if (window.ClinSymApp) window.ClinSymApp.patchOptionState({idx}, "
-                    f"{encode_safe_js_json(slot.selected_letter)}, {encode_safe_js_json(slot.strikethrough)});"
-                )
-
-        elif action == "cancel_generation":
-            cur_gen_idx = self._gen_slot_index
-            self._stop_active_gen_worker()
-            target_idx = cur_gen_idx if cur_gen_idx is not None else self.session.current_index
-            slot = self.session.get_slot(target_idx)
-            if slot and slot.status in ("generating", "pending"):
-                slot.status = "error"
-                self.session.discard_error_slot(target_idx)
-            self._push_state_to_web()
-
-        elif action == "submit_answer":
-            self.session.submit_answer(_safe_int(data.get("index"), 0))
-            self._push_state_to_web()
-
-        elif action == "reveal_solution":
-            self.session.reveal_solution(_safe_int(data.get("index"), 0))
-            self._push_state_to_web()
-
-        elif action == "toggle_key_clues":
-            idx = _safe_int(data.get("index"), 0)
-            self.session.toggle_key_clues(idx)
-            slot = self.session.get_slot(idx)
-            if slot is not None:
-                self._eval_web_patch(
-                    f"if (window.ClinSymApp) window.ClinSymApp.patchKeyClues({idx}, "
-                    f"{encode_safe_js_json(bool(slot.show_key_clues))});"
-                )
-            else:
-                self._push_state_to_web()
-
-        elif action == "reveal_tip":
-            self.session.reveal_attending_tip(_safe_int(data.get("index"), 0))
-            self._push_state_to_web()
-
-        elif action == "add_highlight":
-            idx = _safe_int(data.get("index"), 0)
-            fld = str(data.get("field") or "").strip()
-            st_i = _safe_int(data.get("start"), -1)
-            en_i = _safe_int(data.get("end"), -1)
-            hl_txt = str(data.get("text") or "").strip()[:160]
-            slot = self.session.get_slot(idx)
-            if slot and len(slot.user_highlights) < 40:
-                if fld in ("pres", "eo") and 0 <= st_i < en_i <= 30000 and (en_i - st_i) >= 3:
-                    entry = {"field": fld, "start": st_i, "end": en_i, "text": hl_txt}
-                    dup = any(
-                        isinstance(h, dict) and h.get("field") == fld and h.get("start") == st_i and h.get("end") == en_i
-                        for h in slot.user_highlights
-                    )
-                    if not dup:
-                        slot.user_highlights.append(entry)
-                        self._safe_save_session()
-                        self._push_state_to_web()
-                elif len(hl_txt) >= 3 and hl_txt not in slot.user_highlights:
-                    slot.user_highlights.append(hl_txt)
+                if not dup:
+                    slot.user_highlights.append(entry)
                     self._safe_save_session()
                     self._push_state_to_web()
-
-        elif action == "clear_highlights":
-            idx = _safe_int(data.get("index"), 0)
-            slot = self.session.get_slot(idx)
-            if slot and slot.user_highlights:
-                slot.user_highlights.clear()
+            elif len(hl_txt) >= 3 and hl_txt not in slot.user_highlights:
+                slot.user_highlights.append(hl_txt)
                 self._safe_save_session()
                 self._push_state_to_web()
 
-        elif action == "discard_error_slot":
-            idx = _safe_int(data.get("index"), 0)
-            if not self._is_generating() and self.session.discard_error_slot(idx):
-                self._push_state_to_web()
-
-        elif action == "finish_session":
-            if self._is_generating():
-                self._stop_active_gen_worker()
-            ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
-            for s in self.session.slots:
-                if s.status in ("generating", "pending"):
-                    s.status = "error"
-                    s.error_message = tr(
-                        ui_lang,
-                        it="Generazione interrotta.",
-                        en="Generation cancelled.",
-                        es="Generación interrumpida.",
-                        fr="Génération interrompue.",
-                        de="Erstellung abgebrochen.",
-                    )
-            self.session.finish_session()
-            self._force_summary = True
+    def _bridge_clear_highlights(self, data: dict[str, Any]) -> None:
+        idx = _safe_int(data.get("index"), 0)
+        slot = self.session.get_slot(idx)
+        if slot and slot.user_highlights:
+            slot.user_highlights.clear()
+            self._safe_save_session()
             self._push_state_to_web()
 
-        elif action == "retry_question":
-            if self._is_generating():
-                return None
-            idx = _safe_int(data.get("index"), 0)
-            slot = self.session.get_slot(idx)
-            if slot and slot.status in ("error", "pending"):
-                if not slot.seed_cards and self.session.pool_cards:
-                    slot.seed_cards = [dict(self.session.pool_cards[0])]
-                slot.used_params = dict(self.session.quiz_params)
-                if not self._ai_status.get("online") and not self._ai_status.get("checking"):
-                    self._probe_ai_status()
-                self._start_worker_for_slot(idx)
-
-        elif action == "open_settings":
-            from .settings_dialog import open_settings_dialog
-
-            open_settings_dialog(parent=self)
-
-        elif action == "open_sources":
-            from .sources_dialog import open_sources_dialog
-
-            open_sources_dialog(parent=self)
-            self.settings = load_settings()
+    def _bridge_discard_error_slot(self, data: dict[str, Any]) -> None:
+        idx = _safe_int(data.get("index"), 0)
+        if not self._is_generating() and self.session.discard_error_slot(idx):
             self._push_state_to_web()
 
-        elif action == "open_url":
-            url = str(data.get("url") or "").strip()
-            if _is_safe_external_url(url):
-                openLink(url)
-
-        elif action == "open_card_browser":
-            nid = _safe_int(data.get("nid"), 0)
-            if nid > 0:
-                self._open_notes_in_anki_browser([nid])
-
-        elif action == "open_missed_browser":
-            summ = self.session.compute_summary()
-            self._open_notes_in_anki_browser(list(summ.get("missed_nids") or []))
-
-        elif action == "tutor_chat":
-            idx = _safe_int(data.get("index"), 0)
-            msg = str(data.get("message") or "").strip()[:1200]
-            slot = self.session.get_slot(idx)
-            slot_key = self._slot_key(slot) if slot is not None else ""
-            if slot and isinstance(slot.question, dict) and msg and slot_key not in self._chat_pending_keys:
-                self.settings = load_settings()
-                self._chat_req_id += 1
-                chat_req_id = self._chat_req_id
-                self._chat_active_req_ids[slot_key] = chat_req_id
-                self._chat_pending_keys.add(slot_key)
-                self._eval_web_patch(
-                    f"if (window.ClinSymApp) window.ClinSymApp.patchTutorChat({idx}, "
-                    f"{encode_safe_js_json(slot.tutor_chat)}, {encode_safe_js_json(self._pending_chat_indices())});"
+    def _bridge_finish_session(self, _data: dict[str, Any]) -> None:
+        if self._is_generating():
+            self._stop_active_gen_worker()
+        ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
+        for s in self.session.slots:
+            if s.status in ("generating", "pending"):
+                s.status = "error"
+                s.error_message = tr(
+                    ui_lang,
+                    it="Generazione interrotta.",
+                    en="Generation cancelled.",
+                    es="Generación interrumpida.",
+                    fr="Génération interrompue.",
+                    de="Erstellung abgebrochen.",
                 )
-                worker: _TutorChatWorker | None = None
-                try:
-                    worker = _TutorChatWorker(
-                        req_id=chat_req_id,
-                        slot_key=slot_key,
-                        question=slot.question,
-                        selected_letter=slot.selected_letter,
-                        history=slot.tutor_chat,
-                        user_message=msg,
-                        settings=self._settings_for_ai_worker(),
-                        quiz_params=self.session.quiz_params,
-                    )
-                    worker.reply_ready.connect(self._on_tutor_reply)
-                    try:
-                        worker.finished.connect(self._on_tutor_finished_safety)
-                    except Exception:
-                        pass
-                    SERVICES.track_background_thread(worker)
-                    self._chat_workers[slot_key] = worker
-                    self._stop_chat_watchdog(slot_key)
-                    try:
-                        wd = QTimer(self)
-                        wd.setSingleShot(True)
-                        wd.timeout.connect(lambda rid=chat_req_id, k=slot_key, m=msg: self._on_tutor_timeout(rid, k, m))
-                        wd.start(60_000)
-                        self._chat_watchdogs[slot_key] = wd
-                    except Exception:
-                        pass
-                    worker.start()
-                except Exception as exc:
-                    if worker is not None:
-                        SERVICES.untrack_background_thread(worker)
-                    ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
-                    self._on_tutor_reply(
-                        chat_req_id,
-                        slot_key,
-                        msg,
-                        tr(
-                            ui_lang,
-                            it=f"Impossibile avviare la richiesta al Tutor: {exc}",
-                            en=f"Unable to start Tutor request: {exc}",
-                            es=f"No se pudo iniciar la solicitud al Tutor: {exc}",
-                            fr=f"Impossible de démarrer la demande au Tuteur : {exc}",
-                            de=f"Anfrage an den Tutor konnte nicht gestartet werden: {exc}",
-                        ),
-                    )
+        self.session.finish_session()
+        self._force_summary = True
+        self._push_state_to_web()
 
-        return None
+    def _bridge_retry_question(self, data: dict[str, Any]) -> None:
+        if self._is_generating():
+            return
+        idx = _safe_int(data.get("index"), 0)
+        slot = self.session.get_slot(idx)
+        if slot and slot.status in ("error", "pending"):
+            if not slot.seed_cards and self.session.pool_cards:
+                slot.seed_cards = [dict(self.session.pool_cards[0])]
+            slot.used_params = dict(self.session.quiz_params)
+            if not self._ai_status.get("online") and not self._ai_status.get("checking"):
+                self._probe_ai_status()
+            self._start_worker_for_slot(idx)
+
+    def _bridge_open_settings(self, _data: dict[str, Any]) -> None:
+        from .settings_dialog import open_settings_dialog
+
+        open_settings_dialog(parent=self)
+
+    def _bridge_open_sources(self, _data: dict[str, Any]) -> None:
+        from .sources_dialog import open_sources_dialog
+
+        open_sources_dialog(parent=self)
+        self.settings = load_settings()
+        self._push_state_to_web()
+
+    def _bridge_open_url(self, data: dict[str, Any]) -> None:
+        url = str(data.get("url") or "").strip()
+        if _is_safe_external_url(url):
+            openLink(url)
+
+    def _bridge_open_card_browser(self, data: dict[str, Any]) -> None:
+        nid = _safe_int(data.get("nid"), 0)
+        if nid > 0:
+            self._open_notes_in_anki_browser([nid])
+
+    def _bridge_open_missed_browser(self, _data: dict[str, Any]) -> None:
+        summ = self.session.compute_summary()
+        self._open_notes_in_anki_browser(list(summ.get("missed_nids") or []))
+
+    def _bridge_tutor_chat(self, data: dict[str, Any]) -> None:
+        idx = _safe_int(data.get("index"), 0)
+        msg = str(data.get("message") or "").strip()[:1200]
+        slot = self.session.get_slot(idx)
+        slot_key = self._slot_key(slot) if slot is not None else ""
+        if slot and isinstance(slot.question, dict) and msg and slot_key not in self._chat_pending_keys:
+            self.settings, raw_cfg = load_settings_with_raw()
+            self._chat_req_id += 1
+            chat_req_id = self._chat_req_id
+            self._chat_active_req_ids[slot_key] = chat_req_id
+            self._chat_pending_keys.add(slot_key)
+            self._eval_web_patch(
+                f"if (window.ClinSymApp) window.ClinSymApp.patchTutorChat({idx}, "
+                f"{encode_safe_js_json(slot.tutor_chat)}, {encode_safe_js_json(self._pending_chat_indices())});"
+            )
+            worker: _TutorChatWorker | None = None
+            try:
+                worker = _TutorChatWorker(
+                    req_id=chat_req_id,
+                    slot_key=slot_key,
+                    question=slot.question,
+                    selected_letter=slot.selected_letter,
+                    history=slot.tutor_chat,
+                    user_message=msg,
+                    settings=self._settings_for_ai_worker(raw_cfg),
+                    quiz_params=self.session.quiz_params,
+                )
+                worker.reply_ready.connect(self._on_tutor_reply)
+                try:
+                    worker.finished.connect(self._on_tutor_finished_safety)
+                except Exception:
+                    pass
+                SERVICES.track_background_thread(worker)
+                self._chat_workers[slot_key] = worker
+                self._stop_chat_watchdog(slot_key)
+                try:
+                    wd = QTimer(self)
+                    wd.setSingleShot(True)
+                    wd.timeout.connect(lambda rid=chat_req_id, k=slot_key, m=msg: self._on_tutor_timeout(rid, k, m))
+                    wd.start(60_000)
+                    self._chat_watchdogs[slot_key] = wd
+                except Exception:
+                    pass
+                worker.start()
+            except Exception as exc:
+                if worker is not None:
+                    SERVICES.untrack_background_thread(worker)
+                ui_lang = normalize_lang(self.settings.get("ui_language", "en"))
+                self._on_tutor_reply(
+                    chat_req_id,
+                    slot_key,
+                    msg,
+                    tr(
+                        ui_lang,
+                        it=f"Impossibile avviare la richiesta al Tutor: {exc}",
+                        en=f"Unable to start Tutor request: {exc}",
+                        es=f"No se pudo iniciar la solicitud al Tutor: {exc}",
+                        fr=f"Impossible de démarrer la demande au Tuteur : {exc}",
+                        de=f"Anfrage an den Tutor konnte nicht gestartet werden: {exc}",
+                    ),
+                )
 
     def closeEvent(self, event: Any) -> None:
         self._closing = True

@@ -247,6 +247,33 @@ def compute_list_row_height(row_w: Any, target_w: int, min_floor: int) -> int:
     return max(hint_h + 8, int(min_floor))
 
 
+def update_list_row_size_hints(dialog: Any, list_widget: Any, scale_factor: float, ctrl_h: int) -> None:
+    """Recompute wrapped custom row heights inside a QListWidget after show/resize."""
+    from aqt.qt import QSize  # type: ignore
+
+    dlg_lay = dialog.layout() if hasattr(dialog, "layout") else None
+    if dlg_lay is not None:
+        dlg_lay.activate()
+    vp = list_widget.viewport() if hasattr(list_widget, "viewport") else list_widget
+    vp_w = vp.width() if hasattr(vp, "width") else 0
+    target_w = max(320, vp_w - 8) if vp_w > 120 else 440
+    min_floor = max(int(round(72 * scale_factor)), ctrl_h + int(round(34 * scale_factor)))
+    changed = False
+    for i in range(list_widget.count()):
+        item = list_widget.item(i)
+        if item is None:
+            continue
+        row_w = list_widget.itemWidget(item)
+        if row_w is None:
+            continue
+        new_sz = QSize(0, compute_list_row_height(row_w, target_w, min_floor))
+        if item.sizeHint() != new_sz:
+            item.setSizeHint(new_sz)
+            changed = True
+    if changed and hasattr(list_widget, "doItemsLayout"):
+        list_widget.doItemsLayout()
+
+
 def clamp_dialog_to_screen(dialog: Any, target_w: int, target_h: int) -> None:
     """Resize dialog cleanly while clamping height/width to available screen geometry (e.g. 13\"/14\" MacBooks)."""
     w, h = int(target_w), int(target_h)

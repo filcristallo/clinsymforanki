@@ -10,7 +10,7 @@ from typing import Any
 from .i18n import normalize_lang, tr
 
 
-def resolve_guideline_profile(profile_key: str, lang: str = "it") -> str:
+def resolve_guideline_profile(profile_key: str, lang: str = "en") -> str:
     """Resolve `guideline_profile` (mapping `"auto"` or unknown values from the active question language)."""
     key = str(profile_key or "").strip()
     if key in GUIDELINE_PROFILES:

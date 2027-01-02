@@ -10,7 +10,6 @@ Reorganized Native Qt Settings Dialog for ClinSym for Anki (3 clean tabs, QScrol
 
 from __future__ import annotations
 
-import threading
 from typing import Any
 
 from aqt.qt import (  # type: ignore
@@ -24,7 +23,6 @@ from aqt.qt import (  # type: ignore
     QLineEdit,
     QPushButton,
     QTabWidget,
-    QThread,
     QVBoxLayout,
     QWidget,
     pyqtSignal,
@@ -70,6 +68,7 @@ from .theme import (
     set_plain_text_format,
     wrap_in_scroll_area,
 )
+from .workers import CancellableLLMWorker
 
 
 def _thinking_level_label(lv: str, lang: str) -> str:
@@ -80,7 +79,7 @@ def _thinking_level_label(lv: str, lang: str) -> str:
     return tr(lang, it="Medio", en="Medium", es="Medio", fr="Moyen", de="Mittel")
 
 
-class _VerifyWorker(QThread):
+class _VerifyWorker(CancellableLLMWorker):
     """Isolated background Google Gemini API verifier (never mutates global SERVICES.llm)."""
 
     done = pyqtSignal(int, dict)
@@ -89,34 +88,6 @@ class _VerifyWorker(QThread):
         super().__init__()
         self.req_id = int(req_id)
         self.draft_settings = dict(draft_settings)
-        self._stop_event = threading.Event()
-        self._llm_lock = threading.Lock()
-        self._llm: LLMClient | None = None
-
-    def _attach_llm(self, probe: LLMClient) -> bool:
-        with self._llm_lock:
-            if self._stop_event.is_set():
-                close_now = True
-            else:
-                self._llm = probe
-                close_now = False
-        if close_now:
-            try:
-                probe.close()
-            except Exception:
-                pass
-            return False
-        return True
-
-    def request_stop(self) -> None:
-        self._stop_event.set()
-        with self._llm_lock:
-            llm_ref = self._llm
-        if llm_ref is not None:
-            try:
-                llm_ref.close()
-            except Exception:
-                pass
 
     def run(self) -> None:
         probe: LLMClient | None = None
@@ -158,8 +129,7 @@ class _VerifyWorker(QThread):
                     },
                 )
         finally:
-            with self._llm_lock:
-                self._llm = None
+            self._detach_llm()
             if probe is not None:
                 try:
                     probe.close()
@@ -1008,7 +978,11 @@ class SettingsDialog(QDialog):
         _, rag_h = svc.rag.get_cache_size_info()
         rag_docs = len(svc.rag.list_cached_documents())
         med_st = svc.media.get_cache_stats()
-        sess_cnt = len(load_session_history())
+        try:
+            sess_cnt = len(load_session_history())
+        except OSError as exc:
+            log_exception("settings_dialog._refresh_cache_labels", exc)
+            sess_cnt = 0
         sess_h = format_bytes_human(get_directory_size_bytes(SESSIONS_DIR))
 
         n_imgs = int(med_st["cached_images"])
@@ -1064,8 +1038,24 @@ class SettingsDialog(QDialog):
                 parent=self,
             )
             return
-        self.settings = update_settings({"active_doc_hashes": []})
-        self.raw_settings = load_raw_settings()
+        try:
+            self.settings = update_settings({"active_doc_hashes": []})
+            self.raw_settings = load_raw_settings()
+        except OSError as exc:
+            log_exception("settings_dialog._clear_rag.update_settings", exc)
+            showWarning(
+                tr(
+                    self.lang,
+                    it="Cache RAG svuotata, ma impossibile aggiornare le impostazioni (file bloccati).",
+                    en="RAG cache cleared, but unable to update settings (files may be locked).",
+                    es="Caché RAG vaciada, pero no se pudieron actualizar los ajustes (archivos bloqueados).",
+                    fr="Cache RAG vidé, mais impossible de mettre à jour les paramètres (fichiers verrouillés).",
+                    de="RAG-Cache geleert, aber Einstellungen konnten nicht aktualisiert werden (Dateien gesperrt).",
+                ),
+                title="ClinSym",
+                parent=self,
+            )
+            return
         SERVICES.notify_settings_changed(ai_changed=False)
         self._refresh_cache_labels()
         tooltip(
@@ -1110,7 +1100,23 @@ class SettingsDialog(QDialog):
                 win.close()
             except Exception:
                 continue
-        clear_all_sessions()
+        try:
+            clear_all_sessions()
+        except OSError as exc:
+            log_exception("settings_dialog._clear_sessions", exc)
+            showWarning(
+                tr(
+                    self.lang,
+                    it="Impossibile eliminare tutte le sessioni (file bloccati).",
+                    en="Could not delete all sessions (files may be locked).",
+                    es="No se pudieron eliminar todas las sesiones (archivos bloqueados).",
+                    fr="Impossible de supprimer toutes les sessions (fichiers verrouillés).",
+                    de="Es konnten nicht alle Sitzungen gelöscht werden (Dateien gesperrt).",
+                ),
+                title="ClinSym",
+                parent=self,
+            )
+            return
         self._refresh_cache_labels()
         tooltip(
             tr(
@@ -1181,11 +1187,20 @@ class SettingsDialog(QDialog):
         worker.done.connect(self._on_verify_done)
         SERVICES.track_background_thread(worker)
         self._verify_worker = worker
-        worker.start()
+        try:
+            worker.start()
+        except Exception as exc:
+            SERVICES.untrack_background_thread(worker)
+            self._verify_worker = None
+            log_exception("settings_dialog._trigger_verify.start", exc)
+            err_hex = get_status_hex(self.dark, "error")
+            self.lbl_gm_status.setText(f"● Google Gemini API — {str(exc)[:140]}")
+            self.lbl_gm_status.setStyleSheet(f"color: {err_hex}; font-weight: 700;")
 
     def _on_verify_done(self, req_id: int, st: dict[str, Any]) -> None:
         if self._closing or req_id != self._verify_req_id:
             return
+        self._verify_worker = None
         ok_hex = get_status_hex(self.dark, "ok")
         err_hex = get_status_hex(self.dark, "error")
 

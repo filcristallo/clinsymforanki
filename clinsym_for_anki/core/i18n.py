@@ -43,10 +43,6 @@ def resolve_question_language(question_lang: Any, ui_lang: Any) -> str:
     return ql
 
 
-def get_lang_config(lang: Any) -> dict[str, str]:
-    return SUPPORTED_LANGUAGES[normalize_lang(lang)]
-
-
 def get_prompt_language_instruction(lang: Any) -> str:
     code = normalize_lang(lang)
     cfg = SUPPORTED_LANGUAGES[code]

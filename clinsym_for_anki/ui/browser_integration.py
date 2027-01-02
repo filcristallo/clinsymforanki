@@ -85,11 +85,6 @@ def _extract_browser_selection_with_info(
     return cards, total_selected, cap
 
 
-def _extract_browser_selection(browser: Any) -> list[Any]:
-    cards, _total, _cap = _extract_browser_selection_with_info(browser)
-    return cards
-
-
 def _trigger_from_browser(browser: Any, auto_generate_first: bool = False) -> None:
     if browser is None:
         return
@@ -678,3 +673,7 @@ def register_hooks() -> None:
         gui_hooks.profile_will_close.append(on_profile_will_close)
     if hasattr(gui_hooks, "profile_did_open"):
         gui_hooks.profile_did_open.append(on_profile_did_open)
+
+
+SERVICES.register_settings_hook(refresh_tools_menu_language)
+SERVICES.register_settings_hook(refresh_browser_buttons)
