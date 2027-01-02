@@ -13,6 +13,7 @@ Combines:
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
+import hashlib
 import json
 import math
 import random
@@ -227,6 +228,8 @@ def _get_fallback_distractors(lang: str, question_category: str = "diagnosis") -
     by_lang = FALLBACK_DISTRACTORS_BY_CATEGORY.get(cat_key, {})
     return by_lang.get(norm_l, by_lang.get("en", FALLBACK_DISTRACTORS_EN))
 
+CONCRETE_QUESTION_CATEGORIES: tuple[str, ...] = ("diagnosis", "workup", "therapy", "mechanism")
+
 QUESTION_TYPE_SPECS: dict[str, dict[str, str]] = {
     "mixed": {
         "instruction": (
@@ -234,18 +237,27 @@ QUESTION_TYPE_SPECS: dict[str, dict[str, str]] = {
             "(most likely diagnosis, best next diagnostic step / gold standard, first-line therapy / management, "
             "or key pathophysiological / pharmacological mechanism)."
         ),
+        "example_lead_in": (
+            "'Which of the following is the most appropriate next diagnostic test?' / "
+            "'Qual è la terapia di prima linea più appropriata?'"
+        ),
     },
     "diagnosis": {
         "instruction": (
             "Build a complete clinical vignette (history, vitals, physical exam, pertinent workup) "
             "and ask for the most likely diagnosis among 5 plausible differential diagnoses (A–E)."
         ),
+        "example_lead_in": "'Which of the following is the most likely diagnosis?' / 'Qual è la diagnosi più probabile?'",
     },
     "workup": {
         "instruction": (
             "Build a realistic 2-step clinical vignette where the learner must first infer the underlying condition from "
             "clinical/preliminary findings (WITHOUT naming the diagnosis) and then identify the most appropriate next "
             "diagnostic step or gold-standard diagnostic test among 5 plausible options (A–E)."
+        ),
+        "example_lead_in": (
+            "'Which of the following is the most appropriate next diagnostic test?' / "
+            "'Qual è il prossimo esame diagnostico più appropriato?'"
         ),
     },
     "therapy": {
@@ -254,6 +266,10 @@ QUESTION_TYPE_SPECS: dict[str, dict[str, str]] = {
             "and severity from clinical/lab findings (WITHOUT naming the target drug or diagnosis trivially) and select "
             "the first-line treatment or most appropriate immediate management according to official clinical guidelines (A–E)."
         ),
+        "example_lead_in": (
+            "'Which of the following is the most appropriate initial therapy?' / "
+            "'Qual è la terapia di prima linea più appropriata?'"
+        ),
     },
     "mechanism": {
         "instruction": (
@@ -261,8 +277,160 @@ QUESTION_TYPE_SPECS: dict[str, dict[str, str]] = {
             "presentation (WITHOUT naming the mechanism/lesion) and determine the underlying pathophysiological mechanism, "
             "histopathological finding, drug mechanism/adverse effect, or hallmark complication (A–E)."
         ),
+        "example_lead_in": (
+            "'Which of the following mechanisms best explains this patient's findings?' / "
+            "'Quale meccanismo fisiopatologico spiega meglio questo quadro clinico?'"
+        ),
     },
 }
+
+_PREV_CAT_RE = re.compile(r"\bcat=(diagnosis|workup|therapy|mechanism)\b", re.IGNORECASE)
+
+_MIXED_CATEGORY_CUES: dict[str, tuple[re.Pattern[str], ...]] = {
+    "therapy": (
+        re.compile(
+            r"\b(?:terapi[ae](?!\s+intensiva)|trattament\w*|prima\s+(?:linea|scelta)|gestione\s+(?:iniziale|immediata|terapeutica)|"
+            r"provvediment\w*\s+terapeutic\w*|controindicat\w*|antidot\w*|posologi\w*|dosaggi\w*|profilass\w*|"
+            r"first[\s\-]?line|treatment|therap(?:y|eutic)|initial\s+management|most\s+appropriate\s+(?:management|treatment|therapy)|"
+            r"contraindicat\w*|antidote|dosage|prophylaxis|"
+            r"tratamiento|primera\s+l[ií]nea|manejo\s+inicial|contraindicad\w*|profilaxis|"
+            r"traitement|premi[eè]re\s+ligne|prise\s+en\s+charge|contre[\s\-]?indiqu\w*|prophylaxie|"
+            r"erstlinien\w*|behandlung|therapie(?!\s+intensiv)|kontraindiz\w*|prophylaxe)\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\b(?:somministr\w*|infusione\s+(?:ev|endovenos\w*)|bolo\s+ev|anticoagul\w*|antiaggreg\w*|antibiotic\w*|"
+            r"angioplastica|trombolisi|chirurgi\w*|reperfus\w*|beta[\s\-]?bloccant\w*|ace[\s\-]?inibitor\w*|"
+            r"administer\w*|iv\s+infusion|anticoagulat\w*|antibiotic\w*|angioplasty|thrombolysis|surgery|surgical|"
+            r"reperfusion|\d+(?:[.,]\d+)?\s*(?:mg|mcg|µg|ug|mg/kg|u/kg)(?:/(?:kg|h|die|d))?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    "workup": (
+        re.compile(
+            r"\b(?:gold[\s\-]?standard|prossim\w*\s+(?:passo|esame|accertament\w*)|iter\s+diagnostico|"
+            r"criteri\s+diagnostici|conferma\s+diagnostica|esame\s+(?:di\s+(?:scelta|conferma|prima\s+linea)|strumentale)|"
+            r"stadiazione|screening|test\s+di\s+conferma|diagnostica\s+strumentale|"
+            r"next\s+(?:best\s+|most\s+appropriate\s+)?(?:diagnostic\s+)?step|confirmatory\s+test|diagnostic\s+criteria|"
+            r"diagnostic\s+test\s+of\s+choice|staging|workup|best\s+initial\s+test|"
+            r"siguiente\s+paso\s+diagn[oó]stico|prueba\s+de\s+confirmaci[oó]n|criterios\s+diagn[oó]sticos|"
+            r"examen\s+de\s+r[eé]f[eé]rence|prochaine\s+[eé]tape\s+diagnostique|crit[eè]res\s+diagnostiques|"
+            r"n[aä]chster\s+diagnostischer\s+schritt|best[aä]tigungstest|diagnosekriterien)\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\b(?:biopsi\w*|angio[\s\-]?tc|tac\b|tc\s+(?:torace|addome|cranio|encefalo|polmon\w*)|rmn\b|rm\s+(?:encefalo|cuore|addome)|"
+            r"rx\s+torace|radiografi\w*|ecografi\w*|ecocardiogram\w*|endoscopi\w*|colonscopi\w*|gastroscopi\w*|"
+            r"ecg\b|ekg\b|emogasanalisi|ega\b|abg\b|puntura\s+lombare|rachicentesi|spirometri\w*|emocoltur\w*|"
+            r"sierologi\w*|d[\s\-]?dimero|d[\s\-]?dimer|metanefrin\w*|"
+            r"biopsy|ct\s+scan|ct\s+angiograph\w*|mri\b|x[\s\-]?ray|chest\s+radiograph|ultrasound|echocardiogram|"
+            r"endoscopy|colonoscopy|lumbar\s+puncture|spirometry|blood\s+culture\w*|serolog\w*)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    "mechanism": (
+        re.compile(
+            r"\b(?:meccanism\w*|fisiopatologi\w*|patogenesi|recettor\w*|enzim\w*|mutazion\w*|cromosom\w*|"
+            r"inibitor\w*|agonist\w*|antagonist\w*|autoanticorp\w*|citochin\w*|"
+            r"pathophysiolog\w*|pathogenesis|mechanism|receptor\w*|enzyme\w*|mutation\w*|chromosome\w*|"
+            r"inhibitor\w*|agonist\w*|antagonist\w*|autoantibod\w*|cytokin\w*|pathway|mediated\s+by|"
+            r"mecanism\w*|fisiopatolog[ií]a|patog[eé]nesis|m[eé]canisme|physiopathologi\w*|"
+            r"mechanismus|pathophysiologi\w*|pathogenese|rezeptor\w*|enzym\w*|mutation\w*)\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\b(?:istologi\w*|istopatologi\w*|effetto\s+(?:collaterale|avverso)|effetti\s+(?:collaterali|avversi)|"
+            r"tossicit\w*|complicanz\w*|granulom\w*|necrosi|apoptosi|"
+            r"histolog\w*|histopatholog\w*|adverse\s+effect\w*|side\s+effect\w*|toxicity|complication\w*|granuloma\w*|"
+            r"efecto\s+adverso|toxicidad|effets?\s+ind[eé]sirable\w*|toxicit[eé]|nebenwirkung\w*|toxizit[aä]t)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    "diagnosis": (
+        re.compile(
+            r"\b(?:diagnosi\s+(?:pi[uù]\s+probabile|differenziale|clinica)|triade|segno\s+patognomonic\w*|"
+            r"segni\s+e\s+sintomi|presentazione\s+clinica|quadro\s+clinico|sindrome\s+di\b|"
+            r"most\s+likely\s+diagnosis|differential\s+diagnosis|classic\s+triad|pathognomonic|"
+            r"clinical\s+presentation|hallmark\s+(?:sign|feature)|"
+            r"diagn[oó]stico\s+(?:m[aá]s\s+probable|diferencial)|diagnostic\s+(?:le\s+plus\s+probable|diff[eé]rentiel)|"
+            r"wahrscheinlichste\s+diagnose|differenzialdiagnose)\b",
+            re.IGNORECASE,
+        ),
+    ),
+}
+
+
+def _extract_previous_categories(previous_stems: list[str] | None) -> list[str]:
+    cats: list[str] = []
+    for stem in previous_stems or []:
+        for m in _PREV_CAT_RE.finditer(str(stem or "")):
+            cats.append(m.group(1).lower())
+    return cats
+
+
+def _resolve_mixed_question_category(
+    cards: list[ExtractedCard],
+    topic_info: dict[str, str] | None,
+    previous_stems: list[str] | None = None,
+    question_index: int = 0,
+    cycled: bool = False,
+) -> str:
+    """Resolve `question_type='mixed'` into a concrete category balancing card cues and recent session history."""
+    primary_parts: list[str] = []
+    secondary_parts: list[str] = []
+    for c in cards or []:
+        if c.front_text:
+            primary_parts.append(str(c.front_text))
+        if c.cloze_targets:
+            primary_parts.append(" ".join(str(t) for t in c.cloze_targets if t))
+        if c.topic_hint:
+            primary_parts.append(str(c.topic_hint))
+        if c.tags:
+            primary_parts.append(" ".join(str(t) for t in c.tags if t))
+        if c.back_text:
+            secondary_parts.append(str(c.back_text))
+        if c.extra_text:
+            secondary_parts.append(str(c.extra_text))
+    if isinstance(topic_info, dict) and topic_info.get("core_concept"):
+        primary_parts.append(str(topic_info.get("core_concept") or ""))
+
+    primary_text = " \n ".join(primary_parts)
+    secondary_text = " \n ".join(secondary_parts)
+
+    card_scores: dict[str, float] = {}
+    for cat in CONCRETE_QUESTION_CATEGORIES:
+        raw_score = 0.0
+        for pat in _MIXED_CATEGORY_CUES[cat]:
+            if primary_text and pat.search(primary_text):
+                raw_score += 1.0
+            if secondary_text and pat.search(secondary_text):
+                raw_score += 0.6
+        card_scores[cat] = min(2.0, raw_score)
+
+    recent_cats = _extract_previous_categories(previous_stems)
+    window = recent_cats[-4:]
+    counts = {c: window.count(c) for c in CONCRETE_QUESTION_CATEGORIES}
+    min_count = min(counts.values())
+    last_cat = recent_cats[-1] if recent_cats else ""
+    last_pos_in_window = {c: idx for idx, c in enumerate(window)}
+
+    first_nid = cards[0].nid if cards else 0
+    topic_q = str((topic_info or {}).get("topic_query") or "")
+    seed_str = f"{question_index}|{len(recent_cats)}|{int(bool(cycled))}|{first_nid}|{topic_q}"
+
+    scores: dict[str, float] = {}
+    for cat in CONCRETE_QUESTION_CATEGORIES:
+        digest = hashlib.sha256(f"{seed_str}|{cat}".encode("utf-8")).digest()
+        tie_break = (int.from_bytes(digest[:2], "big") / 65535.0) * 0.03
+        if cat in last_pos_in_window:
+            steps_ago = len(window) - last_pos_in_window[cat]  # 1 (most recent) .. 4 (oldest)
+            recency_penalty = 0.45 / steps_ago
+        else:
+            recency_penalty = 0.0
+        penalty = 2.5 * (counts[cat] - min_count) + (2.5 if cat == last_cat else 0.0) + recency_penalty
+        scores[cat] = card_scores[cat] - penalty + tie_break
+
+    return max(CONCRETE_QUESTION_CATEGORIES, key=lambda c: scores[c])
 
 
 _RATIONALE_HINT_RE = re.compile(
@@ -707,6 +875,21 @@ def _detect_two_step_diagnosis_leaks(
     return hits
 
 
+_LEADING_NUM_TAG_RE = re.compile(r"^\s*\(1\)\s*[-–—:]?\s*(?=\S)")
+_NEXT_NUM_TAG_RE = re.compile(r"(?:(?<=[.!?;:\n])\s*|\s+)\((?:2|3)\)\s*[-–—:]?\s*")
+
+
+def _clean_option_explanation(text: str) -> str:
+    """Strip literal `(1)` / `(2)` prompt numbering artifacts from distractor rationales."""
+    s = str(text or "").strip()
+    if not s or not _LEADING_NUM_TAG_RE.match(s):
+        return s
+    cleaned = _LEADING_NUM_TAG_RE.sub("", s, count=1)
+    cleaned = _NEXT_NUM_TAG_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return cleaned or s
+
+
 def _finalize_ssm_options_with_map(
     raw_options: list[dict[str, Any]],
     fallback_answer: str,
@@ -837,7 +1020,9 @@ def _finalize_ssm_options_with_map(
             "letter": SSM_LETTERS[i],
             "testo": opt["testo"],
             "corretta": bool(opt["corretta"]),
-            "spiegazione": _remap_option_letter_refs(opt["spiegazione"], letter_map) if letter_map else opt["spiegazione"],
+            "spiegazione": _clean_option_explanation(
+                _remap_option_letter_refs(opt["spiegazione"], letter_map) if letter_map else opt["spiegazione"]
+            ),
         }
         for i, opt in enumerate(final_slice)
     ]
@@ -1225,6 +1410,14 @@ _GENERIC_FILLER_CLUE_RE = re.compile(
 )
 
 
+_DIAGNOSIS_ONLY_DOMANDA_RE = re.compile(
+    r"\b(?:diagnosi\s+pi[uù]\s+probabile|most\s+likely\s+diagnosis|"
+    r"diagn[oó]stico\s+m[aá]s\s+probable|diagnostic\s+le\s+plus\s+probable|"
+    r"wahrscheinlichste\s+diagnose|diagnose\s+ist\s+am\s+wahrscheinlichsten)\b",
+    re.IGNORECASE,
+)
+
+
 def _check_domanda_quality(domanda: str, question_category: str = "") -> list[str]:
     """Validate that `domanda` is a crisp, single-sentence board-style lead-in question without case recap."""
     d = str(domanda or "").strip()
@@ -1244,6 +1437,11 @@ def _check_domanda_quality(domanda: str, question_category: str = "") -> list[st
         issues.append("unnecessary negative stem detected in lead-in question")
     if _VAGUE_OPEN_STEM_RE.match(d):
         issues.append("vague open stem violates Cover-the-Options rule; specify the exact clinical task")
+    cat = str(question_category or "").strip().lower()
+    if cat in ("workup", "therapy", "mechanism") and _DIAGNOSIS_ONLY_DOMANDA_RE.search(d):
+        issues.append(
+            f"lead-in question asks for the most likely diagnosis instead of required category '{cat}'"
+        )
     return issues
 
 
@@ -2207,9 +2405,20 @@ def generate_ssm_question_from_cards(
         has_rag=has_rag_evidence,
         has_web=has_web_evidence,
     )
-    qtype_spec = QUESTION_TYPE_SPECS.get(question_type, QUESTION_TYPE_SPECS["mixed"])
-    active_schema = _build_mcq_response_schema(question_type)
-    qcat_prompt_val = question_type if question_type in ("diagnosis", "workup", "therapy", "mechanism") else "diagnosis | workup | therapy | mechanism"
+    req_qtype = str(question_type or "mixed").strip().lower()
+    if req_qtype in CONCRETE_QUESTION_CATEGORIES:
+        effective_qtype = req_qtype
+    else:
+        effective_qtype = _resolve_mixed_question_category(
+            cards=cards,
+            topic_info=topic_info,
+            previous_stems=previous_stems,
+            question_index=question_index,
+            cycled=cycled,
+        )
+    qtype_spec = QUESTION_TYPE_SPECS[effective_qtype]
+    active_schema = _build_mcq_response_schema(effective_qtype)
+    qcat_prompt_val = effective_qtype
 
     diff_low = str(difficulty or "Intermedio").lower()
     if "principiant" in diff_low or "beginner" in diff_low:
@@ -2313,13 +2522,13 @@ def generate_ssm_question_from_cards(
         "`domanda` MUST be a single concise interrogative lead-in sentence (<= 150 chars, Cover-the-Options compliant) containing ONLY the clinical ask. "
         "NEVER summarize or restate patient age, sex, symptoms, vitals, physical exam, exam results, or clinical guidelines already shown above. "
         "NEVER use vague open stems ('Which statement is true?') or unnecessary negative stems ('EXCEPT'/'ECCETTO'). "
-        "Good: 'Which of the following is the most appropriate next diagnostic test?' / 'Qual è la diagnosi più probabile?' "
+        f"Good: {qtype_spec['example_lead_in']} "
         "Bad: 'Based on this 62-year-old man's exertional dyspnea, stability, and current guidelines for suspected coronary disease, which test is best?'\n"
         "Generate EXACTLY 5 distinct options (`opzioni`): 1 correct (`corretta: true`) and 4 clinically plausible distractors (`corretta: false`) "
         "belonging to the EXACT SAME clinical category (all diagnoses, all tests, all therapies, or all mechanisms), mutually exclusive, grammatically parallel, and balanced in length and specificity "
         "(the correct option must be NEITHER noticeably longer NOR noticeably shorter/more generic than distractors; NEVER use absolute cue words like 'always', 'never', 'mandatory', 'only', 'exclusively', 'sempre', 'mai', 'obbligatorio', 'esclusivamente'; NEVER use 'All/None of the above' / 'Tutte/Nessuna delle precedenti' or near-duplicate options). "
         "Do NOT add explanatory rationales in parentheses inside `testo` (concise clinical specifications such as dosages, drug regimens, or classifications like `(Stanford tipo A)` are permitted when clinically needed). "
-        "Board-grade `spiegazione` & `perla_clinica`: for the CORRECT option, explicitly link the patient's key findings to pathophysiology and guideline criteria; for EACH distractor, state (1) why it is excluded in THIS patient and (2) in which clinical scenario it WOULD be the correct answer. Write `perla_clinica` as a crisp 1–2 sentence Educational Objective. "
+        "Board-grade `spiegazione` & `perla_clinica`: for the CORRECT option, explicitly link the patient's key findings to pathophysiology and guideline criteria; for EACH distractor, write natural prose (NEVER use numbered tags such as '(1)' or '(2)') explaining why it is excluded in THIS patient and in which clinical scenario it WOULD be the correct answer. Write `perla_clinica` as a crisp 1–2 sentence Educational Objective. "
         "NEVER refer to options by letter (e.g. 'Option A', 'Opzione B', 'unlike C', 'answer D') in `spiegazione`, `sintesi_diagnostico_terapeutica`, `perla_clinica`, or `attending_tip` because options are randomly shuffled after generation — always refer to clinical entities by name.\n"
         "RULE #5 (CLUES & TIP — EMITTED AFTER `esami_effettuati`): Emit `key_clues` AFTER `esami_effettuati`. "
         "Select 3–6 exact short verbatim phrases (2–8 words each) copied word-for-word from `motivo_ingresso`, `aspetto_generale`, `presentazione_e_anamnesi`, `esame_obiettivo`, `referto_descrittivo`, or `imaging_segni_chiave` "
@@ -2364,10 +2573,10 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
   "domanda": "Concise 1-sentence clinical lead-in question ONLY (<= 150 chars; NEVER restate or summarize patient details, symptoms, exam, labs, or guidelines)",
   "opzioni": [
     {{"testo": "Precise correct option", "corretta": true, "spiegazione": "Board-style rationale linking this patient's findings, pathophysiology, and guideline criteria (never letters A-E)"}},
-    {{"testo": "Plausible distractor 1", "corretta": false, "spiegazione": "(1) Why excluded in THIS patient + (2) clinical scenario where it WOULD be correct (never letters A-E)"}},
-    {{"testo": "Plausible distractor 2", "corretta": false, "spiegazione": "(1) Why excluded in THIS patient + (2) clinical scenario where it WOULD be correct (never letters A-E)"}},
-    {{"testo": "Plausible distractor 3", "corretta": false, "spiegazione": "(1) Why excluded in THIS patient + (2) clinical scenario where it WOULD be correct (never letters A-E)"}},
-    {{"testo": "Plausible distractor 4", "corretta": false, "spiegazione": "(1) Why excluded in THIS patient + (2) clinical scenario where it WOULD be correct (never letters A-E)"}}
+    {{"testo": "Plausible distractor 1", "corretta": false, "spiegazione": "Natural prose explaining why it is excluded in THIS patient and in which clinical scenario it WOULD be correct (no numbered labels like (1)/(2), never letters A-E)"}},
+    {{"testo": "Plausible distractor 2", "corretta": false, "spiegazione": "Natural prose explaining why it is excluded in THIS patient and in which clinical scenario it WOULD be correct (no numbered labels like (1)/(2), never letters A-E)"}},
+    {{"testo": "Plausible distractor 3", "corretta": false, "spiegazione": "Natural prose explaining why it is excluded in THIS patient and in which clinical scenario it WOULD be correct (no numbered labels like (1)/(2), never letters A-E)"}},
+    {{"testo": "Plausible distractor 4", "corretta": false, "spiegazione": "Natural prose explaining why it is excluded in THIS patient and in which clinical scenario it WOULD be correct (no numbered labels like (1)/(2), never letters A-E)"}}
   ],
   "titolo_catalogo": "Short non-spoiler syndromic title",
   "specialita": {spec_json},
@@ -2499,8 +2708,8 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
             cand_raw_t = str(corr_opts[0].get("testo") or corr_opts[0].get("opzione") or corr_opts[0].get("diagnosi") or "").strip()
             cand_ans, _ = _split_inline_rationale(cand_raw_t)
             cand_cat = (
-                question_type
-                if question_type in ("diagnosis", "workup", "therapy", "mechanism")
+                effective_qtype
+                if effective_qtype in CONCRETE_QUESTION_CATEGORIES
                 else str(raw_obj.get("question_category") or "diagnosis").strip().lower()
             )
             cand_extra = diag_guard_terms if "diagnos" in cand_cat else None
@@ -2740,8 +2949,8 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
     )
 
     q_cat = (
-        question_type
-        if question_type in ("diagnosis", "workup", "therapy", "mechanism")
+        effective_qtype
+        if effective_qtype in CONCRETE_QUESTION_CATEGORIES
         else str(raw.get("question_category") or "diagnosis").strip().lower()
     )
     raw_opts = raw.get("opzioni") if isinstance(raw.get("opzioni"), list) else []
