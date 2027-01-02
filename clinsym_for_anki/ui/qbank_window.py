@@ -48,11 +48,10 @@ from ..core.patient_svg import render_patient_svg
 from ..core.session_manager import QBankSession
 from ..core.ssm_generator import (
     GenerationCancelledError,
-    answer_ssm_tutor_chat,
     answer_ssm_tutor_chat_with_sources,
     generate_ssm_question_from_cards,
 )
-from ..core.storage import load_raw_settings, load_settings, save_settings, update_settings
+from ..core.storage import load_raw_settings, load_settings, update_settings
 from ..core.visuals import (
     compute_stability_label,
     get_report_ega_plotted_keys,

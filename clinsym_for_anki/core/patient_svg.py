@@ -30,7 +30,7 @@ import re
 from typing import Any
 import zlib
 
-from .visuals import VITAL_THRESHOLDS, _parse_optional_num, get_vital_thresholds, parse_age_years
+from .visuals import _parse_optional_num, get_vital_thresholds, parse_age_years
 
 
 _NEGATION_RE = re.compile(

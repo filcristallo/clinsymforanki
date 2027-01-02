@@ -1213,7 +1213,7 @@ class LocalRAGEngine:
                     lex_rank[c_idx] = r_pos
                     lex_strength[c_idx] = strength
         else:
-            bm25_norm, bm25_raw, _matched_cnt, _n = self._compute_bm25_details(
+            _bm25_norm, bm25_raw, _matched_cnt, _n = self._compute_bm25_details(
                 query, all_chunks, token_cache=self._bm25_token_cache, cache_lock=self._lock
             )
             lex_sorted = [i for i in sorted(range(len(all_chunks)), key=lambda k: bm25_raw[k], reverse=True) if bm25_raw[i] > 0.0]

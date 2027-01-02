@@ -11,33 +11,16 @@ permissions:
   contents: read
 
 jobs:
-  test-and-build:
+  lint-and-hygiene:
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.9', '3.11', '3.12']
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - name: Set up Python
+        uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Install Qt offscreen libraries and PyQt6
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0 libglib2.0-0
-          python -m pip install --upgrade pip
-          python -m pip install PyQt6
+          python-version: '3.11'
 
       - name: Verify repository hygiene
         run: |
@@ -59,13 +42,92 @@ jobs:
           print(f'Repository hygiene OK ({len(tracked)} tracked files).')
           "
 
-      - name: Run unit tests with warnings enabled
+      - name: Lint with Ruff
+        run: |
+          python -m pip install --upgrade pip ruff
+          ruff check clinsym_for_anki scripts tests
+
+  test-and-build:
+    needs: lint-and-hygiene
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python-version: '3.9'
+            install-webengine: false
+          - os: ubuntu-24.04
+            python-version: '3.11'
+            install-webengine: true
+          - os: ubuntu-24.04
+            python-version: '3.12'
+            install-webengine: false
+          - os: macos-15
+            python-version: '3.11'
+            install-webengine: false
+          - os: windows-2022
+            python-version: '3.11'
+            install-webengine: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Install Qt offscreen libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0 libglib2.0-0
+          if [ "${{ matrix.install-webengine }}" = "true" ]; then
+            sudo apt-get install -y --no-install-recommends \
+              xvfb libnss3 libnspr4 libasound2t64 libxcomposite1 libxdamage1 \
+              libxrandr2 libxtst6 libgbm1 libxkbfile1 libdrm2 \
+              libxfixes3 libxi6 libxcursor1 libxrender1 libxshmfence1 \
+              libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+              libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+              libxcb-xfixes0 libxcb-xinerama0
+          fi
+
+      - name: Install PyQt6 and test tools
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install PyQt6 coverage
+          if [ "${{ matrix.install-webengine }}" = "true" ]; then
+            python -m pip install PyQt6-WebEngine
+          fi
+
+      - name: Run unit tests with warnings and coverage
+        shell: bash
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-          QT_QPA_PLATFORM: offscreen
-        run: python -B -W always -m unittest discover -s tests -v
+          PYTHONUTF8: '1'
+          QTWEBENGINE_DISABLE_SANDBOX: '1'
+          QTWEBENGINE_CHROMIUM_FLAGS: '--no-sandbox --disable-gpu --disable-dev-shm-usage'
+        run: |
+          if [ "${{ matrix.install-webengine }}" = "true" ]; then
+            xvfb-run --auto-servernum -s "-screen 0 1280x800x24" \
+              python -B -W always -m coverage run -m unittest discover -s tests -v
+          else
+            QT_QPA_PLATFORM=offscreen \
+              python -B -W always -m coverage run -m unittest discover -s tests -v
+          fi
+          python -B -m coverage report --fail-under=65
 
       - name: Build and verify .ankiaddon package
+        shell: bash
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |

@@ -49,7 +49,6 @@ from ..core.storage import (
     load_raw_settings,
     load_session_history,
     load_settings,
-    save_settings,
     update_settings,
 )
 from . import SERVICES, get_services

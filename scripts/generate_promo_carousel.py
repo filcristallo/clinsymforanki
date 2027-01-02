@@ -32,7 +32,6 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QFont,
-    QFontMetricsF,
     QImage,
     QLinearGradient,
     QPainter,

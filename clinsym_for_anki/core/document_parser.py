@@ -18,7 +18,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 from typing import Any, Callable, Optional
 import xml.etree.ElementTree as ET
