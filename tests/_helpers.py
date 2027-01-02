@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import importlib.util
 import json
 import os
@@ -51,19 +52,25 @@ requires_pyqt6 = unittest.skipUnless(HAS_PYQT6, "PyQt6 not available")
 requires_webengine = unittest.skipUnless(HAS_WEBENGINE, "PyQt6-WebEngine not available")
 
 
+@contextlib.contextmanager
 def patch_storage_dirs(tmp_path: Path):
-    """Redirect all ClinSym storage directories to an isolated temporary path."""
-    from clinsym_for_anki.core import storage
+    """Redirect all ClinSym storage directories to an isolated temporary path and close log handlers on exit."""
+    from clinsym_for_anki.core import logging_utils, storage
 
-    return patch.multiple(
-        storage,
-        USER_FILES_DIR=tmp_path,
-        SETTINGS_FILE=tmp_path / "settings.json",
-        SESSIONS_DIR=tmp_path / "sessions",
-        HISTORY_FILE=tmp_path / "session_history.json",
-        MEDIA_CACHE_DIR=tmp_path / "open_media_cache",
-        RAG_CACHE_DIR=tmp_path / "rag_cache",
-    )
+    logging_utils.close_log_handlers()
+    try:
+        with patch.multiple(
+            storage,
+            USER_FILES_DIR=tmp_path,
+            SETTINGS_FILE=tmp_path / "settings.json",
+            SESSIONS_DIR=tmp_path / "sessions",
+            HISTORY_FILE=tmp_path / "session_history.json",
+            MEDIA_CACHE_DIR=tmp_path / "open_media_cache",
+            RAG_CACHE_DIR=tmp_path / "rag_cache",
+        ):
+            yield
+    finally:
+        logging_utils.close_log_handlers()
 
 
 def get_qbank_js_clean() -> str:
@@ -156,7 +163,12 @@ def make_aqt_stubs_with_real_pyqt6(*, webview_cls: Any = None, real_mw: bool = F
 
     app = QtWidgets.QApplication.instance()
     if app is None:
-        app = QtWidgets.QApplication([])
+        if HAS_WEBENGINE:
+            QtCore.QCoreApplication.setAttribute(
+                QtCore.Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True
+            )
+            import PyQt6.QtWebEngineWidgets  # noqa: F401
+        app = QtWidgets.QApplication([sys.argv[0] or "clinsym-tests"])
 
     if real_mw:
         fake_mw = QtWidgets.QMainWindow()
