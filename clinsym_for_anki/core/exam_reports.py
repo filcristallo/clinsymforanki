@@ -116,7 +116,7 @@ _IMAGING_TITLE_RE = re.compile(
 )
 
 _IMAGING_MEDIA_MODALITIES: frozenset[str] = frozenset({"xray", "ct", "mri", "ultrasound"})
-_NON_LAB_MEDIA_MODALITIES: frozenset[str] = frozenset({"xray", "ct", "mri", "ultrasound", "ecg"})
+_NON_LAB_MEDIA_MODALITIES: frozenset[str] = frozenset({"xray", "ct", "mri", "ultrasound", "ecg", "clinical_photo"})
 
 _NATIVE_INSTRUMENTAL_RES: dict[str, re.Pattern[str]] = {
     "ECG": re.compile(
@@ -139,7 +139,16 @@ _NATIVE_INSTRUMENTAL_RES: dict[str, re.Pattern[str]] = {
     ),
     "Microscopia": re.compile(
         r"\b(?:blast\w*|schistocit\w*|gram|ki[\-\s]?67|mitos\w*|grad[eo]|gleason"
-        r"|margin\w*|ihc|her2|pd[\-\s]?l1|cellularit\w*|cilindr\w*|casts|infiltrat\w*)\b",
+        r"|margin\w*|ihc|her2|pd[\-\s]?l1|cellularit\w*|cilindr\w*|casts|infiltrat\w*"
+        r"|eritrocit\w*|erythrocyt\w*|globuli\s+rossi|red\s+blood|rbc|emazi\w*|ematuri\w*"
+        r"|leucocit\w*|leukocyt\w*|leukozyt\w*|globuli\s+bianchi|white\s+blood|wbc"
+        r"|piastrin\w*|platelet\w*|thrombocyt\w*|thrombozyt\w*"
+        r"|neutrofil\w*|neutrophil\w*|linfocit\w*|lymphocyt\w*|eosinofil\w*|eosinophil\w*"
+        r"|monocit\w*|monocyt\w*|basofil\w*|basophil\w*|reticolocit\w*|reticulocyt\w*"
+        r"|proteinuri\w*|glicosuri\w*|chetonuri\w*|nitrit\w*|cristall\w*|crystal\w*"
+        r"|batteri\w*|bacteri\w*|cellule\s+epitelial\w*|epithelial\s+cells?"
+        r"|morfologi\w*|morpholog\w*|anisocitos\w*|poichilocitos\w*|sferocit\w*|ellissocit\w*"
+        r"|dacriocit\w*|target\s+cell\w*|howell[\s\-]?jolly|rouleaux|aggregat\w*)\b",
         re.IGNORECASE,
     ),
 }
@@ -614,9 +623,42 @@ def normalize_and_split_exam_reports(
             meta["force_no_media"] = True
             if is_venous_or_capillary_blood_gas(rep):
                 tg = "none"
+                if not kept_rows and _has_any_ega_dg_value(dg):
+                    vbg_specs = (
+                        ("ega_ph", "pH", "", "7.32-7.42"),
+                        ("ega_paco2", "PvCO₂", "mmHg", "41-51"),
+                        ("ega_pao2", "PvO₂", "mmHg", "30-50"),
+                        ("ega_hco3", "HCO₃⁻", "mEq/L", "22-26"),
+                        ("ega_be", "Base Excess", "mEq/L", "-2 / +2"),
+                        (
+                            "ega_lattati",
+                            tr(l, it="Lattati", en="Lactate", es="Lactato", fr="Lactates", de="Laktat"),
+                            "mmol/L",
+                            "< 2.0",
+                        ),
+                    )
+                    for k_dg, p_lbl, p_unit, p_ref in vbg_specs:
+                        v_dg = dg.get(k_dg)
+                        if v_dg is not None and str(v_dg).strip() != "":
+                            kept_rows.append(
+                                {
+                                    "parametro": p_lbl,
+                                    "valore": str(v_dg).strip(),
+                                    "unita": p_unit,
+                                    "range_rif": p_ref,
+                                    "flag": "N",
+                                }
+                            )
+                    rep["valori_tabella"] = kept_rows
             elif tg != "ega":
                 if _has_any_ega_dg_value(dg) or any(
-                    re.search(r"\b(?:ph|paco2|pco2|pao2|po2|hco3|bicarbonat\w*|base\s*excess|sbe)\b", r["parametro"], re.IGNORECASE)
+                    re.search(
+                        r"\b(?:ph|paco2|pco2|paco₂|pco₂|pao2|po2|pao₂|po₂|hco3|hco₃|bicarbonat\w*"
+                        r"|be|sbe|base\s*excess|eccesso\s+(?:di\s+)?basi|exceso\s+de\s+bases|exc[èe]s\s+de\s+base|basen[üu]berschuss"
+                        r"|lattat\w*|lactat\w*|laktat\w*)\b",
+                        r["parametro"],
+                        re.IGNORECASE,
+                    )
                     for r in kept_rows
                 ):
                     tg = "ega"

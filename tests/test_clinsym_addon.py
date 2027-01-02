@@ -533,7 +533,7 @@ class TestClinSymForAnki(unittest.TestCase):
         rep_case_2 = {
             "titolo_esame": "Chest X-ray PA + Lateral",
             "categoria": "Imaging",
-            "referto_descrittivo": "Consolidamento polmonare lobare inferiore sinistro (polmonite) in donna di 41 anni.",
+            "referto_descrittivo": "Consolidamento polmonare lobare inferiore destro (polmonite) in donna di 41 anni.",
         }
 
         with (

@@ -52,8 +52,13 @@ from ..core.ssm_generator import (
     answer_ssm_tutor_chat_with_sources,
     generate_ssm_question_from_cards,
 )
-from ..core.storage import load_settings, save_settings, update_settings
-from ..core.visuals import compute_stability_label, get_report_ega_svg, parse_age_years
+from ..core.storage import load_raw_settings, load_settings, save_settings, update_settings
+from ..core.visuals import (
+    compute_stability_label,
+    get_report_ega_plotted_keys,
+    get_report_ega_svg,
+    parse_age_years,
+)
 from . import SERVICES, get_services
 from .qbank_template import (
     QBANK_BODY_HTML,
@@ -534,9 +539,10 @@ class _TutorChatWorker(QThread):
                         de="Google Gemini API nicht erreichbar. Prüfe deinen Schlüssel in den Einstellungen.",
                     )
                 else:
-                    allow_web = bool(self.settings.get("gemini_web_search_enabled", True)) and str(
-                        self.quiz_params.get("source_mode", "hybrid")
-                    ) == "hybrid"
+                    eff_source_mode = str(
+                        self.question.get("source_mode") or self.quiz_params.get("source_mode", "hybrid")
+                    ).strip().lower()
+                    allow_web = bool(self.settings.get("gemini_web_search_enabled", True)) and eff_source_mode == "hybrid"
                     ans, verified_urls = answer_ssm_tutor_chat_with_sources(
                         llm=llm,
                         model=model,
@@ -546,10 +552,10 @@ class _TutorChatWorker(QThread):
                         user_message=self.user_message,
                         lang=q_lang,
                         use_web_search=allow_web,
-                        guideline_profile=str(self.settings.get("guideline_profile", "it_eu")),
+                        guideline_profile=str(self.settings.get("guideline_profile", "auto")),
                         guideline_conflict_mode=str(self.settings.get("guideline_conflict_mode", "local_priority")),
                         stop_event=self._stop_event,
-                        source_mode=str(self.question.get("source_mode") or self.quiz_params.get("source_mode", "hybrid")),
+                        source_mode=eff_source_mode,
                     )
         except LLMRequestCancelledError:
             return
@@ -836,9 +842,11 @@ class ClinSymQBankWindow(QMainWindow):
             try:
                 ega_raw = get_report_ega_svg(rep, is_dark=is_dark, lang=q_lang)
                 rep["_ega_svg_uri"] = _svg_to_data_uri(ega_raw) if ega_raw else ""
+                rep["_ega_plotted_keys"] = get_report_ega_plotted_keys(rep) if ega_raw else []
             except Exception as exc:
                 log_exception("get_report_ega_svg failed", exc)
                 rep["_ega_svg_uri"] = ""
+                rep["_ega_plotted_keys"] = []
             raw_list = rep.get("open_access_media_list")
             if not isinstance(raw_list, list) or not raw_list:
                 single_m = rep.get("open_access_media")
@@ -1055,6 +1063,17 @@ class ClinSymQBankWindow(QMainWindow):
             self._safe_save_session()
             self._push_state_to_web()
 
+    def _settings_for_ai_worker(self) -> dict[str, Any]:
+        """Return settings copy preserving `"auto"` guideline_profile so each question resolves from its own language."""
+        out = dict(self.settings)
+        try:
+            raw_gl = str(load_raw_settings().get("guideline_profile") or "").strip()
+            if not raw_gl or raw_gl == "auto":
+                out["guideline_profile"] = "auto"
+        except Exception:
+            pass
+        return out
+
     def _start_worker_for_slot(self, idx: int, *, push_now: bool = True, allow_prelocked: bool = False) -> None:
         if self._closing or (self._is_generating() and not allow_prelocked):
             return
@@ -1095,7 +1114,7 @@ class ClinSymQBankWindow(QMainWindow):
                 seed_cards=slot.seed_cards,
                 quiz_params=slot.used_params or self.session.quiz_params,
                 previous_stems=prev_stems,
-                settings=self.settings,
+                settings=self._settings_for_ai_worker(),
                 rag_engine=svc.rag,
                 media_provider=svc.media,
             )
@@ -1566,7 +1585,7 @@ class ClinSymQBankWindow(QMainWindow):
                         selected_letter=slot.selected_letter,
                         history=slot.tutor_chat,
                         user_message=msg,
-                        settings=self.settings,
+                        settings=self._settings_for_ai_worker(),
                         quiz_params=self.session.quiz_params,
                     )
                     worker.reply_ready.connect(self._on_tutor_reply)

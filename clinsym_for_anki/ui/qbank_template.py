@@ -2047,9 +2047,25 @@ QBANK_SCRIPT_JS = r"""
     return fallback;
   }
 
+  function parseAgeYears(val, fallback) {
+    if (val === null || val === undefined || val === "" || typeof val === "boolean") return fallback;
+    if (typeof val === "number") return Number.isFinite(val) ? Math.max(0.01, Math.min(105, val)) : fallback;
+    var s = String(val).trim();
+    if (!s) return fallback;
+    var m = s.match(/\d+(?:[.,]\d+)?/);
+    if (!m) return fallback;
+    var num = Number(m[0].replace(",", "."));
+    if (!Number.isFinite(num)) return fallback;
+    var sl = s.toLowerCase();
+    if (/\b(?:mes[ei]|months?|mois|monat\w*|mo)\b/.test(sl)) num = num / 12;
+    else if (/\b(?:settiman\w*|weeks?|semanas?|semaines?|wochen?)\b/.test(sl)) num = num / 52;
+    else if (/\b(?:giorn\w*|days?|d[ií]as?|jours?|tagen?)\b/.test(sl)) num = num / 365;
+    return Math.max(0.01, Math.min(105, num));
+  }
+
   function splitInlineStyleAtoms(baseAtoms) {
     var outAtoms = [];
-    var rx = /\*\*\*([^*\n]+?)\*\*\*|\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*/g;
+    var rx = /\*\*\*([^*\n]+?)\*\*\*|\*\*([^*\n]+?)\*\*|\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*/g;
     for (var i = 0; i < baseAtoms.length; i++) {
       var a = baseAtoms[i];
       if (a.type !== "text") {
@@ -2069,7 +2085,11 @@ QBANK_SCRIPT_JS = r"""
         } else if (m[2] !== undefined) {
           outAtoms.push({ type: "text", text: m[2], style: "strong" });
         } else if (m[3] !== undefined) {
-          outAtoms.push({ type: "text", text: m[3], style: "em" });
+          if (m.index > 0 && /[A-Za-z0-9]/.test(s.charAt(m.index - 1))) {
+            outAtoms.push({ type: "text", text: m[0], style: "" });
+          } else {
+            outAtoms.push({ type: "text", text: m[3], style: "em" });
+          }
         }
         last = rx.lastIndex;
       }
@@ -2508,12 +2528,17 @@ QBANK_SCRIPT_JS = r"""
   function renderVitals(vit, ageYears) {
     vit = (vit && typeof vit === "object") ? vit : {};
     var vt = getVitalThresholdsForAge(ageYears);
-    var pas = Math.round(parseFiniteNum(vit.pa_sistolica, 125));
-    var pad = Math.round(parseFiniteNum(vit.pa_diastolica, 78));
+    var isPed = Number.isFinite(ageYears) && ageYears < 12;
+    var defPas = isPed ? Math.round((vt.pa_sistolica.warn_low + vt.pa_sistolica.warn_high) * 0.5) : 125;
+    var defPad = isPed ? Math.round((vt.pa_diastolica.warn_low + vt.pa_diastolica.warn_high) * 0.5) : 78;
+    var defFc = isPed ? Math.round((vt.fc.warn_low + vt.fc.warn_high) * 0.5) : 84;
+    var defFr = isPed ? Math.round((vt.fr.warn_low + vt.fr.warn_high) * 0.5) : 16;
+    var pas = Math.round(parseFiniteNum(vit.pa_sistolica, defPas));
+    var pad = Math.round(parseFiniteNum(vit.pa_diastolica, defPad));
     var pamVal = Math.round((pas + 2 * pad) / 3);
-    var fc = Math.round(parseFiniteNum(vit.fc, 84));
+    var fc = Math.round(parseFiniteNum(vit.fc, defFc));
     var spo2 = Math.round(parseFiniteNum(vit.spo2, 97));
-    var fr = Math.round(parseFiniteNum(vit.fr, 16));
+    var fr = Math.round(parseFiniteNum(vit.fr, defFr));
     var tc = parseFiniteNum(vit.tc, 36.7);
     var gcs = Math.round(parseFiniteNum(vit.gcs, 15));
     var lblBp = T("vit_bp", "PA");
@@ -2592,22 +2617,31 @@ QBANK_SCRIPT_JS = r"""
     if (cat.indexOf("lab") !== -1 || cat.indexOf("ematochim") !== -1 || cat.indexOf("biochim") !== -1) return "lab";
     if (/\b(?:ega|abg|vbg|cbg|bga)\b|emogas|blood\s+gas|gasometr|gaz\s+du\s+sang|blutgas/.test(tit) || tg === "ega") return "ega";
     if (/\b(?:ecg|ekg)\b|elettrocardio|[eé]lectrocardio|elektrokardio/.test(tit) || tg === "ecg") return "ecg";
-    if (/\b(?:striscio|smear|biops|istolog|histolog|citolog|cytolog|sedimento)\b/.test(tit) || mm === "microscopy") return "microscopy";
-    if (/\b(?:spirometr|emg|eeg|dlco|polisonnograf|ergometr|manometr)\b/.test(tit)) return "functional";
-    if (/\b(?:rx|cxr|x-ray|radiograf|radiograph|r[öo]ntgen|tc|tac|ct|tdm|rm|rmn|mri|irm|mrt|risonanza|ecograf|ecocardio|echocardio|ultrasound|sonograf|doppler|pocus|tte|tee)\b/.test(tit) || tg === "imaging_card" || mm === "xray" || mm === "ct" || mm === "mri" || mm === "ultrasound") return "imaging";
+    if (/\b(?:striscio|smear|biops\w*|istolog\w*|histolog\w*|citolog\w*|cytolog\w*|sedimento)\b/.test(tit) || mm === "microscopy") return "microscopy";
+    if (/\b(?:spirometr\w*|emg|eeg|dlco|polisonnograf\w*|ergometr\w*|manometr\w*)\b/.test(tit)) return "functional";
+    if (/\b(?:rx|cxr|x-ray|radiograf\w*|radiograph\w*|r[öo]ntgen\w*|tc|tac|ct|tdm|rm|rmn|mri|irm|mrt|risonanza|ecograf\w*|ecocardio\w*|echocardio\w*|ultrasound|sonograf\w*|doppler|pocus|tte|tee)\b/.test(tit) || tg === "imaging_card" || mm === "xray" || mm === "ct" || mm === "mri" || mm === "ultrasound") return "imaging";
     return "lab";
   }
 
-  function isCoreEgaRow(row) {
+  function getCoreEgaKey(row) {
     var name = String((row && row.parametro) || "").toLowerCase();
-    if (!name) return false;
-    if (/\bph\b/.test(name) && !/\b(?:urin|harn|gastric|fecal|stool|pleur|ascit|liquor|csf|synovial|vaginal)/.test(name)) return true;
-    if (/\b(?:paco2|pco2|paco₂|pco₂)\b/.test(name)) return true;
-    if (/\b(?:pao2|po2|pao₂|po₂)\b(?!\s*\/\s*fio)/.test(name) && !/\b(?:rapporto|ratio|p\/f|pf)\b/.test(name)) return true;
-    if (/\b(?:hco3|hco₃|bicarbonat)/.test(name)) return true;
-    if (/\b(?:be|sbe|base\s*excess|eccesso\s+(?:di\s+)?basi|exceso\s+de\s+bases|exc[èe]s\s+de\s+base|basen[üu]berschuss)\b/.test(name)) return true;
-    if (/\b(?:lattat|lactat|laktat|lac)\b/.test(name) && !/\b(?:ldh|deidrogenas|dehydrogenas|lupus|anticoag|antifosfolipid|antiphospholipid)/.test(name)) return true;
-    return false;
+    if (!name) return "";
+    if (/\bph\b/.test(name) && !/\b(?:urin|harn|gastric|fecal|stool|pleur|ascit|liquor|csf|synovial|vaginal)/.test(name)) return "ph";
+    if (/(?:^|[^a-z0-9_])(?:paco2|pco2|paco₂|pco₂)(?![a-z0-9_₂₃])/.test(name)) return "paco2";
+    if (/(?:^|[^a-z0-9_])(?:pao2|po2|pao₂|po₂)(?![a-z0-9_₂₃])(?!\s*\/\s*fio)/.test(name) && !/\b(?:rapporto|ratio|p\/f|pf)\b/.test(name)) return "pao2";
+    if (/(?:^|[^a-z0-9_])(?:hco3|hco₃|bicarbonat)/.test(name)) return "hco3";
+    if (/\b(?:be|sbe|base\s*excess|eccesso\s+(?:di\s+)?basi|exceso\s+de\s+bases|exc[èe]s\s+de\s+base|basen[üu]berschuss)\b/.test(name)) return "be";
+    if (/\b(?:lattat\w*|lactat\w*|laktat\w*|lac)\b/.test(name) && !/\b(?:ldh|deidrogenas|dehydrogenas|lupus|anticoag|antifosfolipid|antiphospholipid)/.test(name)) return "lac";
+    return "";
+  }
+
+  function isCoreEgaRow(row, plottedKeys) {
+    var k = getCoreEgaKey(row);
+    if (!k) return false;
+    if (Array.isArray(plottedKeys) && plottedKeys.length) {
+      return plottedKeys.indexOf(k) !== -1;
+    }
+    return true;
   }
 
   function extractReportGallery(rep) {
@@ -2671,8 +2705,8 @@ QBANK_SCRIPT_JS = r"""
       var catKey = resolveReportCat(rep);
       var catMeta = catMetaMap[catKey] || catMetaMap.lab;
 
-      // Avoid duplicating the 6 core ABG parameters below the quantitative EGA SVG chart
-      var displayRows = egaUri ? rows.filter(function(r) { return !isCoreEgaRow(r); }) : rows;
+      // Avoid duplicating core ABG parameters already plotted in the quantitative EGA SVG chart
+      var displayRows = egaUri ? rows.filter(function(r) { return !isCoreEgaRow(r, rep._ega_plotted_keys); }) : rows;
 
       var dataHtml = "";
       if (displayRows.length) {
@@ -3232,7 +3266,7 @@ QBANK_SCRIPT_JS = r"""
       .map(function(s) { return String(s.url).trim(); });
     var qExplLinks = { allowedUrls: qVerifiedUrls };
 
-    var etaNum = parseFiniteNum(paz.eta, 55);
+    var etaNum = parseAgeYears(paz.eta, 55);
     var etaText;
     if (etaNum < 1) {
       var monthsExact = etaNum * 12;
@@ -3438,7 +3472,7 @@ QBANK_SCRIPT_JS = r"""
       + bannerHtml
       + renderVitals(vit, etaNum)
       + vignetteBlock
-      + renderReports(q.esami_effettuati, revealed, q.key_clues, slot.show_key_clues)
+      + renderReports(q.esami_effettuati, revealed, q.key_clues, cluesActive)
       + mcqCard
       + (revealed ? renderDebriefSection(slot, q) : '')
       + '</article>'

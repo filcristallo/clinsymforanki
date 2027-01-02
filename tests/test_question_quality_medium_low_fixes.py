@@ -289,7 +289,7 @@ class TestQuestionQualityMediumLowFixes(unittest.TestCase):
         self.assertNotIn("indizio inventato inesistente", q["key_clues"])
 
         self.assertIn("splitInlineStyleAtoms", QBANK_SCRIPT_JS)
-        self.assertIn("renderReports(q.esami_effettuati, revealed, q.key_clues, slot.show_key_clues)", QBANK_SCRIPT_JS)
+        self.assertIn("renderReports(q.esami_effettuati, revealed, q.key_clues, cluesActive)", QBANK_SCRIPT_JS)
 
         # Verify JS syntax & inline bold + clue matching via Node if available
         if shutil.which("node"):
@@ -317,7 +317,7 @@ class TestQuestionQualityMediumLowFixes(unittest.TestCase):
                 + "if (html.indexOf('<strong>') === -1 || html.indexOf('key-clue') === -1 || html.indexOf('**') !== -1) process.exit(4);\n"
                 + "console.log('JS_OK');\n"
             )
-            proc = subprocess.run(["node", "-e", test_harness], capture_output=True, text=True, timeout=10)
+            proc = subprocess.run(["node", "-"], input=test_harness, capture_output=True, text=True, timeout=10)
             self.assertEqual(proc.returncode, 0, f"M1/M6 JS check failed: {proc.stderr}")
             self.assertIn("JS_OK", proc.stdout)
 

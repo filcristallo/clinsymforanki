@@ -659,9 +659,9 @@ def _is_media_forbidden_for_report(report: dict[str, Any], modality: str) -> boo
         blob,
     ):
         return True
-    # On Laboratorio reports, forbid imaging/ECG modalities while preserving microscopy (smears/biopsies/histology)
+    # On Laboratorio reports, forbid imaging/ECG/clinical_photo modalities while preserving microscopy (smears/biopsies/histology)
     is_lab_cat = any(k in cat for k in ("lab", "ematochim", "biochim", "ematolog", "urin", "microbiolog", "sierolog"))
-    if is_lab_cat and modality in ("xray", "ct", "mri", "ultrasound", "ecg"):
+    if is_lab_cat and modality in ("xray", "ct", "mri", "ultrasound", "ecg", "clinical_photo"):
         return True
     return False
 
@@ -1057,6 +1057,13 @@ class OpenAccessMediaProvider:
             except Exception as exc:
                 log_exception("open_access_media._save_cached_pattern", exc)
 
+    def _is_download_in_cooldown(self, url: str) -> bool:
+        now = time.time()
+        with self._lock:
+            if "openi.nlm.nih.gov" in url:
+                return now < self._openi_cooldown_until
+            return now < self._thumb_cooldown_until
+
     def _download_image(self, image_url: str, timeout: float = 7.0, stop_event: Any = None) -> str | None:
         clean_url = str(image_url or "").strip()
         if not clean_url.startswith("https://"):
@@ -1075,6 +1082,9 @@ class OpenAccessMediaProvider:
                         except OSError:
                             pass
                         return str(existing)
+        if self._is_download_in_cooldown(clean_url):
+            self._mark_transient_error()
+            return None
         try:
             get_kw: dict[str, Any] = {
                 "timeout": timeout,
@@ -1456,7 +1466,7 @@ class OpenAccessMediaProvider:
             target_txt = title_low if fl in _CROSS_MODALITY_FORB_TOKENS else head
             if fl and re.search(rf"\b{re.escape(fl)}\b", target_txt):
                 return -1.0
-        if modality != "microscopy" and re.search(r"\bslide\b", head) and not re.search(r"\b(?:microscop|histolog|smear|stain|biops|glass)\b", head):
+        if modality != "microscopy" and re.search(r"\bslide\b", head) and not re.search(r"\b(?:microscop\w*|histolog\w*|smear\w*|stain\w*|biops\w*|glass)\b", head):
             return -1.0
         if modality == "ecg" and not any(k in blob for k in ("ecg", "ekg", "electrocardiog", "12 lead", "12-lead")):
             return -1.0
@@ -1525,6 +1535,9 @@ class OpenAccessMediaProvider:
         if not clean_url.startswith("https://"):
             return None
         if stop_event is not None and stop_event.is_set():
+            return None
+        if self._is_download_in_cooldown(clean_url):
+            self._mark_transient_error()
             return None
         try:
             get_kw: dict[str, Any] = {
@@ -1986,19 +1999,27 @@ class OpenAccessMediaProvider:
                 finally:
                     self._session.close_current_thread_session()
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
                 f_commons = pool.submit(_run_commons)
                 f_openi = pool.submit(_run_openi)
-                for fut in (f_commons, f_openi):
-                    try:
-                        res_list, worker_err = fut.result()
-                        if res_list:
-                            cands.extend(res_list)
-                        if worker_err:
+                pending = {f_commons, f_openi}
+                while pending:
+                    if _timed_out():
+                        break
+                    done, pending = futures_wait(pending, timeout=0.15)
+                    for fut in done:
+                        try:
+                            res_list, worker_err = fut.result()
+                            if res_list:
+                                cands.extend(res_list)
+                            if worker_err:
+                                self._mark_transient_error()
+                        except Exception as exc:
+                            log_exception("open_access_media._resolve_plan_multi.parallel", exc)
                             self._mark_transient_error()
-                    except Exception as exc:
-                        log_exception("open_access_media._resolve_plan_multi.parallel", exc)
-                        self._mark_transient_error()
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
 
         # Targeted missing-view follow-up search across xray, ct, and mri when multi-view is requested
         if wants_multi and modality in ("xray", "ct", "mri") and desired_views and not _timed_out():
@@ -2327,7 +2348,15 @@ class OpenAccessMediaProvider:
             wants_multi, desired_views = _report_requests_multi_view(report, modality)
 
         views_sig = "+".join(desired_views) if desired_views else ("multi" if wants_multi else "auto")
-        pattern_sig = f"{plan.get('search_query_en', '')}::{plan.get('wiki_hint', '')}::{views_sig}"
+        rep_ctx = str(report.get("referto_descrittivo") or "")
+        exp_side = str(plan.get("expected_side") or "").strip().lower()
+        exp_terr = str(plan.get("expected_territory") or "").strip().lower()
+        if not exp_side and not exp_terr:
+            exp_side, exp_terr = _extract_expected_side_and_territory(
+                str(plan.get("search_query_en") or ""), rep_ctx
+            )
+        exp_terr_sig = exp_terr if modality == "ecg" else ""
+        pattern_sig = f"{plan.get('search_query_en', '')}::{plan.get('wiki_hint', '')}::{views_sig}::{exp_side}::{exp_terr_sig}"
         ckey = self._cache_key(f"pat_rep_{modality}", pattern_sig)
         base_cap = str(plan.get("clinical_subject_neutral") or report.get("titolo_esame") or "Immagine diagnostica")
 
@@ -2336,7 +2365,6 @@ class OpenAccessMediaProvider:
             return self._personalize_cached_items(cached, base_cap, secret_diagnosis, lang=lang)
 
         self._reset_transient_error()
-        rep_ctx = str(report.get("referto_descrittivo") or "")
         items = self._resolve_plan_multi(
             plan,
             secret_diagnosis=secret_diagnosis,
@@ -2429,8 +2457,11 @@ class OpenAccessMediaProvider:
         plan = ai_plan or det_plan
         if not plan:
             return []
-        # Canonical reusable pattern key (independent of unique case prose!)
-        ckey = self._cache_key("pat_eo", f"{plan['search_query_en']}::{plan.get('wiki_hint', '')}")
+        # Canonical reusable pattern key (independent of unique case prose, but preserving laterality!)
+        exp_side = str(plan.get("expected_side") or "").strip().lower()
+        if not exp_side:
+            exp_side, _ = _extract_expected_side_and_territory(str(plan.get("search_query_en") or ""), finding_text)
+        ckey = self._cache_key("pat_eo", f"{plan['search_query_en']}::{plan.get('wiki_hint', '')}::{exp_side}")
         base_cap = str(
             plan.get("clinical_subject_neutral")
             or tr(

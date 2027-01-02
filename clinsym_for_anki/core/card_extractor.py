@@ -26,6 +26,70 @@ COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
 
 
+_CLOZE_OPEN_RE = re.compile(r"\{\{c(\d+)::")
+
+
+def _iter_cloze_spans(text: str) -> list[tuple[int, int, int, str]]:
+    """Find all Anki cloze spans (including nested AnKing clozes) via balanced-brace scanning.
+
+    Returns list of `(start, end, cloze_index, body_without_hint)`.
+    """
+    spans: list[tuple[int, int, int, str]] = []
+    if not text or "{{c" not in text:
+        return spans
+    n = len(text)
+    for m in _CLOZE_OPEN_RE.finditer(text):
+        start = m.start()
+        c_idx = int(m.group(1))
+        body_start = m.end()
+        pos = body_start
+        brace_depth = 2
+        top_hint_sep: int | None = None
+        while pos < n:
+            ch = text[pos]
+            if brace_depth == 2 and top_hint_sep is None and ch == ":" and pos + 1 < n and text[pos + 1] == ":":
+                top_hint_sep = pos
+                pos += 2
+                continue
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+                if brace_depth == 0:
+                    end = pos + 1
+                    close_start = pos - 1
+                    body_end = top_hint_sep if top_hint_sep is not None else close_start
+                    spans.append((start, end, c_idx, text[body_start:body_end]))
+                    break
+            pos += 1
+    return spans
+
+
+def _unwrap_nested_clozes(text: str) -> str:
+    """Resolve arbitrarily nested `{{cN::answer[::hint]}}` markup to clean answer text."""
+    cur = text
+    for _ in range(12):
+        if "{{c" not in cur:
+            break
+        nxt = CLOZE_RE.sub(lambda m: (m.group(2) or "").strip(), cur)
+        if nxt == cur:
+            spans = _iter_cloze_spans(cur)
+            if not spans:
+                break
+            # Replace innermost-first (largest start index with no nested span inside it)
+            replaced = False
+            for st, en, _ci, body in sorted(spans, key=lambda x: (x[1] - x[0], x[0])):
+                if "{{c" not in body:
+                    cur = cur[:st] + body.strip() + cur[en:]
+                    replaced = True
+                    break
+            if not replaced:
+                break
+        else:
+            cur = nxt
+    return cur
+
+
 def strip_anki_html(raw: str) -> str:
     """Convert Anki field HTML to clean clinical text while resolving Cloze markup."""
     if not raw:
@@ -38,8 +102,8 @@ def strip_anki_html(raw: str) -> str:
     txt = BR_BLOCK_RE.sub("\n", txt)
     txt = TAG_RE.sub(" ", txt)
     txt = html.unescape(txt)
-    # Resolve Cloze syntax {{c1::answer::hint}} -> answer
-    txt = CLOZE_RE.sub(lambda m: (m.group(2) or "").strip(), txt)
+    # Resolve Cloze syntax (including nested AnKing clozes) {{c1::answer::hint}} -> answer
+    txt = _unwrap_nested_clozes(txt)
     # Clean whitespace preserving paragraph breaks
     lines = [" ".join(ln.split()).strip() for ln in txt.splitlines()]
     cleaned = "\n".join(ln for ln in lines if ln)
@@ -55,9 +119,8 @@ def extract_cloze_targets(raw_fields: dict[str, str], active_ord: int | None = N
     for val in raw_fields.values():
         if not val or "{{c" not in val:
             continue
-        for m in CLOZE_RE.finditer(val):
-            c_idx = int(m.group(1))
-            ans = strip_anki_html(m.group(2) or "")
+        for _st, _en, c_idx, raw_body in _iter_cloze_spans(val):
+            ans = strip_anki_html(raw_body)
             if not ans or len(ans) < 2:
                 continue
             if ans not in all_targets:

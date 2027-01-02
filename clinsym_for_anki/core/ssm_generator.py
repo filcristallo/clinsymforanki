@@ -34,6 +34,7 @@ from .exam_reports import (
     inspect_exam_structure_issues,
     is_venous_or_capillary_blood_gas,
     normalize_and_split_exam_reports,
+    normalize_flag,
 )
 from .http_client import HttpConnectionError
 from .i18n import (
@@ -46,7 +47,7 @@ from .llm_client import LLMClient, LLMRequestCancelledError
 from .logging_utils import log_exception
 from .open_access_media import OpenAccessMediaProvider
 from .rag_engine import DocumentChunk, LocalRAGEngine
-from .visuals import VITAL_PHYSIOLOGICAL_BOUNDS, get_vital_thresholds
+from .visuals import VITAL_PHYSIOLOGICAL_BOUNDS, get_vital_thresholds, parse_age_years
 
 
 SSM_LETTERS = ("A", "B", "C", "D", "E")
@@ -1651,12 +1652,38 @@ _LAB_RANGE_SEP_RE = re.compile(
 )
 
 
+_CLINICAL_FINDING_CLOZE_RE = re.compile(
+    r"(?:ipercalcemi\w*|hypercalcemi\w*|ipocalcemi\w*|hypocalcemi\w*"
+    r"|iponatriemi\w*|hyponatremi\w*|ipernatriemi\w*|hypernatremi\w*"
+    r"|iperkaliemi\w*|hyperkalemi\w*|ipokaliemi\w*|hypokalemi\w*"
+    r"|leucocitos\w*|leukocytos\w*|leucopeni\w*|leukopeni\w*"
+    r"|linfocitos\w*|neutrofili\w*|eosinofili\w*"
+    r"|piastrinopeni\w*|trombocitopeni\w*|thrombocytopeni\w*|trombocitos\w*"
+    r"|anemi\w*|policitemi\w*|reticolocitos\w*"
+    r"|febbr\w*|fever|fiebr\w*|fi[èe]vr\w*|fieber"
+    r"|dispne\w*|dyspne\w*|ortopne\w*|edem\w*"
+    r"|itter\w*|jaundice|icter\w*|ikterus|cianos\w*|cyanos\w*|pallor\w*"
+    r"|tachicardi\w*|tachycardi\w*|bradicardi\w*|bradycardi\w*"
+    r"|ipotension\w*|hypotension|ipertension\w*|hypertension|tachipne\w*|tachypne\w*"
+    r"|ipossiemi\w*|hypoxemi\w*|ipercapni\w*|hypercapni\w*|acidos\w*|alcalos\w*|alkalos\w*"
+    r"|proteinuri\w*|ematuri\w*|hematuri\w*|glicosuri\w*|chetonuri\w*|piuri\w*|cilindruri\w*"
+    r"|oliguri\w*|anuri\w*|poliuri\w*"
+    r"|troponin\w*|d[\-\s]?dimer\w*|creatinin\w*|bilirubin\w*|transaminas\w*"
+    r"|amilas\w*|lipas\w*|ferritin\w*|procalcitonin\w*"
+    r"|lattat\w*|lactat\w*|laktat\w*|glicemi\w*|ipoglicemi\w*|iperglicemi\w*"
+    r"|splenomegali\w*|epatomegali\w*|linfoadenopati\w*|lymphadenopath\w*"
+    r"|ascit\w*|versamento\s+pleuric\w*|pleural\s+effusion)",
+    re.IGNORECASE,
+)
+
+
 def _reconcile_lab_row_flag(row: dict[str, Any]) -> dict[str, Any]:
     """Ensure numeric lab `flag` agrees with `valore` and `range_rif` (preserving CRIT and skipping non-scalar formats)."""
     rc = dict(row)
     val_s = str(rc.get("valore") or "").strip()
     ref_s = str(rc.get("range_rif") or "").strip()
-    fl = str(rc.get("flag") or "N").strip().upper()
+    fl = normalize_flag(rc.get("flag"))
+    rc["flag"] = fl
     if not val_s or not ref_s or fl in ("POS", "NEG"):
         return rc
     if _LAB_QUALITATIVE_VAL_RE.search(val_s):
@@ -2665,7 +2692,7 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
         str(t).strip()
         for c in (cards or [])
         for t in (getattr(c, "cloze_targets", None) or [])[:3]
-        if t and len(str(t).strip()) >= 4
+        if t and len(str(t).strip()) >= 4 and not _CLINICAL_FINDING_CLOZE_RE.fullmatch(str(t).strip())
     ]
     diag_guard_terms = [
         t for t in (topic_query, eng_query, *all_card_cloze_terms) if t and len(str(t).strip()) >= 4
@@ -2867,7 +2894,7 @@ Generate a complete JSON object with EXACTLY these keys in this order (define `q
     def_iniziali = tr(q_lang, it="Paziente", en="Patient", es="Paciente", fr="Patient", de="Patient")
     if not str(paz.get("iniziali") or "").strip():
         paz["iniziali"] = def_iniziali
-    eta_num = max(0.0, min(115.0, _parse_number(paz.get("eta"), 54.0)))
+    eta_num = parse_age_years(paz.get("eta"), 54.0)
     paz["eta"] = int(round(eta_num)) if eta_num >= 1.0 else round(eta_num, 2)
     if not str(paz.get("sesso") or "").strip():
         paz["sesso"] = "M"
@@ -3383,7 +3410,7 @@ def answer_ssm_tutor_chat_with_sources(
     user_message: str,
     lang: str = "it",
     use_web_search: bool = True,
-    guideline_profile: str = "it_eu",
+    guideline_profile: str = "auto",
     guideline_conflict_mode: str = "local_priority",
     stop_event: Optional[threading.Event] = None,
     source_mode: str | None = None,
@@ -3439,7 +3466,7 @@ def answer_ssm_tutor_chat_with_sources(
             ("ega_pao2", "PaO2", "mmHg", r"\b(?:pao2|po2|pao₂|po₂)\b"),
             ("ega_hco3", "HCO3-", "mEq/L", r"\b(?:hco3|hco₃|bicarbonat)"),
             ("ega_be", "BE", "mEq/L", r"\b(?:be|sbe|base\s*excess)"),
-            ("ega_lattati", "Lactate", "mmol/L", r"\b(?:lattat|lactat|laktat|lac)\b"),
+            ("ega_lattati", "Lactate", "mmol/L", r"\b(?:lattat\w*|lactat\w*|laktat\w*|lac)\b"),
         ):
             dv = dg.get(k)
             if dv is not None and str(dv).strip() != "" and not re.search(pat, existing_low):
@@ -3530,7 +3557,7 @@ def answer_ssm_tutor_chat_with_sources(
             msgs.append({"role": "assistant", "content": str(turn["a"])})
     msgs.append({"role": "user", "content": str(user_message).strip()})
 
-    if use_web_search and hasattr(llm, "chat_with_search"):
+    if use_web_search and eff_source_mode == "hybrid" and hasattr(llm, "chat_with_search"):
         tutor_kw: dict[str, Any] = {
             "model": model,
             "messages": msgs,
@@ -3594,7 +3621,7 @@ def answer_ssm_tutor_chat(
     user_message: str,
     lang: str = "it",
     use_web_search: bool = True,
-    guideline_profile: str = "it_eu",
+    guideline_profile: str = "auto",
     guideline_conflict_mode: str = "local_priority",
     stop_event: Optional[threading.Event] = None,
     source_mode: str | None = None,

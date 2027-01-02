@@ -552,7 +552,12 @@ def render_patient_svg(
     exophthalmos = _has_affirmative(obs_blob, r"\b(?:esoftalm\w*|exophthalm\w*|proptos\w*)\b")
     has_horner = _has_affirmative(obs_blob, r"\bhorner\b")
 
-    _PTOSIS_PAT = r"(?<!renal\s)(?<!breast\s)(?<!gastric\s)\b(?:ptosi(?:\s+palpebral\w*)?|pt[oô]se(?:\s+palp[eé]bral\w*)?|ptosis|palpebr\w*\s+calat\w*|horner)\b"
+    _PTOSIS_PAT = (
+        r"(?<!renal\s)(?<!breast\s)(?<!gastric\s)\b(?:"
+        r"(?:ptosi|pt[oô]se|ptosis)(?!\s+(?:renal\w*|r[eé]nal\w*|mammari\w*|mammaire|gastric\w*|gastrique|visceral\w*|del\s+seno|del\s+rene))"
+        r"(?:\s+palpebral\w*|\s+palp[eé]bral\w*)?"
+        r"|palpebr\w*\s+calat\w*|horner)\b"
+    )
     ptosis_clauses = _affirmative_clauses(obs_blob, _PTOSIS_PAT)
     pt_l, pt_r, pt_bi = _detect_laterality(ptosis_clauses, _PTOSIS_PAT)
     ptosis_left = bool(ptosis_clauses and (pt_bi or pt_l))
@@ -808,10 +813,10 @@ def render_patient_svg(
         or pas >= vt["pa_sistolica"]["crit_high"]
         or pad < vt["pa_diastolica"]["crit_low"]
         or pad >= vt["pa_diastolica"]["crit_high"]
-        or fc >= vt["fc"]["crit_high"]
-        or fc <= vt["fc"]["crit_low"]
+        or fc > vt["fc"]["crit_high"]
+        or fc < vt["fc"]["crit_low"]
         or spo2 <= vt["spo2"]["crit_low"]
-        or fr >= vt["fr"]["crit_high"]
+        or fr > vt["fr"]["crit_high"]
         or fr < vt["fr"]["crit_low"]
         or tc < vt["tc"]["crit_low"]
         or tc >= vt["tc"]["crit_high"]

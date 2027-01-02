@@ -113,15 +113,34 @@ def validate_http_url(
     return raw
 
 
+def _bounded_decompress(raw: bytes, max_bytes: int, encoding: str = "gzip") -> bytes:
+    enc = str(encoding or "gzip").strip().lower()
+    if enc in ("gzip", "x-gzip"):
+        wbits_candidates = (16 + zlib.MAX_WBITS,)
+        label = "gzip"
+    elif enc == "deflate":
+        wbits_candidates = (zlib.MAX_WBITS, -zlib.MAX_WBITS)
+        label = "deflate"
+    else:
+        return raw
+    last_exc: zlib.error | None = None
+    for wb in wbits_candidates:
+        try:
+            decomp = zlib.decompressobj(wb)
+            out = decomp.decompress(raw, max_bytes + 1)
+            if len(out) > max_bytes or decomp.unconsumed_tail:
+                raise HttpError(f"{label.capitalize()} response exceeds maximum allowed size ({max_bytes} bytes).")
+            tail = decomp.flush()
+            if len(out) + len(tail) > max_bytes:
+                raise HttpError(f"{label.capitalize()} response exceeds maximum allowed size ({max_bytes} bytes).")
+            return out + tail
+        except zlib.error as exc:
+            last_exc = exc
+    raise HttpError(f"Corrupt or invalid {label} response: {last_exc}") from last_exc
+
+
 def _bounded_gzip_decompress(raw: bytes, max_bytes: int) -> bytes:
-    try:
-        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        out = decomp.decompress(raw, max_bytes + 1)
-    except zlib.error as exc:
-        raise HttpError(f"Corrupt or invalid gzip response: {exc}") from exc
-    if len(out) > max_bytes or decomp.unconsumed_tail:
-        raise HttpError(f"Gzip response exceeds maximum allowed size ({max_bytes} bytes).")
-    return out
+    return _bounded_decompress(raw, max_bytes, "gzip")
 
 
 def _build_ssl_context() -> ssl.SSLContext:
@@ -511,8 +530,8 @@ class HttpSession:
                 raw = b"".join(chunks_u)
                 resp_headers = dict(resp.headers.items())
                 enc = {k.lower(): v for k, v in resp_headers.items()}.get("content-encoding", "").lower()
-                if enc == "gzip":
-                    raw = _bounded_gzip_decompress(raw, byte_cap)
+                if enc in ("gzip", "x-gzip", "deflate"):
+                    raw = _bounded_decompress(raw, byte_cap, enc)
                 return HttpResponse(
                     status_code=getattr(resp, "status", 200),
                     content=raw,

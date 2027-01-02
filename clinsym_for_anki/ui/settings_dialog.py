@@ -446,11 +446,11 @@ class SettingsDialog(QDialog):
         self.cmb_gl_profile.addItem(
             tr(
                 self.lang,
-                it="Automatico (in base alla lingua dell'add-on)",
-                en="Automatic (based on add-on language)",
-                es="Automático (según el idioma del complemento)",
-                fr="Automatique (selon la langue de l'interface)",
-                de="Automatisch (je nach Add-on-Sprache)",
+                it="Automatico (in base alla lingua delle domande)",
+                en="Automatic (based on question language)",
+                es="Automático (según el idioma de las preguntas)",
+                fr="Automatique (selon la langue des questions)",
+                de="Automatisch (je nach Sprache der Fragen)",
             ),
             "auto",
         )

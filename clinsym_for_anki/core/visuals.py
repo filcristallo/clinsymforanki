@@ -539,9 +539,9 @@ def _has_any_ega_data(dg: dict[str, Any], tbl: list[dict[str, Any]]) -> bool:
     return any(v is not None for v in _extract_ega_values(dg, tbl))
 
 
-def get_report_ega_svg(report: dict[str, Any], is_dark: bool = False, lang: str = "it") -> str | None:
+def _is_arterial_ega_report(report: dict[str, Any]) -> bool:
     if not isinstance(report, dict):
-        return None
+        return False
     tit = str(report.get("titolo_esame") or "").lower()
     cat = str(report.get("categoria") or "").lower()
     tg = str(report.get("tipo_grafico") or "").lower()
@@ -550,7 +550,7 @@ def get_report_ega_svg(report: dict[str, Any], is_dark: bool = False, lang: str 
         r"\b(?:venos\w*|venous|veineu\w*|ven[öo]s\w*|vbg|egv|gsv|vbga|capillar\w*|capilar\w*|kapill[aä]r\w*|cbg|cbga)\b",
         f"{tit} {cat}",
     ) and not re.search(r"\barteri\w*\b", f"{tit} {cat}"):
-        return None
+        return False
     has_explicit_ega_name = (
         "emogas" in tit
         or "emogas" in cat
@@ -561,9 +561,22 @@ def get_report_ega_svg(report: dict[str, Any], is_dark: bool = False, lang: str 
         re.search(r"\b(?:imaging|radiolog\w*|ecg|ekg|microscop\w*|istolog\w*|patolog\w*|funzional\w*|functional)\b", cat)
         and not has_explicit_ega_name
     ):
-        return None
-    is_ega = tg == "ega" or has_explicit_ega_name
-    if not is_ega:
+        return False
+    return tg == "ega" or has_explicit_ega_name
+
+
+def get_report_ega_plotted_keys(report: dict[str, Any]) -> list[str]:
+    """Return canonical EGA parameter keys actually plotted in the SVG chart (in-bounds non-None values)."""
+    if not _is_arterial_ega_report(report):
+        return []
+    dg = report.get("dati_grafico") if isinstance(report.get("dati_grafico"), dict) else {}
+    tbl = report.get("valori_tabella") if isinstance(report.get("valori_tabella"), list) else []
+    vals = _extract_ega_values(dg, tbl)
+    return [k for k, v in zip(("ph", "paco2", "pao2", "hco3", "be", "lac"), vals) if v is not None]
+
+
+def get_report_ega_svg(report: dict[str, Any], is_dark: bool = False, lang: str = "it") -> str | None:
+    if not _is_arterial_ega_report(report):
         return None
     dg = report.get("dati_grafico") if isinstance(report.get("dati_grafico"), dict) else {}
     tbl = report.get("valori_tabella") if isinstance(report.get("valori_tabella"), list) else []

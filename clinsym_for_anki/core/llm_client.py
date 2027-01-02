@@ -631,7 +631,8 @@ class LLMClient:
             now = time.time()
             fp = _api_key_fingerprint(key)
             c_ts, c_key, c_ok, c_models, c_err = self._gemini_models_cache
-            if not force_refresh and c_key == key and (now - c_ts) < 120.0:
+            inst_ttl = 120.0 if c_ok else 5.0
+            if not force_refresh and c_key == key and (now - c_ts) < inst_ttl:
                 return {"online": c_ok, "models": list(c_models), "error": c_err}
         if not force_refresh and fp:
             with _SHARED_CACHE_LOCK:
@@ -746,9 +747,6 @@ class LLMClient:
             now_err = time.time()
             with self._lock:
                 self._gemini_models_cache = (now_err, key, False, [], err_s)
-            if fp:
-                with _SHARED_CACHE_LOCK:
-                    _SHARED_MODELS_CACHE[fp] = (now_err, False, [], err_s)
             return {"online": False, "models": [], "error": err_s}
 
     def check_status(
